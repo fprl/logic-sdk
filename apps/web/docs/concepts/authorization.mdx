@@ -115,7 +115,7 @@ export const list = query({
 ## Nested calls and listeners
 
 - **Nested calls keep the scope**, and each callee's `authorize` runs against it.
-- **Listeners run with the emitter's scope.** A booking confirmed by a guest reaches `tasks.prepareStay` as that guest.
+- **Listeners run with the emitter's scope.** A booking confirmed by a guest reaches `tasks.prepareStay` as that guest. A listener whose work belongs to the organization declares its own [`scope`](/docs/concepts/jobs#a-listener-that-runs-as-the-organization-scope) instead.
 - So **listeners and jobs run internal functions**, which carry no `authorize` or one that fits the job. Keep published functions thin: check, then `run` the internal function that does the work.
 - **Acting as someone else on purpose** is a scope change for one call, and every check inside it sees the new one. `logic-sdk show` lists it on that run: `tasks.create (scope: actor)`.
 
@@ -124,6 +124,36 @@ const system = { id: "system", role: "admin" } as const;
 
 await ctx.run(tasks.create, { bookingId, title: "Prepare the house" }, { scope: { ...ctx.scope, actor: system } });
 ```
+
+## `authorize` and `scope`: who may call, and who it is
+
+Queries, mutations and actions are called, so they say who **may call** them: `authorize`. Requests, crons and listeners start work, so they say who it **is**: a scope. Nothing calls a cron or a listener, so there's no caller to check; it has to say who it runs as.
+
+```mermaid
+flowchart LR
+  R["Request: registry.as(scope)"] --> F["query, mutation, action: authorize checks it"]
+  C["Cron: scope: { ... }"] --> F
+  L["Listener: the emitter's, or scope(p)"] --> F
+  F --> X["ctx.run(fn, input, { scope }): for one call"]
+```
+
+| | Something calls it? | Declares | Why |
+|---|---|---|---|
+| Query, mutation, action | Yes: a request, a handler, an AI tool | `authorize`: who may call it | There's always a caller with a scope, so the function checks it |
+| Cron | No, the clock starts it | `scope`: who it runs as | Nobody is calling, so it says who it is |
+| Listener | No, an event starts it | The emitter's scope, or its own `scope` | Same as a cron: it needs a source |
+
+They're the two halves of every run. The start sets who, and every function on the way checks it:
+
+```ts
+const caller = registry.as(await scopeFrom(request));                    // a request
+cron({ schedule: "0 3 * * *", scope: { kind: "system", job: "nightly" }, handler }); // a cron
+listener({ event: () => threads.posted, scope: (p) => ({ kind: "system", job: "agents.wake", organizationId: p.organizationId }), handler }); // a listener
+
+mutation({ authorize: staffOrSystem, handler }); // checked against whichever of those is running
+```
+
+A function never declares a scope of its own. A mutation that said "I always run as the system" would hand the system's rights to anyone allowed to call it. Switching who runs is always at the call, where you can see it: `ctx.run(fn, input, { scope })`.
 
 ## Recipes
 

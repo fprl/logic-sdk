@@ -37,6 +37,48 @@ A description resolves in this order: the call's `description` option, then `met
 
 To tell agent calls apart in your audit log or policies, put it in the scope: `registry.as({ ...scope, via: "agent" })`.
 
+## In a listener or an action
+
+An agent that works on its own runs in a job, not a request. There's no `registry.as` there: a ctx is the caller. Run the agent's part as an action with the agent's scope, and every tool call inside is the agent's:
+
+```ts
+// the job: wake the agent, as the agent
+export const wake = listener({
+  event: () => agents.woken,
+  key: (e) => e.conversationId,
+  async handler(ctx, { conversationId, agentId }) {
+    await ctx.run(respond, { conversationId }, { scope: { kind: "agent", agentId, organization: ctx.scope.organization } });
+  },
+});
+
+// the agent's part: ctx.scope is the agent, so each tool runs as it
+export const respond = action({
+  input: z.object({ conversationId: z.string() }),
+  authorize: agent,
+  async handler(ctx, { conversationId }) {
+    await generateText({
+      model,
+      tools: { reply: toAITool(ctx, conversations.reply), lookup: toAITool(ctx, bookings.lookup) },
+      prompt: await ctx.run(agents.promptFor, { conversationId }),
+    });
+  },
+});
+```
+
+Inside the action, something that runs as someone else gets the scope it needs, as any call does: `ctx.run(runs.record, step, { scope: systemScope })`.
+
+## Other AI SDK options
+
+A tool is a plain object, so add any AI SDK option by spreading:
+
+```ts
+const tools = {
+  reply: { ...toAITool(ctx, conversations.reply), toModelOutput: ({ output }) => ({ type: "text", value: `Sent ${output.messageId}` }) },
+};
+```
+
+`toAITool` sets the description, the schemas and `execute`. The rest (`toModelOutput`, `needsApproval`, whatever comes next) is the AI SDK's, set the AI SDK's way.
+
 ## Asking a person first
 
 Approval is the AI SDK's job, not ours. Use its `toolApproval` option, keyed by tool name:

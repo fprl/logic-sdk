@@ -16,12 +16,16 @@ import {
   type Registry,
 } from "./types.ts";
 import { inProcess } from "./in-process.ts";
-import { deliveryOf, replaceKeyOf } from "./jobs.ts";
+import { replaceKeyOf } from "./jobs.ts";
 import { INTERNAL } from "./types.ts";
 
-export interface TestOptions<Cf = unknown> {
-  /** Replace services (e.g. `{ mailer: memoryMailer() }`). */
-  services?: object;
+export interface TestOptions<Cf = unknown, Sv = unknown> {
+  /**
+   * The services this test uses, by name: `{ mailer: memoryMailer() }`. Never the registry's: a service you don't pass
+   * throws when touched, naming it, so a test can't reach a real client by forgetting one. Spread a shared set for many
+   * tests: `{ ...testServices, llm: () => model }`.
+   */
+  services?: Sv extends object ? Partial<Sv> : object;
   /** Override parts of `config` (e.g. `{ orders: { maxItems: 1 } }`). Merged over the registry's, section by section. */
   config?: DeepPartial<Cf>;
   /** Freeze time. */
@@ -46,8 +50,11 @@ export interface TestJobs<S> {
    * Like Rails' `perform_enqueued_jobs(at:)` and Oban's `drain_queue(with_scheduled:)`.
    */
   drain(options?: { until?: Date | string }): Promise<void>;
-  /** Run one listener by hand, as if its event had been emitted as `scope`. Throws its failure, like `drain()`. */
-  perform<O>(listener: Listener<O>, payload: O, options: { scope: S; attempt?: number }): Promise<JobOutcome>;
+  /**
+   * Run one listener by hand, as if its event had been emitted as `scope`. A listener that declares its own `scope`
+   * runs as that, so leave `scope` out for it. Throws its failure, like `drain()`.
+   */
+  perform<O>(listener: Listener<O>, payload: O, options?: { scope?: S; attempt?: number }): Promise<JobOutcome>;
   /**
    * Run one cron by hand, as its own scope, for the minute `at` (default: the test's now), whatever its schedule. Throws
    * its failure. `t.jobs.tick(at)` runs every cron due that minute instead.
@@ -57,7 +64,7 @@ export interface TestJobs<S> {
   tick(at?: Date | string): Promise<string[]>;
 }
 
-export interface TestRegistry<S extends object, Mods extends Record<string, object>, Cf> {
+export interface TestRegistry<S extends object, Mods extends Record<string, object>, Cf, Sv = unknown> {
   /** Open the test's transaction: `beforeEach(() => t.begin())`. */
   begin(): Promise<void>;
   /** Roll it back: `afterEach(() => t.rollback())`. */
@@ -71,13 +78,13 @@ export interface TestRegistry<S extends object, Mods extends Record<string, obje
   /** The test transaction itself: read rows to assert on them. */
   readonly db: any;
   /** The registry bound to this test's transaction, for adapters: an oRPC context's `caller: t.registry.as(scope)`. */
-  readonly registry: Registry<S, Mods, Cf>;
+  readonly registry: Registry<S, Mods, Cf, Sv>;
   readonly jobs: TestJobs<S>;
 }
 
 /** One test, between `begin` and `rollback`. */
-interface Open<S extends object, Mods extends Record<string, object>, Cf> {
-  registry: Registry<S, Mods, Cf>;
+interface Open<S extends object, Mods extends Record<string, object>, Cf, Sv> {
+  registry: Registry<S, Mods, Cf, Sv>;
   db: unknown;
   events: Envelope[];
   stubs: Map<Fn, (ctx: never, input: never) => Promise<unknown>>;
@@ -116,6 +123,20 @@ const testJobs = (mode: TestOptions["jobs"], app: JobsAdapter | undefined, queue
   },
 });
 
+/**
+ * A test's services: the ones it passed, and an error naming any other the moment it's touched, so a test never falls
+ * through to the registry's (real) clients. Like Mox's "no expectation found". A key passed as `undefined` is absent.
+ */
+function onlyPassed(services: object): object {
+  return new Proxy(services, {
+    get(target, key, receiver) {
+      // symbols (inspection) and `then` (await checks it on any value) aren't services
+      if (typeof key === "symbol" || key === "then" || key in target) return Reflect.get(target, key, receiver);
+      throw new Error(`[logic-sdk] services.${key} wasn't passed to createTestRegistry: pass it, createTestRegistry(registry, { services: { ${key} } }).`);
+    },
+  });
+}
+
 /** Removes the jobs that are due from `list` and returns them. */
 function takeDue<T extends Job>(list: T[], cutoff: number): T[] {
   const due = (job: T) => !job.runAt || Date.parse(job.runAt) <= cutoff;
@@ -136,10 +157,10 @@ function takeDue<T extends Job>(list: T[], cutoff: number): T[] {
  * Every top-level mutation inside becomes a savepoint, so a failing mutation rolls back just its own writes, like it
  * would in production. Tests that share `t` run one at a time (one connection, nested savepoints).
  */
-export function createTestRegistry<S extends object, Mods extends Record<string, object>, Cf>(
-  registry: Registry<S, Mods, Cf>,
-  options: TestOptions<Cf> = {},
-): TestRegistry<S, Mods, Cf> {
+export function createTestRegistry<S extends object, Mods extends Record<string, object>, Cf, Sv>(
+  registry: Registry<S, Mods, Cf, Sv>,
+  options: TestOptions<Cf, Sv> = {},
+): TestRegistry<S, Mods, Cf, Sv> {
   const { options: registryOptions } = registry[INTERNAL];
   const fixed = options.now;
   const now = typeof fixed === "function" ? fixed : fixed === undefined ? undefined : () => new Date(fixed);
@@ -149,7 +170,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
     const base = (now ?? registryOptions.now ?? (() => new Date()))();
     return travelled !== undefined && travelled > base.getTime() ? new Date(travelled) : base;
   };
-  let open: Open<S, Mods, Cf> | undefined;
+  let open: Open<S, Mods, Cf, Sv> | undefined;
 
   const current = () => {
     if (!open) throw new Error("[logic-sdk] No test transaction. Add beforeEach(() => t.begin()) and afterEach(() => t.rollback()).");
@@ -157,15 +178,15 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
   };
 
   /** `db` is the test's transaction, and `database` the adapter nested in it (none without a database). */
-  function start(db: unknown, database: DatabaseAdapter<unknown, unknown> | undefined, close: () => Promise<void>): Open<S, Mods, Cf> {
+  function start(db: unknown, database: DatabaseAdapter<unknown, unknown> | undefined, close: () => Promise<void>): Open<S, Mods, Cf, Sv> {
     const events: Envelope[] = [];
-    const stubs: Open<S, Mods, Cf>["stubs"] = new Map();
+    const stubs: Open<S, Mods, Cf, Sv>["stubs"] = new Map();
     const queued: Delivery[] = [];
     const scheduled: CallJob[] = [];
     const failures: unknown[] = [];
     const derived = registry[INTERNAL].derive({
       database,
-      services: options.services,
+      services: onlyPassed(options.services ?? {}),
       config: options.config,
       now: clock,
       stubs,
@@ -182,7 +203,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
   }
 
   /** Run `work`, then throw the first listener failure since the last one thrown (calls through `t.registry` included). */
-  async function settle<T>(state: Open<S, Mods, Cf>, work: () => Promise<T>): Promise<T> {
+  async function settle<T>(state: Open<S, Mods, Cf, Sv>, work: () => Promise<T>): Promise<T> {
     let out: T;
     try {
       out = await work();
@@ -193,7 +214,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
     throwFailures(state);
     return out;
   }
-  function throwFailures(state: Open<S, Mods, Cf>) {
+  function throwFailures(state: Open<S, Mods, Cf, Sv>) {
     if (!state.failures.length) return;
     const [first] = state.failures.splice(0);
     throw first;
@@ -292,11 +313,11 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
           return settle(state, () => state.registry.jobs.run(job!, { attempt }));
         }
         const listener = target;
-        const [payload, { scope, attempt }] = rest as [unknown, { scope: S; attempt?: number }];
+        const [payload, { scope, attempt } = {}] = rest as [unknown, { scope?: S; attempt?: number }?];
         const registered = state.registry.definitions.listeners.find((l) => l.listener === listener);
         if (!registered) throw new Error("[logic-sdk] t.jobs.perform got a listener that isn't registered: export it from its module.");
-        const envelope = state.registry[INTERNAL].envelope(registered.event, payload, scope);
-        return settle(state, () => state.registry.jobs.run(deliveryOf(registered, envelope), { attempt }));
+        const job = state.registry[INTERNAL].delivery(registered, payload, scope);
+        return settle(state, () => state.registry.jobs.run(job, { attempt }));
       },
       async tick(at) {
         const state = current();

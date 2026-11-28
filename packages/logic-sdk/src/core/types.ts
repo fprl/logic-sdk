@@ -177,6 +177,11 @@ export interface Delivery {
   unique?: string;
   /** Its queue, when it isn't `"default"`: a worker drains its queues in the order it lists them. */
   queue?: string;
+  /**
+   * Who it runs as, when its listener declares `scope`: what `jobs.scope.store` saved of it, rebuilt by `load` like any
+   * stored scope. Absent: the envelope's, the scope that emitted the event.
+   */
+  scope?: object;
 }
 
 /** One run of a cron: `id` is `<cron id>@<minute>` (`reports.weekly@20261123T0900Z`), so a tick runs once. */
@@ -299,6 +304,8 @@ export interface Listener<O = unknown, C extends Config = any> extends FromInit<
   readonly key?: (payload: O) => string;
   /** While a job with the same value hasn't started, later ones are dropped. */
   readonly unique?: (payload: O) => string;
+  /** Who its jobs run as, from the parsed payload, at commit. Default: the scope that emitted the event. */
+  readonly scope?: (payload: O) => object;
   /** Seconds a try may run before it's stopped and counted as failed. */
   readonly timeout?: number;
   /** Its queue, one of `jobs.queues`. Default `"default"`. */
@@ -906,8 +913,11 @@ export interface Jobs {
   invoke(cron: Cron | string, options?: { at?: Date }): Promise<string>;
 }
 
-/** What `createRegistry` returns. `Cf` is your config's type, so tests can override parts of it. */
-export interface Registry<S extends object = object, Mods extends Record<string, object> = Record<string, object>, Cf = unknown> {
+/**
+ * What `createRegistry` returns. `Cf` is your config's type, so tests can override parts of it; `Sv` your services',
+ * so tests swap them by name.
+ */
+export interface Registry<S extends object = object, Mods extends Record<string, object> = Record<string, object>, Cf = unknown, Sv = unknown> {
   /** Bind who is calling, once per request, job or test: `const caller = registry.as(scope)`. */
   as(scope: S): Caller<S>;
   /** Everything you registered, with ids. Adapters and plugins read this. */
@@ -924,9 +934,14 @@ export interface Registry<S extends object = object, Mods extends Record<string,
   /** @internal used by `logic-sdk/testing` */
   readonly [INTERNAL]: {
     options: RegistryOptions<Mods>;
-    derive(more: Overrides): Registry<S, Mods, Cf>;
-    /** An event as `emit` would make it, for `t.jobs.perform`. */
-    envelope(event: EventDef, payload: unknown, scope: S): Envelope;
+    derive(more: Overrides): Registry<S, Mods, Cf, Sv>;
+    /** Type only: the services, so `createTestRegistry` checks the ones a test swaps. */
+    readonly services?: Sv;
+    /**
+     * A listener's job as an emit would make it, for `t.jobs.perform`: as `scope`, or as its own `scope` when it
+     * declares one.
+     */
+    delivery(listener: RegisteredListener, payload: unknown, scope: S | undefined): Delivery;
     /** The cron runs due in a minute, for `t.jobs.tick`; with `only`, that cron's run, due or not (`t.jobs.perform`). */
     due(at: Date, only?: string): CronJob[];
   };

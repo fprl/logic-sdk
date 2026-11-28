@@ -2,7 +2,7 @@
 // run this one list on every database and driver.
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { z } from "zod";
-import { inProcess, init, type JobsAdapter, type Job, type SqlDatabase } from "../../src/index.ts";
+import { inProcess, init, type Delivery, type JobsAdapter, type Job, type SqlDatabase } from "../../src/index.ts";
 import type { DatabaseQueueOptions, StoredJobs } from "../../src/postgres.ts";
 
 export interface Target {
@@ -418,6 +418,36 @@ export function jobsTableSuite(name: string, target: Target) {
       expect(await registry.jobs.forget("x.nightly@20261123T0300Z")).toBe(false);
       expect(named(await registry.jobs.failed())).toEqual(["a1", "a2", "b1"]);
       expect(ran.filter((r) => r === "tidy")).toEqual([]);
+    });
+
+    test("a listener's own scope is stored on its row: it runs as that, and failed({ scope }) finds it by that", async () => {
+      const { database } = running;
+      await run("delete from logic_jobs");
+      const { mutation, event, listener, createRegistry } = init<{ scope: { who: string; org?: string }; db: any }>();
+      const ran: string[] = [];
+      const woken = event({ payload: z.object({ org: z.string() }) });
+      const wake = mutation({ input: woken.payload, async handler(ctx, p) { ctx.emit(woken, p); } });
+      const asOrg = listener({
+        event: () => woken,
+        scope: (p) => ({ who: "system", org: p.org }),
+        async handler(ctx) {
+          ran.push(`${ctx.scope.who} ${ctx.scope.org}`);
+          throw new Error(AWKWARD);
+        },
+      });
+      const registry = createRegistry({
+        modules: { x: { woken, wake, asOrg } },
+        database: { adapter: database },
+        jobs: { adapter: target.databaseQueue(), scope: { load: (_ctx, saved) => saved } },
+        onError: () => {},
+      });
+      await registry.as({ who: "ana" }).run(wake, { org: "o1" });
+      await registry.jobs.sweep();
+      expect(ran).toEqual(["system o1"]);
+      const failed = await registry.jobs.failed({ scope: { who: "system", org: "o1" } });
+      expect(failed.jobs).toEqual([expect.objectContaining({ source: "x.asOrg", scope: { who: "system", org: "o1" } })]);
+      expect((failed.jobs[0]!.job as Delivery).envelope.scope).toEqual({ who: "ana" }); // the event still says who emitted it
+      expect((await registry.jobs.failed({ scope: { who: "ana" } })).jobs).toEqual([]);
     });
 
     test("invoke: a cron now, through the adapter, beside the minute's own tick; a failed one is kept under its id", async () => {

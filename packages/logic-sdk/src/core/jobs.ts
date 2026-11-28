@@ -124,6 +124,24 @@ export const deliveryOf = (l: RegisteredListener, e: Envelope): Delivery => ({
 });
 
 /**
+ * A listener's own `scope`, as its jobs keep it: from the parsed payload, at commit, then `jobs.scope.store`'s pick.
+ * Undefined when it declares none (its jobs run as the scope that emitted). A throw is a bug in the app: it fails the
+ * mutation, naming the listener, as `key` does.
+ */
+export function declaredScopeOf(l: RegisteredListener, event: string, payload: unknown, stored: (scope: object, what: string) => object): object | undefined {
+  const of = l.listener.scope;
+  if (!of) return undefined;
+  let scope: unknown;
+  try {
+    scope = of(payload);
+  } catch (error) {
+    throw new Error(`[logic-sdk] ${l.id}'s scope threw on ${event}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+  if (!isPlainObject(scope)) throw new Error(`[logic-sdk] ${l.id}'s scope must return the whole scope, an object (got ${JSON.stringify(scope)}) on ${event}.`);
+  return stored(scope, `${l.id}'s scope`);
+}
+
+/**
  * A try that runs past its timeout: aborts its signal (its `ctx.signal`, and no new `ctx.run` starts) and fails the try,
  * as Laravel's `$timeout` and Oban's `timeout/1` count it. JavaScript can't kill it, so what it still does is ignored.
  */
@@ -153,6 +171,8 @@ export interface JobsDeps {
   jobsAdapter: JobsAdapter;
   database: DatabaseAdapter<unknown, unknown> | undefined;
   jobScope: JobScope | undefined;
+  /** What a job keeps of a scope: `jobs.scope.store`'s pick, as a JSON copy. */
+  storedScope(scope: object, what: string): object;
   /** `jobs.failed`: where failed jobs are kept when the adapter keeps none. */
   failedStore: FailedJobs | undefined;
   maxEventDepth: number;
@@ -174,7 +194,7 @@ export interface JobsDeps {
  * calls into jobs, runs one (with its tries), and is what `registry.jobs` calls.
  */
 export function makeJobs(deps: JobsDeps) {
-  const { listeners, crons, functions, idOf, jobsAdapter, database, jobScope, failedStore, maxEventDepth, queues, now, wrap, report, runAs, handlerCtx, loadCtx } = deps;
+  const { listeners, crons, functions, idOf, jobsAdapter, database, jobScope, storedScope, failedStore, maxEventDepth, queues, now, wrap, report, runAs, handlerCtx, loadCtx } = deps;
   /** Your adapter, as messages name it: by what it can't do, and by its own name. */
   const yours = jobsAdapter.name ? `your jobs adapter, ${jobsAdapter.name},` : "your jobs adapter";
 
@@ -284,6 +304,8 @@ export function makeJobs(deps: JobsDeps) {
         if (delay) job.runAt = new Date(Date.parse(e.occurredAt) + delay * 1000).toISOString();
         const key = valueOf(l, "key", e, parsed.get(e));
         if (key) job.key = key;
+        const scope = declaredScopeOf(l, e.name, parsed.get(e), storedScope);
+        if (scope) job.scope = scope;
         if (l.listener.queue) job.queue = l.listener.queue;
         job.unique = valueOf(l, "unique", e, parsed.get(e));
         if (!job.unique) return [job];
@@ -397,14 +419,15 @@ export function makeJobs(deps: JobsDeps) {
     if (hook)
       afterFailed = async (error) => {
         if (error instanceof StalePayload) return;
-        const scope = jobScope?.load ? await jobScope.load(loadCtx(), envelope.scope) : envelope.scope;
+        const stored = job.scope ?? envelope.scope;
+        const scope = jobScope?.load ? await jobScope.load(loadCtx(), stored) : stored;
         const r = await l.event.payload["~standard"].validate(envelope.payload);
         if (!scope || r.issues || idOf(l.event) !== envelope.name) return;
         const ctxEvent: ListenerEvent = { id: envelope.id, name: envelope.name, payload: r.value, occurredAt: envelope.occurredAt, attempt };
         return hook({ ...handlerCtx(scope, envelope.depth, l.id, queued), event: ctxEvent } as never, r.value, error); // SAFETY: as the handler's
       };
     return attemptOnce(async () => {
-      const scope = await scopeOf(job, envelope.scope, attempt);
+      const scope = await scopeOf(job, job.scope ?? envelope.scope, attempt);
       if (!scope) return "discarded";
       const handled = wrap({ id: l.id, kind: "listener", job: { id: job.id, attempt }, meta: l.listener.meta, input: envelope.payload, scope, depth: 0 }, async () => {
         // its listener's event now: one renamed without an `id`, or a listener moved to another event, leaves stale jobs
@@ -512,7 +535,7 @@ export function makeJobs(deps: JobsDeps) {
           id,
           kind: job.kind,
           source: infoOf(job).source,
-          scope: (job.kind === "call" ? job.scope : job.kind === "delivery" ? job.envelope.scope : undefined) as never, // what `store` saved, typed by the caller
+          scope: (job.kind === "call" ? job.scope : job.kind === "delivery" ? (job.scope ?? job.envelope.scope) : undefined) as never, // what `store` saved, typed by the caller
           error,
           failedAt,
           job,

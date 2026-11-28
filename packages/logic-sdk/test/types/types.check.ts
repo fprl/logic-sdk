@@ -142,8 +142,17 @@ listener({ event: () => ev, queue: 1, handler: async () => {} });
 listener({ event: () => ev, key: (p) => p.id.length, handler: async () => {} });
 // @ts-expect-error only fields the payload has
 listener({ event: () => ev, unique: (p) => p.missing, handler: async () => {} });
+listener({ event: () => ev, scope: (p) => ({ actor: null, tenant: p.id }), handler: async () => {} }); // the whole scope, from the payload
+// @ts-expect-error a listener's scope is one of the app's scopes, whole
+listener({ event: () => ev, scope: (p) => ({ tenant: p.id }), handler: async () => {} });
 import { createTestRegistry } from "../../src/testing.ts";
 {
+  createTestRegistry(registry, { services: { mail: () => {} } });
+  createTestRegistry(registry, { services: {} }); // only what the test uses
+  // @ts-expect-error services are the registry's, by name
+  createTestRegistry(registry, { services: { mial: () => {} } });
+  // @ts-expect-error each one typed as the registry's
+  createTestRegistry(registry, { services: { mail: 1 } });
   const t = createTestRegistry(registry);
   t.stub(getOne, async (_, input) => ({ id: input.id, n: 2 }));
   // @ts-expect-error stub must return the function's output type

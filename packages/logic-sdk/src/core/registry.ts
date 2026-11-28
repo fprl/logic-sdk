@@ -1,6 +1,6 @@
 import { CaughtNestedFailure, describeIssues, DomainError, errorsFor, forbiddenOf, moduleOf, PRIVATE } from "./errors.ts";
 import { inProcess, runsNow } from "./in-process.ts";
-import { ADAPTERS, isPlainObject, makeJobs, replaceKeyOf, workersOf } from "./jobs.ts";
+import { ADAPTERS, declaredScopeOf, deliveryOf, isPlainObject, makeJobs, replaceKeyOf, workersOf } from "./jobs.ts";
 import { assertTimeZone, parseSchedule } from "./schedule.ts";
 import { BRAND, INTERNAL } from "./types.ts";
 import type {
@@ -82,7 +82,7 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
   return {
     /** Create the registry once at startup: `createRegistry({ modules, database, services })`. */
     createRegistry: <const Mods extends Record<string, object>, T = ScopeOf<C>>(options: TypedOptions<C, Mods, T>) =>
-      build<ScopeOf<C>, Mods, ConfigOf<C>>(options as RegistryOptions<Mods>, {}), // meta in wrap is typed by CallMetaOf<C>; the values come from typed defs
+      build<ScopeOf<C>, Mods, ConfigOf<C>, ServicesOf<C>>(options as RegistryOptions<Mods>, {}), // meta in wrap is typed by CallMetaOf<C>; the values come from typed defs
     /** Reads data. Can run other queries. No writes, no events, no services. */
     query: make("query") as Constructor<C, "query">,
     /** Changes data inside one transaction. Can run queries and mutations (same transaction) and emit events. */
@@ -154,6 +154,15 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
        */
       unique?: (payload: O) => string;
       /**
+       * Who its jobs run as, when it isn't the scope that emitted the event: `scope: (p) => ({ kind: "system", job:
+       * "agents.wake", organization: p.organization })`, the whole scope, as a cron's `scope` or `ctx.run`'s. For work
+       * that belongs to the organization rather than to the person who caused it, so it still runs after they leave.
+       * From the parsed payload, at commit, like `key`: sync and from the event only, so the emitter puts what it needs
+       * in the event (from its own `ctx.scope`, never from `input`). Saved through `jobs.scope.store` and rebuilt by
+       * `load`, like every stored scope. A throw fails the mutation. Every `ctx.run` inside still checks `authorize`.
+       */
+      scope?: (payload: O) => ScopeOf<C>;
+      /**
        * Seconds a try may run, like Laravel's `$timeout`. Past it, `ctx.signal` aborts, no new `ctx.run` starts, and
        * the try counts as failed (retried while `attempts` are left). JavaScript can't stop code mid-flight: a mutation
        * already running still commits.
@@ -174,7 +183,7 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
        */
       failed?: (ctx: ListenerCtx<C, O>, payload: O, error: unknown) => Promise<unknown>;
     }): Listener<O, C> => {
-      const { id, event, attempts, delay, when, key, unique, timeout, queue, meta, handler, failed } = def;
+      const { id, event, attempts, delay, when, key, unique, scope, timeout, queue, meta, handler, failed } = def;
       checkAttempts("listener", attempts);
       if (delay !== undefined && !(Number.isFinite(delay) && delay >= 0))
         throw new Error(`[logic-sdk] listener delay must be seconds, 0 or more (got ${delay}).`);
@@ -183,7 +192,7 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
       // two jobs of one key with different values would be inserted in `unique` order (the lock order), not emit order
       if (key && unique) throw new Error("[logic-sdk] a listener takes key or unique, not both: key runs every job in order, unique drops the ones waiting.");
       // meta is checked against ListenerMetaOf<C> above and stored loose, like Fn.meta, for wrap and adapters
-      return Object.freeze({ [BRAND]: "listener" as const, kind: "listener" as const, id, event, attempts, delay, when, key, unique, timeout, queue, meta: meta as Listener["meta"], handler, failed });
+      return Object.freeze({ [BRAND]: "listener" as const, kind: "listener" as const, id, event, attempts, delay, when, key, unique, scope, timeout, queue, meta: meta as Listener["meta"], handler, failed });
     },
   };
 }
@@ -365,10 +374,10 @@ export function describeModules(modules: Record<string, object>) {
   return { ids, functions, events, listeners, crons };
 }
 
-function build<S extends object, Mods extends Record<string, object>, Cf = unknown>(
+function build<S extends object, Mods extends Record<string, object>, Cf = unknown, Sv = unknown>(
   options: RegistryOptions<Mods>,
   o: Overrides,
-): Registry<S, Mods, Cf> {
+): Registry<S, Mods, Cf, Sv> {
   const { ids, functions, events, listeners, crons } = describeModules(options.modules);
 
   const database = o.database ?? options.database?.adapter;
@@ -557,6 +566,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     jobsAdapter,
     database,
     jobScope,
+    storedScope,
     failedStore,
     maxEventDepth,
     queues: options.jobs?.queues ?? [],
@@ -713,8 +723,15 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     jobs,
     [INTERNAL]: {
       options,
-      derive: (more: Overrides) => build<S, Mods, Cf>(options, { ...o, ...more, config: mergeConfig(o.config, more.config) }),
-      envelope: (event, payload, scope) => envelopeOf(event, payload, scope, 1),
+      derive: (more: Overrides) => build<S, Mods, Cf, Sv>(options, { ...o, ...more, config: mergeConfig(o.config, more.config) }),
+      delivery(listener, payload, scope) {
+        const own = declaredScopeOf(listener, idOf(listener.event), payload, storedScope);
+        if (own && scope !== undefined)
+          throw new Error(`[logic-sdk] t.jobs.perform(${listener.id}) got { scope }, but ${listener.id} declares its own: leave it out, its jobs run as that.`);
+        if (!own && scope === undefined) throw new Error(`[logic-sdk] t.jobs.perform(${listener.id}) needs { scope }: the scope that emitted the event.`);
+        const job = deliveryOf(listener, envelopeOf(listener.event, payload, scope ?? listener.listener.scope!(payload), 1));
+        return own ? { ...job, scope: own } : job;
+      },
       due,
     },
   };
