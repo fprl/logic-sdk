@@ -1,18 +1,22 @@
 ---
 title: Meta
-description: Your own typed data about each function, read by wrap and adapters.
+description: Your own typed data about each function, read by wrap, integrations and adapters.
 ---
 
-Tags, rate limits, whether an AI agent may call it: anything you want to know about a function from the outside. The shape is declared once, in your config. The values are set per function. Meta is yours: the library reserves no key in it. Adapters that read meta export their part of the shape, under their own name, for you to add. Yours goes on functions and listeners. An adapter's goes only where it reads it: `AIMeta` on queries, mutations and actions, a queue's own on listeners (`ForListeners`). Each `init` has only what its own config adds.
+Meta is your own typed data about a function: tags, rate limits, AI descriptions. Declare its shape once in `Config`, and set values per function. The library reserves no key. An integration exports its part of the shape (`AIMeta`) for you to add.
 
 ```ts
 // logic.ts
 type Config = {
   scope: Scope;
   db: DrizzleDb<Db>;
-  meta: AIMeta & { tags?: string[] };  // AIMeta from logic-sdk/ai: { ai?: { tool?, description? } }
+  meta: AIMeta & { tags?: string[] };  // AIMeta from logic-sdk/ai: { ai?: { description? } }
 };
 ```
+
+- **Yours goes on functions, listeners and crons.**
+- **An integration's or adapter's part goes only where it reads it:** `AIMeta` on queries, mutations and actions, a queue's own on listeners and crons (`ForListeners`).
+- **Each `init` has only what its own config adds.**
 
 ```ts
 // a module
@@ -47,7 +51,7 @@ wrap: async (call, next) => {
 
 What the job runs (`ctx.run` inside it) has no `call.job`: it's set on the job's own call only.
 
-An adapter of your own says where it reads:
+An integration or adapter of your own says where it reads:
 
 ```ts
 import type { ForFunctions, ForListeners } from "logic-sdk";
@@ -56,4 +60,4 @@ export type RateLimitMeta = ForFunctions<{ rateLimit?: { max: number } }>;
 export type QueueMeta = ForListeners<{ queue?: { priority: number } }>;
 ```
 
-Adapters read it from the function (`fn.meta`), each from its own key. A function can't set `meta` unless your config declares its shape.
+Each reads it from the function (`fn.meta`), under its own key. A function can't set `meta` unless your config declares its shape.

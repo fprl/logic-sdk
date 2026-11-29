@@ -6,7 +6,7 @@ description: Six kinds, codes namespaced to your module, and when catching makes
 Throw expected failures from `ctx.errors`. The code gets your module's name for you:
 
 ```ts
-// Inside bookings.cancel
+// Inside bookings.confirm
 
 // A rule said no, and trying again won't help: "bookings.not_pending"
 throw ctx.errors.reject("not_pending", { status });
@@ -17,13 +17,11 @@ throw ctx.errors.conflict("dates_taken");
 // It doesn't exist, or isn't visible here: "bookings.not_found"
 throw ctx.errors.notFound();
 
-// The caller may not do this: "bookings.cancel.forbidden"
+// The caller may not do this: "bookings.confirm.forbidden"
 throw ctx.errors.deny();
 ```
 
 Every expected failure is a `DomainError` with a `kind`, a `code` and optional `details`.
-
-**Why `throw` and not a method that throws?** TypeScript narrows after `throw`: below `if (!booking) throw ...`, `booking` is defined. A `never`-returning method would only narrow if its type were declared explicitly, and `ctx` is contextually typed, so it wouldn't.
 
 ## Kinds
 
@@ -36,7 +34,7 @@ Every expected failure is a `DomainError` with a `kind`, a `code` and optional `
 | `conflict` | Someone got there first | `ctx.errors.conflict(code)` |
 | `rejected` | A rule said no | `ctx.errors.reject(code)` |
 
-Kinds are domain words, not status codes. Each adapter maps them: see [HTTP](/docs/adapters/fetch#errors) and [oRPC](/docs/adapters/orpc#errors).
+Kinds are domain words, not status codes. Each integration maps them: see [HTTP](/docs/adapters/fetch#statuses) and [oRPC](/docs/adapters/orpc#errors).
 
 ## Unexpected errors
 
@@ -44,9 +42,9 @@ Anything else that's thrown is a bug: a plain `Error`, invalid output, an invali
 
 Bad input works the same way. From a client, it's `invalid` (400). From a nested `ctx.run`, it's your own code passing the wrong thing: a bug, so a 500.
 
-## Authentication lives at the edge
+## Authentication lives at the entry
 
-Whether there's a valid session is decided before any function runs, in the code that builds the scope. Two cases:
+Whether there's a valid session is decided before any function runs, in `scopeFrom(request)`, the code that builds the scope. Two cases:
 
 - **The mount serves public functions too:** return a scope with no actor. Functions that need one fail their policy with `forbidden` (403).
 - **The mount is entirely session-only** (an admin API, say): throw `unauthenticated()` where you build the scope, and `toResponse` makes it a 401.
@@ -54,10 +52,10 @@ Whether there's a valid session is decided before any function runs, in the code
 ```ts
 import { unauthenticated } from "logic-sdk";
 
-async function callerFor(request: Request) {
+async function scopeFrom(request: Request): Promise<Scope> {
   const session = await auth.getSession(request);
   if (!session) throw unauthenticated();
-  return registry.as(scopeFrom(session));
+  return { actor: session.user, accountId: session.accountId, locale: session.locale };
 }
 ```
 
@@ -76,11 +74,7 @@ await caller.run(bookings.confirm, { bookingId });
 
 ## Why codes aren't typed
 
-The six kinds are a fixed, typed set. Codes are plain strings, on purpose.
-
-Functions call each other. The honest list of codes `bookings.confirm` can fail with includes every code from every function it runs, and a typed list per function would have to repeat them all to stay true.
-
-Test the codes that matter, and branch on one with `isDomainError`:
+Codes are plain strings: a function's codes include every code from what it runs. Test the ones that matter, and branch with `isDomainError`:
 
 ```ts
 if (isDomainError(error, "bookings.not_pending")) {
@@ -90,7 +84,7 @@ if (isDomainError(error, "bookings.not_pending")) {
 
 ## Catching
 
-Errors bubble up to the edge by default, and most code never catches them. When you do, where you catch decides what you can do.
+Errors bubble up to the entry by default, and most code never catches them. When you do, where you catch decides what you can do.
 
 **In an action, catch and recover.** Each mutation the action ran committed (or failed) on its own.
 
@@ -114,8 +108,6 @@ try {
   throw ctx.errors.reject("cannot_confirm");
 }
 ```
-
-Postgres itself aborts a transaction after a failed statement, so nothing after the catch can write.
 
 ## Database errors
 

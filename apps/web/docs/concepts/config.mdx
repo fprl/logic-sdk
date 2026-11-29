@@ -16,11 +16,11 @@ type Config = {
   };
 };
 
-export const { query, mutation, action, event, listener, createRegistry } = init<Config>();
+export const { query, mutation, action, event, listener, cron, createRegistry } = init<Config>();
 ```
 
 ```ts
-// src/registry.ts, or wherever your app starts
+// src/registry.ts, or wherever your app's entry is
 export const registry = createRegistry({
   modules: { orders, catalog },
   database: { adapter: drizzleAdapter(db) },
@@ -44,7 +44,7 @@ export const place = mutation({
 });
 ```
 
-- **Everywhere.** Queries, mutations, actions and listeners all read the same `ctx.config`. Policies don't: they read only the scope.
+- **Everywhere.** Every function, listener and cron reads the same `ctx.config`, and so does `jobs.scope.load`. Policies don't: they read only the scope.
 - **Typed.** Once you declare `config`, `createRegistry` requires it, with that shape.
 - **Read-only.** It's copied and frozen when the registry is created. Changing the object you passed in later changes nothing.
 - **Plain data.** Strings, numbers, booleans, null, arrays and plain objects. Anything else (a function, a `Date`, a `Map`, a class instance) throws at startup with its path: `config.app.launch is Date`.
@@ -52,7 +52,7 @@ export const place = mutation({
 
 ## Env stays outside your modules
 
-Read `process.env`, `import.meta.env` or Cloudflare's `env` wherever your app starts: the registry file, routes, scripts, a `env.ts` with t3-env. Inside a module, read `ctx.config`.
+Read `process.env`, `import.meta.env` or Cloudflare's `env` at the entry: the registry file, routes, scripts, a `env.ts` with t3-env. Inside a module, read `ctx.config`.
 
 That keeps modules testable without touching globals, and the same code runs on Node, Workers and Vercel.
 
@@ -61,7 +61,7 @@ That keeps modules testable without touching globals, and the same code runs on 
 | | Holds | Read by | Example |
 |---|---|---|---|
 | **`config`** | Plain settings, the same for every call | Every function | A base URL, a limit, a currency |
-| **`services`** | Clients that talk to the network | Actions and listeners | A Stripe client, a mailer |
+| **`services`** | Clients that talk to the network | Actions, listeners and crons | A Stripe client, a mailer |
 | **`scope`** | Who and where, per call | Every function and policy | The actor, the account, the locale |
 
 A secret usually belongs inside a service: build `stripe(process.env.STRIPE_KEY)` at the entry and pass the client. Config can hold a secret if you need one as a value, but then every function can read it.
@@ -76,7 +76,7 @@ const t = createTestRegistry(registry, {
 });
 ```
 
-The original registry isn't touched. Give a test registry with other settings its own test file: tests on one connection run one transaction at a time.
+The original registry isn't touched. Put a test registry with other settings in its own file: tests on one connection run one transaction at a time.
 
 ## In the CLI
 

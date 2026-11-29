@@ -28,9 +28,9 @@ export const priceStay = query({
 - **`action`** talks to the outside world: payments, email, AI. It has no transaction, so each mutation it runs commits on its own.
 - **`listener({ event: () => ev, handler(ctx, payload) })`** reacts to an event after commit. It behaves like an action.
 
-The JSDoc above it is one sentence. Your editor shows it on hover wherever the function is used, and `logic-sdk list` and `show` print it. What an AI tool reads lives in [meta](/docs/concepts/meta), owned by the adapter: `meta: { ai: { description } }`.
+The JSDoc above it is one sentence. Your editor shows it on hover wherever the function is used, and `logic-sdk list` and `show` print it. What an AI tool reads lives in [meta](/docs/concepts/meta), owned by the integration: `meta: { ai: { description } }`.
 
-A function that takes nothing leaves out `input`. Its handler gets only `ctx`, and callers write `run(fn)`:
+A function that takes nothing leaves out `input` (`fn.input` is then `undefined`). Its handler gets only `ctx`, and callers write `run(fn)`:
 
 ```ts
 /** Everything for sale */
@@ -47,28 +47,26 @@ A function keeps its schema as you wrote it, so a form can take its fields from 
 const fields = properties.update.input.pick({ name: true, city: true });
 ```
 
-Without `input`, `fn.input` is `undefined`.
-
 `ctx` comes first everywhere: in handlers, in listeners (`handler(ctx, payload)`) and in your own helpers.
 
 ## ctx
 
 The first argument of `handler`:
 
-| | query | mutation | action and listener |
+| | query | mutation | action, listener, cron |
 |---|---|---|---|
 | `scope` | ✓ | ✓ | ✓ |
 | `db` | read-only | the transaction | |
 | `run(fn, input, { scope?, signal? })` | queries | queries and mutations | anything |
 | `emit(event, payload)` | | ✓ | |
+| `schedule(fn, input, { at } \| { delay })` | | ✓ | |
 | `services` | | | ✓ |
-| `now()` | ✓ | ✓ | ✓ |
+| `now()`: never `new Date()`, so tests can freeze it | ✓ | ✓ | ✓ |
 | `errors` (`reject`, `conflict`, `notFound`, `deny`) | ✓ | ✓ | ✓ |
 | `config` | ✓ | ✓ | ✓ |
-| `signal` | | | ✓ (undefined in listeners) |
+| `signal` | | | ✓ (in a listener: only with a `timeout`) |
 | `event` | | | listeners only |
-
-Time comes from `ctx.now()`, never `new Date()`, so tests can freeze it.
+| `cron` | | | crons only |
 
 ## Helpers take ctx
 
@@ -108,9 +106,15 @@ Inside a module, you can call your own functions two ways. They aren't the same:
 
 **Across modules, always `run`**, through the other module's index. Never import its `data.ts` or `schema.ts`.
 
+**Reads go both ways, writes go one way.** A properties page can `run` a bookings query while creating a booking `run`s a properties query: a query can't write, emit or schedule, so that's not a cycle. Don't have modules run each other's mutations or actions in a circle: make one direction an event.
+
+**`ctx.run` nests at most 64 calls deep.** Past that it throws a plain error with the path (`… → a.ping → b.pong → a.ping`), because a function that runs itself, directly or through other modules, never returns. Recurse in a helper that takes `ctx` instead, or make each step separate work: an event, or `ctx.schedule`.
+
 ## Private functions
 
-A function its module's index doesn't export is private: only that module's own code can reach it, and `ctx.run` runs it as part of the module that runs it. You need one when an action has to write. An action has no `db`, so the write is a mutation, and exported, any module, route or agent could call it directly and skip what the action checks first.
+Two words, two things. An **internal** function is one you don't publish (see [Authorization](/docs/concepts/authorization#internal-functions)). A **private** function is one its module's index doesn't export: only that module's own code can reach it, and `ctx.run` runs it as part of the module that runs it.
+
+You need one when an action writes. An action has no `db`, so the write is a mutation. If you export that mutation, any module, route or agent can call it and skip the action's checks.
 
 ```ts
 // files/actions.ts
@@ -135,13 +139,9 @@ export const upload = action({
 | | Exported from the index | Private |
 |---|---|---|
 | `ctx.run` | Runs as its own module | Runs as the module that runs it: `files.(private)` in `wrap`, `files.<id>` if it sets `id` |
-| `ctx.schedule`, a cron's `run`, `registry.as(scope).run`, adapters, tests' `t.run` | Yes | Refused: they find code by name, and a private one has none |
+| `ctx.schedule`, `registry.as(scope).run`, integrations, tests' `t.as(scope).run` | Yes | Refused: they find code by name, and a private one has none |
 
-When two files of the module need the same private function, put it in `data.ts` and import it from there: the index never re-exports `data.ts`. Not in `mutations.ts`: exporting it from there for the other file would make the index's `export * from "./mutations"` publish it.
-
-Test a private function through the exported one that runs it, as with any unexported code. Another module importing `files/data.ts` directly would run it as its own: keep imports to each module's index with your linter (`logic-sdk graph` shows the edge). A listener, cron or event the index doesn't export never runs.
-
-**Reads go both ways, writes go one way.** A properties page can `run` a bookings query while creating a booking `run`s a properties query: a query can't write, emit or schedule, so that's not a cycle. Don't have modules run each other's mutations or actions in a circle: make one direction an event.
-
-**`ctx.run` nests at most 64 calls deep.** Past that it throws a plain error with the path (`… → a.ping → b.pong → a.ping`), because a function that runs itself, directly or through other modules, never returns. Recurse in a helper that takes `ctx` instead, or make each step separate work: an event, or `ctx.schedule`.
+- **Two files need the same private function?** Put it in `data.ts`. The index never re-exports `data.ts`. Don't put it in `mutations.ts`: `export * from "./mutations"` would publish it.
+- **Test a private function** through the exported one that runs it, as with any unexported code.
+- **Keep imports to each module's index** with your linter: another module importing `files/data.ts` would run it as its own (`logic-sdk graph` shows the edge).
 

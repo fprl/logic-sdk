@@ -20,7 +20,7 @@ const result = await generateText({
 });
 ```
 
-`toAITool(caller, fn)` turns one function into an [AI SDK](https://ai-sdk.dev) tool. You name it, like any tool you'd write with the AI SDK's own `tool()`, and the object you pass to `tools` is the list of what the agent can do. The input and output schemas are the ones you already wrote, and the tool is typed. Its description comes from `meta: { ai: { description } }`, or `toAITool(caller, fn, { description })` for one call. It's optional, but models pick tools better with one.
+`toAITool(caller, fn)` turns one function into an [AI SDK](https://ai-sdk.dev) tool. You name it, and the `tools` object lists what the agent can do. The schemas are the function's own, and the tool is typed. The description comes from `meta.ai.description` (add `AIMeta` to your meta: `init<{ ...; meta: AIMeta & AppMeta }>()`), or `{ description }` per call. It's optional, but models pick tools better with one.
 
 ## Same rules as everyone else
 
@@ -33,21 +33,24 @@ Every tool call goes through `caller.run`. That means an agent gets exactly what
 
 There's no separate "AI backend" to keep in sync with your API.
 
-A description resolves in this order: the call's `description` option, then `meta.ai.description` (add `AIMeta` to your meta: `init<{ ...; meta: AIMeta & AppMeta }>()`), else none.
-
 To tell agent calls apart in your audit log or policies, put it in the scope: `registry.as({ ...scope, via: "agent" })`.
 
 ## In a listener or an action
 
-An agent that works on its own runs in a job, not a request. There's no `registry.as` there: a ctx is the caller. Run the agent's part as an action with the agent's scope, and every tool call inside is the agent's:
+An agent that works on its own runs in a job, not a request. There, `ctx` is the caller. Run the agent's work as an action with the agent's scope: every tool call inside runs as the agent.
 
 ```ts
+// policies.ts: the agent is one more variant of your Scope union, with actor: null like the system
+export type AgentScope = { kind: "agent"; agentId: string; actor: null; accountId: string };
+export type Scope = SignedOutScope | MemberScope | SystemScope | AgentScope;
+export const agent = (s: Scope): s is AgentScope => "kind" in s && s.kind === "agent";
+
 // the job: wake the agent, as the agent
 export const wake = listener({
   event: () => agents.woken,
-  key: (e) => e.conversationId,
+  key: (p) => p.conversationId,
   async handler(ctx, { conversationId, agentId }) {
-    await ctx.run(respond, { conversationId }, { scope: { kind: "agent", agentId, organization: ctx.scope.organization } });
+    await ctx.run(respond, { conversationId }, { scope: { kind: "agent", agentId, actor: null, accountId: ctx.scope.accountId } });
   },
 });
 
@@ -65,7 +68,7 @@ export const respond = action({
 });
 ```
 
-Inside the action, something that runs as someone else gets the scope it needs, as any call does: `ctx.run(runs.record, step, { scope: systemScope })`.
+Inside the action, something that runs as someone else gets the scope it needs, as any call does: `ctx.run(runs.record, step, { scope: { kind: "system", job: "agents.respond", actor: null, accountId: ctx.scope.accountId } })`.
 
 ## Other AI SDK options
 
@@ -81,7 +84,7 @@ const tools = {
 
 ## Asking a person first
 
-Approval is the AI SDK's job, not ours. Use its `toolApproval` option, keyed by tool name:
+The AI SDK handles approval. Use its `toolApproval` option, keyed by tool name:
 
 ```ts
 streamText({
@@ -104,5 +107,5 @@ Domain errors reach the model on purpose, so it can recover: suggest other dates
 
 ## Requirements
 
-- `ai` 7 or newer, any provider.
+- `ai` 7, any provider.
 - A schema library that converts to JSON Schema, so the model can read it. Zod 4 does.

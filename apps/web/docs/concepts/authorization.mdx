@@ -7,7 +7,7 @@ Every call answers three questions, in this order, each in one place:
 
 | Question | Where it's answered | Fails with |
 |---|---|---|
-| **Who are you?** | The [scope](/docs/concepts/scope), built at the edge | `unauthenticated` (401), only on session-only mounts |
+| **Who are you?** | The [scope](/docs/concepts/scope), built at the entry | `unauthenticated` (401), only on session-only mounts |
 | **What can you see?** | Account-scoped loading in `data.ts` | `not_found` (404) |
 | **What may you do?** | `authorize` for the function, `can*` for the record | `forbidden` (403) |
 
@@ -24,8 +24,9 @@ export type SignedOutScope = Base & { actor: null };
 export type MemberScope = Base & { actor: Actor };
 export type StaffScope = Base & { actor: Actor & { role: "agent" | "owner" | "admin" } };
 export type AdminScope = Base & { actor: Actor & { role: "admin" } };
+export type SystemScope = { kind: "system"; job: string; actor: null; accountId?: string }; // see Scope
 // Signed in or not: a union, so guards can narrow it
-export type Scope = SignedOutScope | MemberScope;
+export type Scope = SignedOutScope | MemberScope | SystemScope;
 
 export const anyone = () => true;
 export const member = (s: Scope): s is MemberScope => s.actor !== null;
@@ -33,7 +34,7 @@ export const staff = (s: Scope): s is StaffScope => s.actor !== null && s.actor.
 export const admin = (s: Scope): s is AdminScope => s.actor?.role === "admin";
 ```
 
-Make `Scope` a union of signed in and signed out: then a simple check like `member` narrows it (TypeScript would even infer the guard). Compound checks like `staff` and `admin` look inside the actor, so they need their `s is ...` written out. Inside `handler`, `ctx.scope` has the narrowed type.
+A union lets guards narrow `ctx.scope`. Write `s is ...` on each guard that looks inside the actor (`staff`, `admin`). Inside `handler`, `ctx.scope` has the narrowed type.
 
 ## `authorize`: who may call the function
 
@@ -54,11 +55,11 @@ export const block = mutation({
 - **Runs on every call**: from HTTP, from an agent, from another function, from your own job. Nested calls too.
 - **Runs first**, before input validation, before any transaction opens.
 - **Must return exactly `true`.** Anything else is `forbidden` (403), even when nobody is signed in.
-- **Sync, and reads only the scope.** No database, no input. A policy that returns a Promise throws.
+- **Sync, and reads only the scope.** No database, no input. An async policy is a type error. At runtime its Promise is `forbidden`.
 
 ## Publishing: your routes, not a flag
 
-A function is published by passing it to an adapter: your oRPC router, an AI tool, a route that calls it. That list is your API surface, in one file you review:
+A function is published by passing it to an integration (your oRPC router, an AI tool) or by calling it from your own route. That list is your API surface, in one file you review:
 
 ```ts
 // src/rpc.ts
@@ -67,13 +68,13 @@ export const router = {
 };
 ```
 
-The adapters need `authorize`: a published function says who may call it, and everyone is a decision too (`authorize: anyone`). Without one, `toORPCProcedure` and `toAITool` are a type error, and throw if a cast gets through. Add an [`output`](/docs/concepts/output) too: it decides what leaves.
+Integrations need `authorize`. Everyone is a decision too: `authorize: anyone`. Without one, `toORPCProcedure` and `toAITool` are a type error, and throw if a cast gets through. Add an [`output`](/docs/concepts/output) too: it decides what leaves.
 
 Nothing is reachable until you list it.
 
 ## Internal functions
 
-A function no adapter publishes is internal: other functions `run` it, and your own server code (jobs, webhooks, scripts) calls it with `caller.run`. `authorize` is optional there, and still runs if you set it.
+A function you don't publish is internal: other functions `run` it, and your own server code (jobs, webhooks, scripts) calls it with `caller.run`. `authorize` is optional there, and still runs if you set it. Internal is not the same as [private](/docs/concepts/functions#private-functions): a private function is one its module's index doesn't export.
 
 ## Record rules: `can*`
 
@@ -115,14 +116,14 @@ export const list = query({
 ## Nested calls and listeners
 
 - **Nested calls keep the scope**, and each callee's `authorize` runs against it.
-- **Listeners run with the emitter's scope.** A booking confirmed by a guest reaches `tasks.prepareStay` as that guest. A listener for work that belongs to the organization declares its own [`scope`](/docs/concepts/jobs#running-as-the-organization-scope).
+- **Listeners run with the emitter's scope.** A booking confirmed by a guest reaches `tasks.prepareStay` as that guest. A listener for work that belongs to the account declares its own [`scope`](/docs/concepts/jobs#running-as-the-account-scope).
 - So **listeners and jobs run internal functions**, which carry no `authorize` or one that fits the job. Keep published functions thin: check, then `run` the internal function that does the work.
-- **Acting as someone else on purpose** is a scope change for one call, and every check inside it sees the new one. `logic-sdk show` lists it on that run: `tasks.create (scope: actor)`.
+- **Acting as someone else on purpose** is a scope change for one call, and every check inside it sees the new one. `logic-sdk show` lists it on that run: `tasks.create (scope: kind, job, actor, accountId)`.
 
 ```ts
-const system = { id: "system", role: "admin" } as const;
-
-await ctx.run(tasks.create, { bookingId, title: "Prepare the house" }, { scope: { ...ctx.scope, actor: system } });
+await ctx.run(tasks.create, { bookingId, title: "Prepare the house" }, {
+  scope: { kind: "system", job: "tasks.prepareStay", actor: null, accountId: ctx.scope.accountId },
+});
 ```
 
 ## `authorize` and `scope`: who may call, and who runs
@@ -141,7 +142,7 @@ flowchart LR
 |---|---|---|
 | Query, mutation, action | Yes: a request, a handler, an AI tool | `authorize`: who may call it |
 | Cron | No: the clock starts it | `scope`: who runs |
-| Listener | No: an event starts it | The emitter's scope, or its own [`scope`](/docs/concepts/jobs#running-as-the-organization-scope) |
+| Listener | No: an event starts it | The emitter's scope, or its own [`scope`](/docs/concepts/jobs#running-as-the-account-scope) |
 
 A function never declares a scope. A mutation that always ran as the system would give the system's rights to every caller. To change who runs, change it at the call: `ctx.run(fn, input, { scope })`.
 

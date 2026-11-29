@@ -25,7 +25,7 @@ export const prepareStay = listener({
 
 - **Delivered only after commit.** A rolled-back mutation emits nothing.
 - **Each listener runs like an action**, so every mutation it runs commits on its own.
-- **A failing listener never fails the caller.** The error goes to `onError`.
+- **A failing listener never fails the caller.** The error goes to `onError`. In tests it does fail the caller: see [Testing](/docs/testing#jobs-in-tests).
 - **`event` is a thunk** (`() => bookings.confirmed`), so two modules can import each other's index without an import-cycle crash.
 - **What you emit is what's delivered.** `emit` takes a snapshot of the payload.
 - **`emit` returns the event it queued:** `{ id, name, payload, occurredAt }`, the same `id` its listeners see as `ctx.event.id`. A row that must commit with the change (a timeline, an audit trail) can carry it, and a listener finds that row by `ctx.event.id`:
@@ -70,7 +70,7 @@ export default {
 };
 ```
 
-**Node:** create the registry once at startup, with no `waitUntil`. A request waits for its listeners, so a graceful shutdown that drains requests drains them too. To answer first, use the [database queue](/docs/adapters/drizzle#database-queue) and run [`work(registry)`](/docs/concepts/jobs#workers-on-node) in the process: it takes the request's jobs and starts them at once, and a restart that cuts one off is swept up after its lease (retried if it has `attempts` left, else kept as failed for `registry.jobs.retry(id)`).
+**Node:** create the registry once, with no `waitUntil`. A request waits for its listeners. To answer first, run [`work(registry)`](/docs/concepts/jobs#workers-on-node) with the [database queue](/docs/adapters/drizzle#database-queue).
 
 ## Loops
 
@@ -78,4 +78,4 @@ A listener whose mutation emits the event it listens to would loop forever. Deli
 
 ## Durability
 
-By default, listeners run in-process right after commit, so a crash between commit and delivery loses them. When that matters, use a durable adapter like the [database queue](/docs/adapters/drizzle#database-queue). How jobs run, retry and who they run as: [Jobs](/docs/concepts/jobs).
+By default, a crash between commit and delivery loses listeners. When that matters, use a stored adapter: see [Jobs](/docs/concepts/jobs).

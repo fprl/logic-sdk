@@ -18,8 +18,8 @@ export const confirm = mutation({
   },
 });
 
-const caller = registry.as({ actor, accountId });  // HTTP, a job, a script, a test
-await caller.run(confirm, { bookingId });`;
+const caller = registry.as({ actor, accountId, locale }); // HTTP, a job, a script, a test
+await caller.run(bookings.confirm, { bookingId });`;
 
 const points = [
   { title: "One transaction", body: "A mutation and every mutation it runs commit together, across modules. A nested failure rolls back everything." },

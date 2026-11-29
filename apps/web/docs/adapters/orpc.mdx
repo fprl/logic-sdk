@@ -42,7 +42,7 @@ await client.bookings.confirm({ bookingId });
 ```
 
 - **Each one is a real oRPC procedure,** so it takes your middleware and metadata: `toORPCProcedure(bookings.confirm).use(rateLimit)`, `.meta(...)` for OpenAPI routes. Your own procedures sit next to them in the same router.
-- **It needs `authorize`:** a published function says who may call it. Everyone is a decision too (`authorize: anyone`, with `const anyone = () => true`). A function without one is a type error, and throws if a cast gets it through.
+- **It needs `authorize`:** a published function says who may call it. Everyone is a decision too: `authorize: anyone`. A function without one is a type error, and throws if a cast gets it through.
 - **`output` is optional,** and worth it: it strips what you didn't mean to send (a row's password hash) and the client's types come from it. Without it, the client gets the handler's return type, all of it. See [Output](/docs/concepts/output).
 - **The context's `caller` is typed with your `init`'s scope.** Validation runs once, in the registry. Requires `@orpc/server` 2.0 beta.
 

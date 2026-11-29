@@ -25,7 +25,7 @@ bun run test                       # PGlite in-process, plus the Worker inside w
 
 ## Bookings: a bigger app
 
-`examples/bookings` has six modules (properties, availability, pricing, enquiries, bookings, tasks): cross-module transactions, a payment action that refunds on failure, listeners that email guests in their locale, and a Postgres exclusion constraint that makes double-booking impossible under concurrency. A Hono server mounts the fetch and oRPC adapters.
+`examples/bookings` has six modules (properties, availability, pricing, enquiries, bookings, tasks): cross-module transactions, a payment action that refunds on failure, listeners that email guests in their locale, and an advisory lock backed by a Postgres exclusion constraint, so double-booking is impossible under concurrency. A Hono server mounts the fetch and oRPC integrations.
 
 ```bash
 cd examples/bookings
