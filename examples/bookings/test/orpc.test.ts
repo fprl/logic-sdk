@@ -42,7 +42,7 @@ test("oRPC: over HTTP with RPCHandler + typed client, domain errors keep their c
   const b = await client().bookings.request({ propertyId: p.id, checkIn: "2026-07-01", checkOut: "2026-07-02", guestEmail: "g@x.com" });
   expect(b.total).toEqual(100_00);
   expect((await client("agent").bookings.confirm({ bookingId: b.id })).status).toEqual("confirmed");
-  await expect(client("agent").bookings.confirm({ bookingId: b.id })).rejects.toMatchObject({ code: "UNPROCESSABLE_CONTENT", data: { code: "bookings.not_pending" } });
+  await expect(client("agent").bookings.confirm({ bookingId: b.id })).rejects.toMatchObject({ code: "UNPROCESSABLE_CONTENT", data: { code: "bookings.notPending" } });
 
   // the wire format, as the README's curl sends it: the input under "json"
   const raw = await serve(new Request("http://local/rpc/properties/create", {

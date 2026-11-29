@@ -100,7 +100,7 @@ The tool runs only after the person approves, and then it goes through `authoriz
 
 | Failure | The model gets |
 |---|---|
-| A domain error (`ctx.errors.reject`, a failed policy...) | Its code and details, e.g. `pricing.min_nights {"minNights":2,"nights":1}` |
+| A domain error (`ctx.error(...)`, a failed policy...) | Its code, its message and details, e.g. `pricing.minNights: Stay at least 2 nights {"minNights":2,"nights":1}` |
 | Anything unexpected | `internal_error` only |
 
 Domain errors reach the model on purpose, so it can recover: suggest other dates, ask for a longer stay. Unexpected errors are reported to `onError` (default: `console.error`) and never reach the model's context, so database messages and stack traces stay private.

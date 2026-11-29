@@ -1,13 +1,15 @@
 import { z } from "zod";
-import { mutation } from "../logic";
+import { error, mutation } from "../logic";
 import { orderLink } from "./data";
+
+export const tooManyItems = error();
 
 /** Place an order */
 export const place = mutation({
   input: z.object({ items: z.number() }),
   async handler(ctx, { items }) {
     const { config } = ctx;
-    if (items > config.orders.maxItems) throw ctx.errors.reject("too_many_items");
+    if (items > config.orders.maxItems) throw ctx.error(tooManyItems);
     return { link: orderLink(ctx, "1") };
   },
 });

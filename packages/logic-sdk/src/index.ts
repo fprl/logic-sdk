@@ -17,7 +17,11 @@ export type {
   Delivery,
   EmittedEvent,
   Envelope,
-  Errors,
+  CodePattern,
+  DomainErrorFor,
+  ErrorCode,
+  ErrorDef,
+  ErrorDetailsOf,
   EventDef,
   FailedJob,
   FailedJobs,
@@ -45,15 +49,20 @@ export type {
   Listener,
   ListenerCtx,
   ListenerEvent,
+  Messages,
   MutationCtx,
   Out,
   Policy,
   PublishableFn,
   ScopeOfFn,
   QueryCtx,
+  RaiseError,
   ReadWrite,
+  RefusalKind,
+  Register,
   Registered,
   RegisteredCron,
+  RegisteredError,
   RegisteredEvent,
   RegisteredFn,
   RegisteredListener,
@@ -71,7 +80,7 @@ export type {
   SweepOptions,
   SweepResult,
 } from "./core/types.ts";
-export { DomainError, isDomainError, unauthenticated, type ErrorKind } from "./core/errors.ts";
+export { defaultRetry, DomainError, isDomainError, unauthenticated, type ErrorKind } from "./core/errors.ts";
 export { inProcess } from "./core/in-process.ts";
 export { defaultBackoff, storedUniqueKey } from "./core/jobs.ts";
 export { createRegistry, describeModules, init } from "./core/registry.ts";

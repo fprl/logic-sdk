@@ -11,4 +11,4 @@ type Config = { scope: Scope; db: DrizzleDb<Db>; services: Services };
 export type QueryCtx = Query<Config>;
 export type MutationCtx = Mutation<Config>;
 
-export const { query, mutation, action, event, listener, createRegistry } = init<Config>();
+export const { query, mutation, action, event, listener, error, createRegistry } = init<Config>();

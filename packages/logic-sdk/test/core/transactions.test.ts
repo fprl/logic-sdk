@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { expect, test } from "bun:test";
 import { createRegistry } from "../../src/index.ts";
-import { add, items, log, mutation, reg, regSetup, setup, type Scope } from "../support/app.ts";
+import { add, error, items, log, mutation, reg, regSetup, setup, type Scope } from "../support/app.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 /** The error and what it wraps (`cause`), like the Postgres adapter's `retryable` reads it. */
@@ -95,10 +95,11 @@ test("a deadlock in a nested mutation the caller caught still re-runs the transa
 });
 
 test("the commit's error names the path, so a catch in the middle shows: a → b → c", async () => {
-  const fails = mutation({ input: z.object({}), async handler({ errors }) { throw errors.reject("no"); } });
+  const no = error();
+  const fails = mutation({ input: z.object({}), async handler({ error }) { throw error(no); } });
   const catches = mutation({ input: z.object({}), async handler({ run }) { try { await run(fails, {}); } catch {} } });
   const outer = mutation({ input: z.object({}), async handler({ run }) { await run(catches, {}); } });
-  const r = createRegistry<Scope>({ modules: { x: { fails, catches, outer } }, database: { adapter: memoryDatabase() } });
+  const r = createRegistry<Scope>({ modules: { x: { fails, catches, outer, no } }, database: { adapter: memoryDatabase() } });
   await expect(r.as({ actor: "a", locale: "es" }).run(outer, {})).rejects.toThrow(
     "x.fails failed inside x.outer's transaction (x.outer → x.catches → x.fails) and was caught",
   );

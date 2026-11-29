@@ -23,9 +23,9 @@ export const refund = mutation({
   input: z.object({ id: z.string() }),
   authorize: (s) => s.accountId !== "",
   async handler(ctx, { id }) {
-    const { run, db, scope, errors } = ctx;
+    const { run, db, scope, error } = ctx;
     const order = findOrder(ctx, id);
-    if (!canRefund(scope.actor, order)) throw errors.deny();
+    if (!canRefund(scope.actor, order)) throw error.deny();
     db.run("update orders"); // not an edge either
     await run(stock.release, { sku: id });
     return { id };

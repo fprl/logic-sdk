@@ -15,8 +15,8 @@ export interface Edge {
   at: Loc;
   scope?: string[]; // scope keys this run changes: ctx.run(fn, input, { scope: { actor } }) → ["actor"]
 }
-/** What a handler's ctx calls: `ctx.run`, `ctx.emit` and `ctx.schedule`, or the same names destructured from ctx. */
-const CALLS = ["run", "emit", "schedule"] as const;
+/** What a handler's ctx calls: `ctx.run`, `ctx.emit`, `ctx.schedule` and `ctx.error`, or the same names destructured from ctx. */
+const CALLS = ["run", "emit", "schedule", "error"] as const;
 type Call = (typeof CALLS)[number];
 /** A `const name = …(…)` a module exports, wherever it's declared. Matched against the registry by module and export, so definer names don't matter. */
 export interface SourceFn {
@@ -26,11 +26,12 @@ export interface SourceFn {
   runs: Edge[];
   emits: Edge[];
   schedules: Edge[];
+  fails: Edge[]; // the errors it raises: ctx.error(minNights, …) → "bookings.minNights"
   checks: string[]; // can*(...) record checks it calls, directly or through this module's helpers
   config: string[]; // ctx.config keys it reads ("orders.maxItems"), directly or through this module's helpers
   doc?: string; // the first paragraph of the JSDoc block above the export, shown by list and show
 }
-const KINDS = ["query", "mutation", "action", "listener", "cron", "event"] as const;
+const KINDS = ["query", "mutation", "action", "listener", "cron", "event", "error"] as const;
 /** What `init()` from "logic-sdk" defines: a definer's kind is the key it was destructured as. */
 export type DefinerKind = (typeof KINDS)[number];
 type FnKind = "query" | "mutation" | "action";
@@ -371,7 +372,7 @@ const definitionsIn = (program: Node): { statement: Node; d: Node; call: Node }[
   });
 
 type File = Parsed & { nameOf: (arg: Node | undefined) => string };
-type Found = Pick<SourceFn, "runs" | "emits" | "schedules" | "checks" | "config">;
+type Found = Pick<SourceFn, "runs" | "emits" | "schedules" | "fails" | "checks" | "config">;
 /** A `const x = definer({…})` in a module's files: exported from its entry under `names`, or private. */
 type Def = { file: File; statement: Node; d: Node; call: Node; names: string[]; private?: FnKind };
 /** A module's files, and the definitions in them its handlers get followed from. */
@@ -458,7 +459,7 @@ function followHandlers(prepared: ModuleDefs[], privateIds: PrivateIds) {
     const helpers = helpersIn(files);
     for (const def of defs) {
       const { file, statement, d, call } = def;
-      const found: Omit<SourceFn, "key"> = { at: file.loc(d.start), runs: [], emits: [], schedules: [], checks: [], config: [], doc: file.docAt(statement.start) };
+      const found: Omit<SourceFn, "key"> = { at: file.loc(d.start), runs: [], emits: [], schedules: [], fails: [], checks: [], config: [], doc: file.docAt(statement.start) };
       const props = propsOf(call);
       const authorize = props.find((p) => p.key?.name === "authorize")?.value;
       if (authorize)
@@ -557,6 +558,7 @@ function follow(helpers: Helpers, node: unknown, file: File, ctx: ReturnType<typ
     if (kind === "run") found.runs.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start), ...scopeOf(n.arguments[2]) });
     else if (kind === "emit") found.emits.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start) });
     else if (kind === "schedule") found.schedules.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start) });
+    else if (kind === "error") found.fails.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start) });
     else if (name && CAN.test(name)) {
       if (!found.checks.includes(name)) found.checks.push(name);
     } else if (name && n.callee.type === "Identifier")

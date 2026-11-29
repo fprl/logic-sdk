@@ -5,20 +5,21 @@ import { init, unauthenticated } from "../../src/index.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 type Scope = { actor: string | null };
-const { mutation, createRegistry } = init<{ scope: Scope; db: Store }>();
+const { mutation, error, createRegistry } = init<{ scope: Scope; db: Store }>();
 const signedIn = (s: Scope): s is Scope & { actor: string } => s.actor !== null;
 
+const taken = error({ kind: "conflict" });
 const take = mutation({
   input: z.object({ what: z.string() }),
   output: z.string(),
   authorize: signedIn,
   async handler(ctx, { what }) {
-    if (what === "taken") throw ctx.errors.conflict("taken");
+    if (what === "taken") throw ctx.error(taken);
     if (what === "crash") throw new Error("secret connection string in here");
     return what;
   },
 });
-const registry = createRegistry({ modules: { x: { take } }, database: { adapter: memoryDatabase() } });
+const registry = createRegistry({ modules: { x: { take, taken } }, database: { adapter: memoryDatabase() } });
 
 /** A route, as you'd write one in Hono or Next: run the function, map a domain error. */
 async function route(request: Request) {

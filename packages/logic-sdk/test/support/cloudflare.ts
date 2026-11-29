@@ -5,19 +5,20 @@ import type { QueueBatch } from "../../src/cloudflare.ts";
 import type { Store } from "./memory-db.ts";
 
 export type Scope = { actor: string };
-export const { mutation, event, listener, cron, createRegistry } = init<{ scope: Scope; db: Store }>();
+export const { mutation, event, listener, cron, error, createRegistry } = init<{ scope: Scope; db: Store }>();
 
 export const happened = event({ payload: z.object({ what: z.string() }) });
 export const emit = mutation({ input: z.object({ what: z.array(z.string()) }), async handler(ctx, { what }) {
   for (const w of what) ctx.emit(happened, { what: w });
 } });
 export const ran: string[] = [];
+export const nope = error();
 export const react = listener({ event: () => happened, attempts: 3, async handler(ctx, { what }) {
   if (what === "throw") throw new Error("smtp down");
-  if (what === "deny") throw ctx.errors.reject("nope");
+  if (what === "deny") throw ctx.error(nope);
   ran.push(`${what}#${ctx.event.attempt}`);
 } });
-export const modules = { x: { happened, emit, react } };
+export const modules = { x: { happened, emit, react, nope } };
 
 export type Message = { body: Job; delaySeconds?: number };
 /** A fake binding: what was sent, batch by batch. */

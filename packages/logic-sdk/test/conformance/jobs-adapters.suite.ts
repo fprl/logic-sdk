@@ -8,7 +8,7 @@ import { init, type JobsAdapter, type FailureInfo, type Registry } from "../../s
 
 export type Db = PgAsyncDatabase<PgQueryResultHKT>;
 export type Scope = { actor: string };
-const { mutation, event, listener, cron, createRegistry } = init<{ scope: Scope; db: DrizzleDb<Db> }>();
+const { mutation, event, listener, cron, error, createRegistry } = init<{ scope: Scope; db: DrizzleDb<Db> }>();
 
 const orders = pgTable("adapter_orders", { tag: text("tag").notNull() });
 const ran: string[] = [];
@@ -16,12 +16,13 @@ const ran: string[] = [];
 const failing = new Map<string, "throw" | "deny">();
 
 const placed = event({ payload: z.object({ tag: z.string() }) });
+const no = error();
 const place = mutation({
   input: z.object({ tag: z.string(), rollback: z.boolean().optional() }),
   async handler(ctx, { tag, rollback }) {
     await ctx.db.insert(orders).values({ tag });
     ctx.emit(placed, { tag });
-    if (rollback) throw ctx.errors.reject("rolled_back");
+    if (rollback) throw ctx.error(no);
   },
 });
 const email = listener({
@@ -30,7 +31,7 @@ const email = listener({
   async handler(ctx, { tag }) {
     ran.push(`${tag}#${ctx.event.attempt}`);
     if (failing.get(tag) === "throw") throw new Error("smtp down");
-    if (failing.get(tag) === "deny") throw ctx.errors.reject("no");
+    if (failing.get(tag) === "deny") throw ctx.error(no);
   },
 });
 const remind = mutation({
@@ -55,7 +56,7 @@ const yearly = cron({
   scope: { actor: "system" },
   handler: (ctx) => ctx.run(tidy),
 });
-const modules = { shop: { placed, place, email, remind, plan, tidy, yearly } };
+const modules = { shop: { placed, no, place, email, remind, plan, tidy, yearly } };
 /** inProcess() runs each job once and refuses `attempts` above 1, so there its email listener tries once. */
 const once = { shop: { ...modules.shop, email: listener({ event: () => placed, handler: email.handler as never }) } };
 

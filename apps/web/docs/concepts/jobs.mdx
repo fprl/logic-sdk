@@ -254,6 +254,22 @@ export const reply = listener({
 - **`ctx.signal` aborts and no new `ctx.run` starts.** JavaScript can't stop code mid-flight, so pass the signal on: a `fetch` or AI call stops with it. A mutation already running still commits.
 - **No default:** `databaseQueue` keeps a try's claim for 15 minutes at most, and a try past that is taken as crashed. With `key`, a timeout keeps one hung job from holding its key that long.
 
+## Which failures retry: `retry`
+
+```ts
+export const sync = listener({
+  event: () => imports.started,
+  attempts: 5,
+  retry: (e) => isDomainError(e, imports.rateLimited) || defaultRetry(e), // this one heals on a retry too
+  async handler(ctx, p) { ... },
+});
+```
+
+- **The default, `defaultRetry`:** anything unexpected is tried again, and so is a `conflict`. Any other refusal fails the job at once: it's a rule, and the next try would hit it too.
+- **`retry` replaces it** for that listener or cron: `(error) => boolean`. Build on `defaultRetry`, or write your own rule and share it between jobs.
+- **It's the job's call, not the error's.** The same error can heal in one job and never in another: a held row frees up a second later, a taken date doesn't.
+- **Attempts still cap it.** `retry` only says whether a failed try is worth another, while `attempts` are left.
+
 ## Queues
 
 ```ts

@@ -6,12 +6,12 @@ import { Database } from "bun:sqlite";
 import { drizzle as bunSqlite } from "drizzle-orm/bun-sqlite";
 import type { PgliteDatabase } from "drizzle-orm/pglite";
 import { z } from "zod";
-import { inProcess, init, type Fn, type ForListeners, type JobsAdapter, type ReadWrite, type SqlDatabase } from "../../src/index.ts";
+import { defaultRetry, inProcess, init, isDomainError, type Fn, type ForListeners, type JobsAdapter, type ReadWrite, type SqlDatabase } from "../../src/index.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 type Scope = { actor: string | null; tenant: string };
 type Signed = Scope & { actor: string };
-const { query, mutation, action, event, listener, cron, createRegistry: create } = init<{ scope: Scope; db: ReadWrite<Readonly<Store>, Store>; services: { mail: (to: string) => void } }>();
+const { query, mutation, action, event, listener, cron, error, createRegistry: create } = init<{ scope: Scope; db: ReadWrite<Readonly<Store>, Store>; services: { mail: (to: string) => void } }>();
 const anyone = () => true;
 const signed = (s: Scope): s is Signed => s.actor !== null;
 
@@ -110,10 +110,25 @@ query({ input: z.object({}), handler: async ({ scope }) => {
   scope.actor.length;
 } });
 const authorizedQ = query({ input: z.object({}), authorize: anyone, handler: async () => 1 });
-// errors live on ctx.errors and return DomainError, so `throw` works everywhere
-query({ input: z.object({}), handler: async (ctx) => { throw ctx.errors.notFound(); } });
-action({ input: z.object({}), handler: async (ctx) => { throw ctx.errors.conflict("taken", { id: 1 }); } });
-listener({ event: () => ev, handler: async (ctx) => { throw ctx.errors.reject("nope"); } });
+// errors are defined, raised with ctx.error, and return DomainError, so `throw` works everywhere
+const taken = error({ kind: "conflict", details: z.object({ id: z.number() }), message: (d) => `taken: ${d.id}` });
+const nope = error();
+query({ input: z.object({}), handler: async (ctx) => { throw ctx.error.notFound(); } });
+action({ input: z.object({}), handler: async (ctx) => { throw ctx.error(taken, { id: 1 }); } });
+listener({ event: () => ev, handler: async (ctx) => { throw ctx.error(nope); } });
+// @ts-expect-error details its schema requires
+action({ input: z.object({}), handler: async (ctx) => { throw ctx.error(taken); } });
+// @ts-expect-error details of the right type
+action({ input: z.object({}), handler: async (ctx) => { throw ctx.error(taken, { id: "1" }); } });
+// @ts-expect-error an error without details takes none
+action({ input: z.object({}), handler: async (ctx) => { throw ctx.error(nope, { id: 1 }); } });
+// @ts-expect-error `invalid` is the library's own kind
+error({ kind: "invalid" });
+{
+  const e: unknown = null;
+  if (isDomainError(e, taken)) { const id: number = e.details.id; void id; } // narrowed by the error itself
+  listener({ event: () => ev, retry: (err) => isDomainError(err, taken) || defaultRetry(err), handler: async () => {} });
+}
 // publishable: it says who may call it (output is optional: without it, the handler's type)
 type IsPublishable<F> = F extends import("../../src/index.ts").PublishableFn ? true : false;
 const publishable: IsPublishable<typeof authorizedQ> = true;

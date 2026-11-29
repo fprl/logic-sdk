@@ -1,6 +1,7 @@
 import { and, eq, gte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { mutation } from "../logic";
+import { outOfStock, unknownProduct } from "./errors";
 import { products } from "./schema";
 
 const Items = z.object({
@@ -30,7 +31,7 @@ export const reserve = mutation({
         .returning();
       if (!product) {
         const [known] = await ctx.db.select().from(products).where(eq(products.sku, sku));
-        throw known ? ctx.errors.conflict("out_of_stock", { sku }) : ctx.errors.reject("unknown_product", { sku });
+        throw known ? ctx.error(outOfStock, { sku }) : ctx.error(unknownProduct, { sku });
       }
       lines.push({ sku, name: product.name, price: product.price, quantity });
     }

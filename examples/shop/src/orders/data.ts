@@ -1,5 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import type { MutationCtx, QueryCtx, SignedIn, User } from "../logic";
+import { changed } from "./errors";
 import { orders } from "./schema";
 
 type Order = typeof orders.$inferSelect;
@@ -13,7 +14,7 @@ export async function findOrder(ctx: QueryCtx & { scope: SignedIn }, id: string)
     .select()
     .from(orders)
     .where(and(eq(orders.id, id), visibleTo(ctx.scope.user)));
-  if (!order) throw ctx.errors.notFound(); // "orders.not_found"
+  if (!order) throw ctx.error.notFound(); // "orders.not_found"
   return order;
 }
 
@@ -24,7 +25,7 @@ export async function setStatus(ctx: MutationCtx & { scope: SignedIn }, order: O
     .set({ status })
     .where(and(eq(orders.id, order.id), eq(orders.status, order.status), visibleTo(ctx.scope.user)))
     .returning();
-  if (!updated) throw ctx.errors.conflict("changed"); // "orders.changed": the loser rolls back, stock included
+  if (!updated) throw ctx.error(changed); // "orders.changed": the loser rolls back, stock included
   return updated;
 }
 

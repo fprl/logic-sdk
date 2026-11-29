@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
-import type { Errors } from "./types.ts";
+import type { CodePattern, DomainErrorFor, ErrorDef } from "./types.ts";
 
 /* ────────────────────────────────────────────────────────────────────────────
  * Errors
@@ -12,22 +12,43 @@ export type ErrorKind = "invalid" | "unauthenticated" | "forbidden" | "not_found
  * adapters map kinds to statuses. Anything else thrown (including invalid output or event payloads, which are
  * bugs) is unexpected: adapters answer 500 and report it.
  */
-export class DomainError extends Error {
+export class DomainError<D = unknown, C extends string = string> extends Error {
   readonly kind: ErrorKind;
-  readonly code: string;
-  readonly details: unknown;
-  constructor(kind: ErrorKind, code: string, details?: unknown) {
-    // the details are in the message too: logs and AI tool errors (which show only the message) stay useful
-    super(details === undefined ? code : `${code} ${JSON.stringify(details)}`);
+  readonly code: C;
+  readonly details: D;
+  /** The `error(...)` it was raised from. Absent for the built-in ones: `notFound()`, `deny()`, bad input. */
+  readonly definition: ErrorDef<any, any> | undefined;
+  constructor(kind: ErrorKind, code: C, details?: D, options: { message?: string; definition?: ErrorDef<any, any> } = {}) {
+    // logs and AI tool errors show only the message: the code leads it, then the defined message, then the details
+    super(`${code}${options.message === undefined ? "" : `: ${options.message}`}${details === undefined ? "" : ` ${JSON.stringify(details)}`}`);
     this.name = "DomainError";
     this.kind = kind;
     this.code = code;
-    this.details = details;
+    this.details = details as D;
+    this.definition = options.definition;
   }
 }
-/** `isDomainError(e)`, or with a code: `isDomainError(e, "availability.dates_unavailable")`. */
-export const isDomainError = (e: unknown, code?: string): e is DomainError =>
-  e instanceof DomainError && (code === undefined || e.code === code);
+
+/**
+ * `isDomainError(e)`; with the error itself, `isDomainError(e, bookings.minNights)`; or with its code, a module's
+ * (`"bookings.*"`) or one (`"bookings.minNights"`), typed once you register your registry. Each narrows `details`.
+ */
+export function isDomainError(e: unknown): e is DomainError;
+export function isDomainError<I, O>(e: unknown, error: ErrorDef<I, O>): e is DomainError<O>;
+export function isDomainError<const P extends CodePattern>(e: unknown, code: P): e is DomainErrorFor<P>;
+export function isDomainError(e: unknown, match?: string | ErrorDef<any, any>): boolean {
+  if (!(e instanceof DomainError)) return false;
+  if (match === undefined) return true;
+  if (typeof match !== "string") return e.definition === match;
+  return match.endsWith(".*") ? e.code.startsWith(match.slice(0, -1)) : e.code === match;
+}
+
+/**
+ * Whether a job tries again after a failed try, unless its listener or cron says otherwise: anything unexpected yes,
+ * a domain error only a `conflict` (someone got there first). Build on it in `retry`:
+ * `retry: (e) => isDomainError(e, stock.locked) || defaultRetry(e)`.
+ */
+export const defaultRetry = (error: unknown): boolean => !(error instanceof DomainError) || error.kind === "conflict";
 
 /** The module part of an id: "bookings" for "bookings.confirm". */
 export const moduleOf = (id: string) => id.slice(0, id.indexOf("."));
@@ -38,16 +59,6 @@ export const PRIVATE = "(private)";
 /** What a call its policy refused throws: "bookings.cancel.forbidden", and "files.forbidden" for an unnamed private function. */
 export const forbiddenOf = (id: string) => `${id === `${moduleOf(id)}.${PRIVATE}` ? moduleOf(id) : id}.forbidden`;
 
-/** `ctx.errors` for one function or listener (`id` like "bookings.confirm"). */
-export const errorsFor = (id: string): Errors => {
-  const module = moduleOf(id);
-  return {
-    reject: (code, details) => new DomainError("rejected", `${module}.${code}`, details),
-    conflict: (code, details) => new DomainError("conflict", `${module}.${code}`, details),
-    notFound: (code = "not_found", details) => new DomainError("not_found", `${module}.${code}`, details),
-    deny: (code, details) => new DomainError("forbidden", code ? `${module}.${code}` : forbiddenOf(id), details),
-  };
-};
 
 /** What a schema said, as JSON: `[{ message, path }]`. */
 export const describeIssues = (issues: readonly StandardSchemaV1.Issue[]) =>

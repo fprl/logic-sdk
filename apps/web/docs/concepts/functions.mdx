@@ -84,7 +84,7 @@ export async function findBooking(ctx: QueryCtx, id: string) {
       ),
     );
 
-  if (!booking) throw ctx.errors.notFound();
+  if (!booking) throw ctx.error.notFound();
   return booking;
 }
 ```
@@ -130,7 +130,7 @@ export const upload = action({
   // ...
   async handler(ctx, input) {
     const head = await ctx.services.storage.download(input.key, { range: { start: 0, end: 511 } });
-    if (detectContentType(new Uint8Array(await head.arrayBuffer())) !== input.contentType) throw ctx.errors.reject("mismatch");
+    if (detectContentType(new Uint8Array(await head.arrayBuffer())) !== input.contentType) throw ctx.error(typeMismatch); // error() in files/errors.ts
     return ctx.run(record, input);
   },
 });

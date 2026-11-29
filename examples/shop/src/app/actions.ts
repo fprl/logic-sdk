@@ -9,6 +9,7 @@ import { redirect } from "next/navigation";
 import * as catalog from "../catalog";
 import * as orders from "../orders";
 import { caller } from "./caller";
+import { messageFor } from "./messages";
 
 /** Path 1: Server Actions, the way your UI calls the shop. */
 export async function buy(form: FormData) {
@@ -37,13 +38,13 @@ export async function ask(_: string | null, form: FormData) {
   return result.text;
 }
 
-/** Run it, then show the page again. A rule saying no shows up as ?error=orders.too_many_items. */
+/** Run it, then show the page again. A rule saying no shows up as its message: ?error=You can order at most 10 items. */
 async function attempt(run: () => Promise<unknown>) {
   try {
     await run();
   } catch (error) {
     if (!isDomainError(error)) throw error;
-    redirect(`/?error=${error.code}`);
+    redirect(`/?error=${encodeURIComponent(messageFor(error))}`);
   }
   redirect("/");
 }

@@ -28,7 +28,7 @@ test.skipIf(!process.env.DATABASE_URL)("agents confirming overlapping bookings a
     const results = outcomes.map((o) =>
       o.status === "fulfilled" ? "won" : isDomainError(o.reason) ? o.reason.code : `raw ${sqlState(o.reason) ?? String(o.reason)}`,
     );
-    expect(results.sort()).toEqual(["availability.dates_unavailable", "availability.dates_unavailable", "won"]); // never a raw 23P01 or 40P01
+    expect(results.sort()).toEqual(["availability.datesUnavailable", "availability.datesUnavailable", "won"]); // never a raw 23P01 or 40P01
     expect(await db.select().from(holds).where(eq(holds.propertyId, p.id))).toHaveLength(1);
   }
 });

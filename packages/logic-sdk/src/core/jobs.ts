@@ -1,4 +1,4 @@
-import { CaughtNestedFailure, describeIssues, isDomainError, StalePayload } from "./errors.ts";
+import { CaughtNestedFailure, defaultRetry, describeIssues, StalePayload } from "./errors.ts";
 import { isDue, parseSchedule } from "./schedule.ts";
 import type {
   ActionCtx,
@@ -347,6 +347,8 @@ export function makeJobs(deps: JobsDeps) {
     const { id, kind }: { id: string; kind: string } = job;
     /** Its definition's `failed`, once its last try failed: after it's kept, at most once. A throw is reported. */
     let afterFailed: ((error: unknown) => Promise<unknown>) | undefined;
+    /** Whether a failed try is tried again: its listener's or cron's `retry`, or the default. */
+    let retries = defaultRetry;
     const failed = async (error: unknown) => {
       report(error, { ...info, outcome: "failed" });
       await fail?.(error);
@@ -367,7 +369,7 @@ export function makeJobs(deps: JobsDeps) {
       } catch (error) {
         // a caught nested failure is retried as its cause would be: a swallowed `reject` still fails at once
         const decisive = error instanceof CaughtNestedFailure ? error.cause : error;
-        const retrying = attempt < attempts && !(decisive instanceof StalePayload) && !(isDomainError(decisive) && decisive.kind !== "conflict");
+        const retrying = attempt < attempts && !(decisive instanceof StalePayload) && retries(decisive);
         if (!retrying) return failed(error);
         report(error, { ...info, outcome: "retry" });
         throw error;
@@ -386,6 +388,7 @@ export function makeJobs(deps: JobsDeps) {
       const c = cronById.get(job.cron);
       if (!c) return missing("cron", job.cron);
       const run: CronRun = { id: c.id, scheduledAt: job.scheduledAt, attempt };
+      if (c.cron.retry) retries = c.cron.retry;
       const hook = c.cron.failed;
       if (hook) afterFailed = (error) => hook({ ...handlerCtx(c.cron.scope, 0, c.id, queued), cron: run } as never, error); // SAFETY: as below
       return attemptOnce(async () => {
@@ -413,6 +416,7 @@ export function makeJobs(deps: JobsDeps) {
     const { envelope } = job;
     const { timeout } = l.listener;
     const stop = timeout ? new AbortController() : undefined;
+    if (l.listener.retry) retries = l.listener.retry;
     const hook = l.listener.failed;
     // with today's scope and the parsed payload, as its handler would get them; a stale job or a scope that's gone has neither
     if (hook)

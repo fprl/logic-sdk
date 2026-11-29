@@ -35,7 +35,8 @@ export function jobsTableSuite(name: string, target: Target) {
       await run("delete from logic_jobs");
       await run("delete from logic_cron_runs");
       await run("delete from seam_items");
-      const { mutation, action, event, listener, cron, createRegistry } = init<{ scope: { who: string }; db: any }>();
+      const { mutation, action, event, listener, cron, error, createRegistry } = init<{ scope: { who: string }; db: any }>();
+      const no = error();
       const ran: string[] = [];
       const state = { down: false, cronDown: false, minutes: [] as string[] };
       const added = event({ payload: z.object({ name: z.string() }) });
@@ -44,7 +45,7 @@ export function jobsTableSuite(name: string, target: Target) {
         async handler(ctx, { name, rollback }) {
           await database.query(ctx.db, `insert into seam_items (name) values (${target.param})`, [name]);
           ctx.emit(added, { name });
-          if (rollback) throw ctx.errors.reject("no");
+          if (rollback) throw ctx.error(no);
         },
       });
       const react = listener({
@@ -73,7 +74,7 @@ export function jobsTableSuite(name: string, target: Target) {
         },
       });
       const registry = createRegistry({
-        modules: { x: { added, add, react, remind, book, tidy, nightly } },
+        modules: { x: { added, no, add, react, remind, book, tidy, nightly } },
         database: { adapter: database },
         jobs: { adapter: (adapter ?? target.databaseQueue)(), scope: { load: (_ctx, saved) => saved } },
         onError: () => {},

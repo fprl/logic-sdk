@@ -218,6 +218,15 @@ test("runs count only on ctx: ctx.run, a destructured run; never db.run. Scope c
 // ctx.config: show lists the keys a function reads
 const configApp = fixture("config");
 
+test("errors: show lists what a function fails with, list and show the errors and what raises them", () => {
+  expect(cli(configApp, "show", "orders.place", "--json").json().fails).toEqual(["orders.tooManyItems"]);
+  expect(cli(configApp, "show", "orders.place").out).toContain("orders.tooManyItems");
+  expect(cli(configApp, "list", "--kind", "error", "--json").json()).toEqual([
+    expect.objectContaining({ id: "orders.tooManyItems", kind: "error", description: "rejected · raised by orders.place" }),
+  ]);
+  expect(cli(configApp, "show", "orders.tooManyItems", "--json").json()).toMatchObject({ kind: "rejected", raisedBy: ["orders.place"] });
+});
+
 test("show: config keys a function reads, through this module's helpers too", () => {
   expect(cli(configApp, "show", "orders.place", "--json").json().config).toEqual(["app.url", "orders.maxItems"]); // app.url via orderLink(ctx)
   expect(cli(configApp, "show", "orders.quote", "--json").json().config).toEqual(["orders.currency"]);

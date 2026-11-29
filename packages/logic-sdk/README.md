@@ -40,7 +40,7 @@ export const confirm = mutation({
   async handler(ctx, input) {
     const booking = await findBooking(ctx, input.bookingId);
     if (booking.status !== "pending") {
-      throw ctx.errors.reject("not_pending");
+      throw ctx.error(notPending);
     }
 
     // Another module, in the same transaction
@@ -101,7 +101,7 @@ ctx.schedule(remindGuest, { bookingId }, { at: dayBefore(booking.checkIn) });
 - **Internal by default.** A function reaches clients only when you publish it: in your oRPC router or an agent's tools, which refuse one without `authorize`, or from your own route, which should only call functions that have one.
 - **Agents included.** `toAITool` gives an agent your functions, under the same policies and transactions as your API, one function at a time.
 - **Settings in one place.** Declare `config` once, fill it from env at the entry, read `ctx.config` anywhere. The CLI fails the build if a module reads env.
-- **Errors without HTTP.** `ctx.errors.reject`, `conflict`, `notFound`, `deny`; adapters map them to statuses.
+- **Errors as definitions.** `error({ kind, details, message })` per module, raised with `ctx.error`; one typed message map for the app; adapters map kinds to statuses.
 - **Tests without mocks.** Each test is a real transaction on a real database, always rolled back.
 - **No magic.** No decorators, classes, codegen, build step or `AsyncLocalStorage`.
 

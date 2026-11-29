@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { expect, test } from "bun:test";
 import { createRegistry, isDomainError, type DomainError } from "../../src/index.ts";
-import { action, add, items, locale, log, mutation, query, setup, signedIn, type Scope } from "../support/app.ts";
+import { action, add, error, items, locale, log, mutation, query, setup, signedIn, type Scope } from "../support/app.ts";
 import { memoryDatabase } from "../support/memory-db.ts";
 
 test("no input: run(fn), and whatever an adapter sends is ignored", async () => {
@@ -122,11 +122,12 @@ test("abort signal: checked before the call starts, never between its steps", as
 });
 
 test("a private function (its index doesn't export it) runs through ctx.run as part of its caller's module", async () => {
+  const taken = error({ kind: "conflict" });
   const record = mutation({
     input: z.object({ name: z.string() }),
     authorize: signedIn,
-    async handler({ db, errors }, { name }) {
-      if (name === "taken") throw errors.conflict("taken");
+    async handler({ db, error }, { name }) {
+      if (name === "taken") throw error(taken);
       (db.rows.files ??= []).push({ name });
       return name;
     },
@@ -135,7 +136,7 @@ test("a private function (its index doesn't export it) runs through ctx.run as p
   const upload = action({ input: z.object({ name: z.string() }), handler: async ({ run }, input) => ({ name: await run(record, input), count: await run(count) }) });
   const later = mutation({ handler: async ({ schedule }) => void schedule(record, { name: "x" }, { delay: 0 }) });
   const calls: string[] = [];
-  const registry = createRegistry<Scope>({ modules: { files: { upload, later } }, database: { adapter: memoryDatabase() }, wrap: async (c, next) => { calls.push(c.id); return next(); } });
+  const registry = createRegistry<Scope>({ modules: { files: { upload, later, taken } }, database: { adapter: memoryDatabase() }, wrap: async (c, next) => { calls.push(c.id); return next(); } });
   const ana = registry.as({ actor: "ana", locale: "es" });
 
   expect(await ana.run(upload, { name: "a" })).toEqual({ name: "a", count: 1 });
@@ -150,34 +151,53 @@ test("a private function (its index doesn't export it) runs through ctx.run as p
   await expect(createRegistry<Scope>({ modules: { x: { viaAction } } }).as({ actor: "ana", locale: "es" }).run(viaAction)).rejects.toThrow(/Mutations need a database/);
 });
 
-test("ctx errors are namespaced to the module they're thrown from", async () => {
+test("ctx.error raises its module's errors: code from the export, its kind, details its schema keeps, a message", async () => {
+  const notPending = error({ details: z.object({ status: z.string() }), message: (d) => `It's ${d.status}` });
+  const slugTaken = error({ kind: "conflict" });
   const fails = query({
-    input: z.object({ kind: z.enum(["reject", "conflict", "notFound", "deny"]) }),
+    input: z.object({ kind: z.enum(["reject", "conflict", "notFound", "deny", "badDetails"]) }),
     async handler(ctx, { kind }) {
-      if (kind === "reject") throw ctx.errors.reject("not_pending", { status: "done" });
-      if (kind === "conflict") throw ctx.errors.conflict("slug_taken");
-      if (kind === "notFound") throw ctx.errors.notFound();
-      throw ctx.errors.deny();
+      const extra = { status: "done", internal: 42 }; // only what the schema keeps leaves
+      if (kind === "reject") throw ctx.error(notPending, extra);
+      if (kind === "conflict") throw ctx.error(slugTaken);
+      if (kind === "notFound") throw ctx.error.notFound();
+      if (kind === "badDetails") throw ctx.error(notPending, { status: 1 } as never);
+      throw ctx.error.deny();
     },
   });
-  const app = createRegistry<Scope>({ modules: { bookings: { fails } } }).as({ actor: "a", locale: "es" });
-  const err = (kind: "reject" | "conflict" | "notFound" | "deny") => app.run(fails, { kind }).catch((e: DomainError) => [e.kind, e.code, e.details]);
-  expect(await err("reject")).toEqual(["rejected", "bookings.not_pending", { status: "done" }]);
-  expect(await err("conflict")).toEqual(["conflict", "bookings.slug_taken", undefined]);
-  expect(await err("notFound")).toEqual(["not_found", "bookings.not_found", undefined]);
-  expect(await err("deny")).toEqual(["forbidden", "bookings.fails.forbidden", undefined]);
-  expect(isDomainError(await app.run(fails, { kind: "conflict" }).catch((e) => e), "bookings.slug_taken")).toBe(true);
+  const app = createRegistry<Scope>({ modules: { bookings: { fails, notPending, slugTaken } } }).as({ actor: "a", locale: "es" });
+  const caught = (kind: "reject" | "conflict" | "notFound" | "deny" | "badDetails") => app.run(fails, { kind }).catch((e: DomainError) => e);
+  const rejected = await caught("reject");
+  expect([rejected.kind, rejected.code, rejected.details, rejected.message]).toEqual(["rejected", "bookings.notPending", { status: "done" }, `bookings.notPending: It's done {"status":"done"}`]);
+  expect([isDomainError(rejected, notPending), isDomainError(rejected, slugTaken), isDomainError(rejected, "bookings.*"), isDomainError(rejected, "slots.*")]).toEqual([true, false, true, false]);
+  expect([(await caught("conflict")).kind, (await caught("conflict")).code]).toEqual(["conflict", "bookings.slugTaken"]);
+  expect([(await caught("notFound")).kind, (await caught("notFound")).code]).toEqual(["not_found", "bookings.not_found"]);
+  expect([(await caught("deny")).kind, (await caught("deny")).code]).toEqual(["forbidden", "bookings.fails.forbidden"]);
+  const bad = await caught("badDetails"); // a bug in the code that raised it, not the caller's refusal
+  expect(isDomainError(bad)).toBe(false);
+  expect(bad).toHaveProperty("message", expect.stringContaining("bookings.notPending was raised with invalid details"));
+});
+
+test("ctx.error refuses another module's error, and one the registry doesn't know", async () => {
+  const taken = error();
+  const stray = error();
+  const other = mutation({ handler: async (ctx) => { throw ctx.error(taken); } });
+  const unknown = mutation({ handler: async (ctx) => { throw ctx.error(stray); } });
+  const app = createRegistry<Scope>({ modules: { slots: { taken }, booking: { other, unknown } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" });
+  await expect(app.run(other)).rejects.toThrow("[logic-sdk] booking.other raised slots.taken, another module's error. A module raises its own: ctx.run that module's function, and let it refuse.");
+  await expect(app.run(unknown)).rejects.toThrow("[logic-sdk] booking.unknown raised an error the registry doesn't know. Export it from its module's index.ts, like an event.");
 });
 
 test("another module's error passes through run unchanged, and an action can catch it", async () => {
-  const take = mutation({ input: z.object({}), handler: async ({ errors }) => { throw errors.conflict("taken"); } });
+  const taken = error({ kind: "conflict" });
+  const take = mutation({ input: z.object({}), handler: async ({ error }) => { throw error(taken); } });
   const tryTake = action({
     input: z.object({}),
     async handler({ run }) {
       try { return await run(take, {}); } catch (e) { if (isDomainError(e, "slots.taken")) return "fallback"; throw e; }
     },
   });
-  const app = createRegistry<Scope>({ modules: { slots: { take }, booking: { tryTake } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" });
+  const app = createRegistry<Scope>({ modules: { slots: { take, taken }, booking: { tryTake } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" });
   expect(await app.run(tryTake, {})).toEqual("fallback");
 });
 
