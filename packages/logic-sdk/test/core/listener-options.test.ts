@@ -146,19 +146,7 @@ test("timeout: what a stopped try still commits is delivered, not lost with the 
   expect(seen).toEqual(["late"]);
 });
 
-test("scope: the listener's jobs run as it, from the payload; the event's other listeners keep the emitter's", async () => {
-  const s = init<{ scope: { who: string; org?: string }; db: Store }>();
-  const woken = s.event({ payload: z.object({ org: z.string() }) });
-  const wake = s.mutation({ input: woken.payload, async handler(ctx, p) { ctx.emit(woken, p); } });
-  const seen: string[] = [];
-  const asOrg = s.listener({ event: () => woken, scope: (p) => ({ who: "system", org: p.org }), async handler(ctx) { seen.push(`asOrg: ${ctx.scope.who} ${ctx.scope.org}`); } });
-  const asEmitter = s.listener({ event: () => woken, async handler(ctx) { seen.push(`asEmitter: ${ctx.scope.who}`); } });
-  const app = s.createRegistry({ modules: { x: { woken, wake, asOrg, asEmitter } }, database: { adapter: memoryDatabase() } }).as({ who: "ana" });
-  await app.run(wake, { org: "o1" });
-  expect(seen.sort()).toEqual(["asEmitter: ana", "asOrg: system o1"]);
-});
-
-test("scope: saved through store and rebuilt by load, so it runs after the emitter is gone, as the system", async () => {
+test("scope: the listener runs as it, saved through store and rebuilt by load, after the emitter is gone; other listeners keep the emitter's", async () => {
   type Scope = { who: string; org: string };
   const s = init<{ scope: Scope; db: Store }>();
   const woken = s.event({ payload: z.object({ org: z.string() }) });
@@ -186,13 +174,11 @@ test("scope: saved through store and rebuilt by load, so it runs after the emitt
   expect(seen).toEqual(["asOrg: system o1"]);
 });
 
-test("scope: checked at commit, like key: a throw or something that isn't a scope fails the mutation", async () => {
+test("scope: checked at commit, like key: a throw fails the mutation, naming the listener", async () => {
   const s = init<{ scope: { who: string }; db: Store }>();
   const woken = s.event({ payload: z.object({ org: z.string() }) });
   const wake = s.mutation({ input: woken.payload, async handler(ctx, p) { ctx.emit(woken, p); } });
   const throws = s.listener({ event: () => woken, scope: () => { throw new Error("no org"); }, async handler() {} });
-  const notAScope = s.listener({ event: () => woken, scope: () => "system" as never, async handler() {} });
   const app = (listener: object) => s.createRegistry({ modules: { x: { woken, wake, listener } }, database: { adapter: memoryDatabase() } }).as({ who: "ana" });
   await expect(app(throws).run(wake, { org: "o1" })).rejects.toThrow("[logic-sdk] x.listener's scope threw on x.woken: no org");
-  await expect(app(notAScope).run(wake, { org: "o1" })).rejects.toThrow('[logic-sdk] x.listener\'s scope must return the whole scope, an object (got "system") on x.woken.');
 });

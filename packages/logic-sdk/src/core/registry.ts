@@ -1,6 +1,6 @@
 import { CaughtNestedFailure, describeIssues, DomainError, errorsFor, forbiddenOf, moduleOf, PRIVATE } from "./errors.ts";
 import { inProcess, runsNow } from "./in-process.ts";
-import { ADAPTERS, declaredScopeOf, deliveryOf, isPlainObject, makeJobs, replaceKeyOf, workersOf } from "./jobs.ts";
+import { ADAPTERS, deliveryOf, isPlainObject, makeJobs, replaceKeyOf, workersOf } from "./jobs.ts";
 import { assertTimeZone, parseSchedule } from "./schedule.ts";
 import { BRAND, INTERNAL } from "./types.ts";
 import type {
@@ -154,12 +154,9 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
        */
       unique?: (payload: O) => string;
       /**
-       * Who its jobs run as, when it isn't the scope that emitted the event: `scope: (p) => ({ kind: "system", job:
-       * "agents.wake", organization: p.organization })`, the whole scope, as a cron's `scope` or `ctx.run`'s. For work
-       * that belongs to the organization rather than to the person who caused it, so it still runs after they leave.
-       * From the parsed payload, at commit, like `key`: sync and from the event only, so the emitter puts what it needs
-       * in the event (from its own `ctx.scope`, never from `input`). Saved through `jobs.scope.store` and rebuilt by
-       * `load`, like every stored scope. A throw fails the mutation. Every `ctx.run` inside still checks `authorize`.
+       * Who its jobs run as, for work that belongs to the organization, not to the emitter: `scope: (p) => ({ kind:
+       * "system", job: "agents.wake", organization: p.organization })`. Default: the emitter's scope. The whole scope,
+       * from the parsed payload, at commit, like `key`. Saved through `jobs.scope.store` and rebuilt by `load`.
        */
       scope?: (payload: O) => ScopeOf<C>;
       /**
@@ -725,12 +722,11 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
       options,
       derive: (more: Overrides) => build<S, Mods, Cf, Sv>(options, { ...o, ...more, config: mergeConfig(o.config, more.config) }),
       delivery(listener, payload, scope) {
-        const own = declaredScopeOf(listener, idOf(listener.event), payload, storedScope);
-        if (own && scope !== undefined)
-          throw new Error(`[logic-sdk] t.jobs.perform(${listener.id}) got { scope }, but ${listener.id} declares its own: leave it out, its jobs run as that.`);
-        if (!own && scope === undefined) throw new Error(`[logic-sdk] t.jobs.perform(${listener.id}) needs { scope }: the scope that emitted the event.`);
-        const job = deliveryOf(listener, envelopeOf(listener.event, payload, scope ?? listener.listener.scope!(payload), 1));
-        return own ? { ...job, scope: own } : job;
+        const own = listener.listener.scope?.(payload);
+        if (own && scope) throw new Error(`[logic-sdk] t.jobs.perform(${listener.id}) got { scope }, but ${listener.id} declares its own: leave it out, its jobs run as that.`);
+        if (!own && !scope) throw new Error(`[logic-sdk] t.jobs.perform(${listener.id}) needs { scope }: the scope that emitted the event.`);
+        const job = deliveryOf(listener, envelopeOf(listener.event, payload, (scope ?? own)!, 1));
+        return own ? { ...job, scope: storedScope(own, `${listener.id}'s scope`) } : job;
       },
       due,
     },

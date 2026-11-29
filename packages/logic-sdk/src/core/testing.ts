@@ -130,8 +130,7 @@ const testJobs = (mode: TestOptions["jobs"], app: JobsAdapter | undefined, queue
 function onlyPassed(services: object): object {
   return new Proxy(services, {
     get(target, key, receiver) {
-      // symbols (inspection) and `then` (await checks it on any value) aren't services
-      if (typeof key === "symbol" || key === "then" || key in target) return Reflect.get(target, key, receiver);
+      if (typeof key === "symbol" || key in target) return Reflect.get(target, key, receiver); // symbols: console.log reads them
       throw new Error(`[logic-sdk] services.${key} wasn't passed to createTestRegistry: pass it, createTestRegistry(registry, { services: { ${key} } }).`);
     },
   });

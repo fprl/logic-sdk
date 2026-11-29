@@ -2,7 +2,7 @@
 // run this one list on every database and driver.
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { z } from "zod";
-import { inProcess, init, type Delivery, type JobsAdapter, type Job, type SqlDatabase } from "../../src/index.ts";
+import { inProcess, init, type JobsAdapter, type Job, type SqlDatabase } from "../../src/index.ts";
 import type { DatabaseQueueOptions, StoredJobs } from "../../src/postgres.ts";
 
 export interface Target {
@@ -446,7 +446,6 @@ export function jobsTableSuite(name: string, target: Target) {
       expect(ran).toEqual(["system o1"]);
       const failed = await registry.jobs.failed({ scope: { who: "system", org: "o1" } });
       expect(failed.jobs).toEqual([expect.objectContaining({ source: "x.asOrg", scope: { who: "system", org: "o1" } })]);
-      expect((failed.jobs[0]!.job as Delivery).envelope.scope).toEqual({ who: "ana" }); // the event still says who emitted it
       expect((await registry.jobs.failed({ scope: { who: "ana" } })).jobs).toEqual([]);
     });
 

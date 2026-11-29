@@ -148,7 +148,6 @@ listener({ event: () => ev, scope: (p) => ({ tenant: p.id }), handler: async () 
 import { createTestRegistry } from "../../src/testing.ts";
 {
   createTestRegistry(registry, { services: { mail: () => {} } });
-  createTestRegistry(registry, { services: {} }); // only what the test uses
   // @ts-expect-error services are the registry's, by name
   createTestRegistry(registry, { services: { mial: () => {} } });
   // @ts-expect-error each one typed as the registry's

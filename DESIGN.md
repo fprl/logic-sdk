@@ -568,7 +568,7 @@ listener({ event: () => orders.placed, when: (order) => order.total > 5000, asyn
 ### A listener's own `scope` (2026-11-29)
 
 ```ts
-listener({ event: () => threads.posted, key: (p) => p.threadId, scope: (p) => ({ kind: "system", job: "agents.wake", organizationId: p.organizationId }), handler });
+listener({ event: () => threads.posted, key: (p) => p.threadId, scope: (p) => ({ kind: "system", job: "agents.wake", organization: p.organization }), handler });
 ```
 
 Found by an app (behind-stays-desk): a listener keyed by thread had to run as the organization's system scope whatever scope emitted. The member who posted can leave before the job runs (`load` returns `null` and the job, `failed` hook included, is dropped), and the listener calls functions only the system may call. Its workaround was a mutation authorized for the system whose only work was to emit, run with `ctx.run(announce, payload, { scope: system })`: one listener's need at every emit site, and every other listener of the event ran as the system too. Decided after three Fable reviews and a fresh Opus one, each given the options, not a verdict; the owner caught the two wrong turns (below).

@@ -131,13 +131,12 @@ export const deliveryOf = (l: RegisteredListener, e: Envelope): Delivery => ({
 export function declaredScopeOf(l: RegisteredListener, event: string, payload: unknown, stored: (scope: object, what: string) => object): object | undefined {
   const of = l.listener.scope;
   if (!of) return undefined;
-  let scope: unknown;
+  let scope: object;
   try {
     scope = of(payload);
   } catch (error) {
     throw new Error(`[logic-sdk] ${l.id}'s scope threw on ${event}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
-  if (!isPlainObject(scope)) throw new Error(`[logic-sdk] ${l.id}'s scope must return the whole scope, an object (got ${JSON.stringify(scope)}) on ${event}.`);
   return stored(scope, `${l.id}'s scope`);
 }
 

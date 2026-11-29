@@ -353,74 +353,57 @@ A job runs as the scope that emitted or scheduled it, so policies check it again
 
 The registry applies `scope` in every adapter, `inProcess()` and tests included, so what passes in tests passes in production.
 
-### A listener that runs as the organization: `scope`
-
-By default a listener acts for the person who caused the event: it runs as them, with today's roles, and if they left the account `load` discards the job. That's right for "send them a receipt". It's wrong for work that belongs to the organization, like an agent answering a thread: it must run even if the person who posted has left, and it calls functions only the system may call. Give that listener a `scope`:
+### Running as the organization: `scope`
 
 ```ts
-// the mutation puts what the listener needs in the event, from its own scope
-export const post = mutation({
-  input: z.object({ threadId: z.string(), text: z.string() }),
-  authorize: member,
-  async handler(ctx, { threadId, text }) {
-    await insertMessage(ctx, threadId, text);
-    ctx.emit(posted, { threadId, organizationId: ctx.scope.organizationId, postedBy: ctx.scope.actor.id });
-  },
-});
-
-// the listener runs as the organization's system scope, whoever posted
 export const wake = listener({
   event: () => threads.posted,
   key: (p) => p.threadId,
-  scope: (p) => ({ kind: "system", job: "agents.wake", organizationId: p.organizationId }),
+  scope: (p) => ({ kind: "system", job: "agents.wake", organization: p.organization }), // not the member who posted
   async handler(ctx, { threadId }) {
     await ctx.run(agents.respond, { threadId });
   },
 });
 ```
 
-A job always saves a scope, and `load` rebuilds it when the job runs. The only difference is which one is saved:
+- **By default, a listener runs as the emitter's scope.** Use that for work done for a person, like a receipt. If the person leaves the organization, `load` returns `null` and the job is discarded.
+- **Give the listener a `scope` when the work belongs to the organization.** The job then runs after the person leaves, and it can call functions that only the system may call.
+- **It's the whole scope, from the payload, at commit,** like `key`. The emitter puts the organization in the event from its own `ctx.scope`, never from `input`: `ctx.emit(posted, { threadId, organization: ctx.scope.organization, postedBy: ctx.scope.actor.id })`.
+- **It's saved through `store` and rebuilt by `load`,** like every stored scope. So `load` must rebuild the system variant. `null` still discards the job, for example when the organization was deleted.
+- **Only this listener changes.** The event's other listeners run as the emitter's scope.
+- **The event says who did it** (`postedBy`). The scope says who runs.
+- **Every `ctx.run` inside checks `authorize`,** as in a [cron](/docs/concepts/crons). `registry.jobs.failed({ scope })` matches this scope. In tests, `t.jobs.perform(wake, payload)` takes no `{ scope }`.
+
+A job always saves a scope, and `load` always rebuilds it. Only the saved scope is different:
 
 ```mermaid
 flowchart LR
-  subgraph byListener["With scope: runs as what the listener says"]
+  subgraph byListener["With scope: runs as the listener says"]
     direction LR
-    B1["Emit, as the member"] --> B2["scope(p): the system, stored"] --> B3["load: rebuilds the system"] --> B4["Handler, as the system"]
+    B1["Emit, as the member"] --> B2["scope(p): the system"] --> B3["load: the system"] --> B4["Handler, as the system"]
   end
-  subgraph byEmitter["Default: runs as who emitted"]
+  subgraph byEmitter["Default: runs as the emitter"]
     direction LR
-    A1["Emit, as the member"] --> A2["store: the member's ids"] --> A3["load: today's roles"] --> A4["Handler, as the member"]
+    A1["Emit, as the member"] --> A2["store: the member"] --> A3["load: today's roles"] --> A4["Handler, as the member"]
   end
 ```
-
-- **The whole scope, from the payload, at commit,** like `key`: sync, from the event only. So the emitter puts the organization in the event from its own `ctx.scope`, never from `input`, or a member could hand work to another organization's system.
-- **Saved through `store` and rebuilt by `load`,** like every stored scope, so `load` must handle the system variant. Returning `null` still discards the job: an organization that was deleted.
-- **Who woke it is in the event** (`postedBy`): the scope says who runs, the event says what happened.
-- **Only this listener.** The event's other listeners keep the emitter's scope.
-- **Every `ctx.run` inside still checks `authorize`** against it, as in a [cron](/docs/concepts/crons).
-- **`registry.jobs.failed({ scope })`** matches the scope the job ran as. In tests, `t.jobs.perform(wake, payload)` takes no `{ scope }`: it runs as the one it declares.
-
-What happens to each job when it runs:
 
 | Example | Listener | Saved | When the job runs |
 |---|---|---|---|
-| A member places an order; a receipt is sent | `sendReceipt` (default) | the member | Runs as the member, with today's roles |
-| Same, but the member was removed first | `sendReceipt` (default) | the member | `load` returns `null`: discarded. Right for "act as them" |
-| An admin is demoted; a listener exports a report | `exportReport` (default) | the admin | Runs as a non-admin, and `authorize` refuses. Right: they can't do it anymore |
-| A member posts in a thread; the agent wakes | `wake` with `scope` | the organization's system | Runs as the system, even if the member left |
-| A nightly cron emits `digestDue` | `sendDigest` (default) | the cron's system scope | Runs as the system, with nothing to declare |
-| The organization is deleted before `wake` runs | `wake` with `scope` | the organization's system | `load` finds no organization and returns `null`: discarded |
+| A member places an order | `sendReceipt` | the member | Runs as the member, with today's roles |
+| The member was removed first | `sendReceipt` | the member | `load` returns `null`: discarded |
+| An admin was demoted first | `exportReport` | the admin | `authorize` refuses: they can't export anymore |
+| A member posts in a thread | `wake`, with `scope` | the system | Runs as the system, also if the member left |
+| A cron emits `digestDue` | `sendDigest` | the cron's system scope | Runs as the system |
+| The organization was deleted first | `wake`, with `scope` | the system | `load` returns `null`: discarded |
 
-Most listeners keep the default. Use `scope` when the work belongs to the organization and shouldn't depend on one person still being a member. If that's every listener in your app, write the scope once:
+If every listener in your app runs as the organization, write the scope once:
 
 ```ts
-const asOrganization = (job: string) => (p: { organizationId: string }) => ({ kind: "system", job, organizationId: p.organizationId }) as const;
+const asOrganization = (job: string) => (p: { organization: string }) => ({ kind: "system", job, organization: p.organization }) as const;
 
-export const wake = listener({ event: () => threads.posted, key: (p) => p.threadId, scope: asOrganization("agents.wake"), handler });
-export const summarize = listener({ event: () => threads.posted, scope: asOrganization("threads.summarize"), handler });
+export const wake = listener({ event: () => threads.posted, scope: asOrganization("agents.wake"), handler });
 ```
-
-Then every event carries the organization, and who did it.
 
 ## The contract
 
