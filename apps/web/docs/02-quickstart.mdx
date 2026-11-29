@@ -23,9 +23,9 @@ type Db = typeof db;
 type Config = {
   // Who is calling: your own type, JSON only
   scope: Scope;
-  // Queries get a reader (no insert, update or delete), mutations the transaction
+  // Queries get a reader (no insert, update, delete or execute), mutations the transaction
   db: DrizzleDb<Db>;
-  // What actions and listeners get
+  // What actions, listeners and crons get
   services: { mailer: Mailer; payments: Payments };
   // Settings every function reads as ctx.config: plain data
   config: { app: { url: string } };
@@ -35,7 +35,7 @@ type Config = {
 export type QueryCtx = Query<Config>;
 export type MutationCtx = Mutation<Config>;
 
-export const { query, mutation, action, event, listener, createRegistry } = init<Config>();
+export const { query, mutation, action, event, listener, cron, createRegistry } = init<Config>();
 ```
 
   </Step>
@@ -44,7 +44,7 @@ export const { query, mutation, action, event, listener, createRegistry } = init
 A policy is a plain, sync function over the scope that says who may call a function. Write them as type guards, and they narrow `ctx.scope`:
 
 ```ts
-export type Scope = SignedOutScope | MemberScope;
+export type Scope = SignedOutScope | MemberScope | SystemScope;
 
 export const anyone = () => true;
 export const member = (s: Scope): s is MemberScope => s.actor !== null;
@@ -78,7 +78,7 @@ export const cancel = mutation({
   input: z.object({ bookingId: z.uuid() }),
   output: Booking,
   // Who may call it, on every call
-  authorize: staff,
+  authorize: member,
 
   async handler(ctx, input) {
     const booking = await findBooking(ctx, input.bookingId);
@@ -112,7 +112,7 @@ export const registry = createRegistry({
 });
 ```
 
-`createRegistry` walks each module's exports and picks up every query, mutation, action, event and listener. A new listener is live as soon as it's exported.
+`createRegistry` walks each module's exports and picks up every query, mutation, action, event, listener and cron. A new listener is live as soon as it's exported.
 
   </Step>
   <Step title="Call it from anywhere">

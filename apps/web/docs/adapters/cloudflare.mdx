@@ -53,7 +53,7 @@ export default {
 | `cloudflareQueue(env.JOBS)` | no | the queue: sent after commit; a Worker that dies in between loses it |
 | `cloudflareQueue(env.JOBS)` with `failed: failedJobs()` | no | the same; a job that fails for good is kept as a row |
 
-- **Through an outbox, every job stays a row,** and the queue gets a message that only says "run this row": one per job, and one per [`key`](/docs/concepts/jobs#one-at-a-time-in-order-key). The consumer claims the row, runs it and records how it went there: done, backing off, or `failed`. So retries, `failed()`, `retry(id)`, `key` and `unique` are the table's, the same as `databaseQueue`, and Cloudflare's `max_retries` and dead-letter queue don't decide anything.
+- **Through an outbox, every job stays a row.** The queue carries one message per job, and one per [`key`](/docs/concepts/jobs#one-at-a-time-in-order-key). The consumer runs the row and records the outcome. Retries, `failed`, `key` and `unique` work as with `databaseQueue`. Cloudflare's `max_retries` and dead-letter queue decide nothing.
 - **Its retries go back through the queue:** after a failed try, the row backs off and a new message is sent for when the backoff ends (`delaySeconds`, up to 24 hours).
 - **What a message doesn't cover, the sweep runs** (`handleScheduled`): a message that was lost or never sent, a delay longer than 24 hours, a consumer that crashed mid-job. It leaves a row to its message for 30 seconds past due, then runs it in the scheduled invocation, one at a time.
 - **Alone,** a job is sent after commit: fine for jobs you can lose, like a cache warm-up.
@@ -73,12 +73,10 @@ export default {
 
 ## Alone: set `max_retries` to at least your largest `attempts`
 
-Without an outbox the queue owns retries: a job's `attempts` (a listener's, a cron's, or a `ctx.schedule` call's) decide when it has failed, and Cloudflare's `max_retries` (default 3, so 4 deliveries) caps how often it redelivers. Set it at least as high as your largest `attempts`, so Cloudflare never gives up first. Alone, `max_batch_size: 1` matters for correctness too: a Worker that dies mid-batch gets every message it didn't acknowledge delivered again, which spends the attempt of jobs that never ran. Behind an outbox, `max_retries` doesn't matter: a try is counted when the row is claimed.
-
-Things to know:
-
+- **The queue owns retries.** A job's `attempts` decide when it has failed. Cloudflare's `max_retries` (default 3, so 4 deliveries) caps how often it redelivers.
+- **Set `max_retries` ≥ your largest `attempts`,** so Cloudflare never gives up first. Behind an outbox, `max_retries` doesn't matter: a try is counted when the row is claimed.
+- **Keep `max_batch_size: 1`:** a Worker that dies mid-batch redelivers what it didn't acknowledge, which spends the attempts of jobs that never ran.
 - **A dead-letter queue is optional,** and behind an outbox it's never needed. Alone, without one, Cloudflare deletes what it gave up on, and only `onError` saw it. Messages in a dead-letter queue without a consumer are kept for four days.
 - **`delay` goes out as `delaySeconds`,** up to Cloudflare's 24 hours. Through the outbox, the row holds longer delays itself; alone, `createRegistry` refuses a listener with a longer one.
-- **Alone, failures are kept only with a store:** without `jobs.failed`, a job that fails for good is acknowledged and only reported to `onError`.
-- **`key` needs the outbox:** Cloudflare Queues doesn't guarantee order, so alone `createRegistry` refuses a listener with a `key`. Behind an outbox, the queue gets one message per key per commit, and the consumer runs the key's next jobs from the table, in order: a minute at most, then it sends the rest on as one more message. See [Jobs, `key`](/docs/concepts/jobs#one-at-a-time-in-order-key).
+- **`key` needs the outbox:** Cloudflare Queues doesn't guarantee order, so alone `createRegistry` refuses a listener with a `key`. See [Jobs, `key`](/docs/concepts/jobs#one-at-a-time-in-order-key).
 - **A job can run twice, even at once.** A consumer that dies after the work but before the row is deleted leaves it to run again. A listener that charges or emails should keep `ctx.event.id` in a record of its own (two listeners share an event's id) and skip it if it has seen it.

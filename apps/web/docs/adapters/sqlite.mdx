@@ -24,7 +24,7 @@ createRegistry({
 
 You give one function that opens the file. The adapter sets it up for you: WAL, `BEGIN IMMEDIATE`, and a 5 second wait for the lock.
 
-- **It opens the connections itself.** One stays open to read, so a query never waits for a mutation or sees what it hasn't committed. Each transaction gets its own, closed when it ends, so a write that arrives late (a branch of a `Promise.all` that failed) is refused, as on Postgres. That costs under a millisecond with a small schema, about one with 500 tables.
+- **It opens its own connections.** One stays open for reads, so a query never waits for a mutation. Each transaction gets its own, closed when it ends, so a late write (a branch of a `Promise.all` that failed) is refused, as on Postgres. That costs under a millisecond with a small schema, about one with 500 tables.
 - **Per-connection settings go in the function,** so every connection has them. `bun:sqlite` starts with foreign keys off:
 
   ```ts
@@ -35,7 +35,7 @@ You give one function that opens the file. The adapter sets it up for you: WAL, 
   };
   ```
 
-- **Writes go one at a time.** A line that moves is waited for, however long. One transaction that holds the lock for more than 5 seconds fails the ones waiting behind it, so keep slow work in actions. Time spent waiting for another process doesn't count.
+- **Writes go one at a time.** Writers queue and wait their turn. One transaction holding the lock over 5 seconds fails the ones behind it, so keep slow work in actions. Time spent waiting for another process doesn't count.
 - **Use `ctx.run` inside a mutation, never `registry.as(scope).run`:** that one waits behind the mutation that's waiting for it. It fails after 5 seconds and says so.
 - **Another process holding the file** is waited for without blocking the event loop. Still locked after 5 seconds, the mutation is retried: three tries by default, `database: { adapter, transactionAttempts }` to change it.
 - **Scripts write through mutations,** or through a connection of their own (`open()`). `database.db` refuses writes.

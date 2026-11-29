@@ -52,14 +52,4 @@ A Server Action is a public endpoint, so it calls a function that has `authorize
 
 ## A queue worker
 
-Who is calling comes from the job. Jobs run internal functions, so pick a scope their `authorize` (if any) accepts:
-
-```ts
-boss.work("wake-tasks", async ([job]) => {
-  const caller = registry.as({
-    actor: null,
-    accountId: job.data.accountId,
-  });
-  await caller.run(tasks.wake, {});
-});
-```
+A queue consumer runs `registry.jobs.run(message.body, { attempt })`: see [Jobs](/docs/concepts/jobs#running-sweeping-retrying).

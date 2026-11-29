@@ -29,7 +29,8 @@ Elsewhere, check what your framework sends for an uncaught error before you rely
 // app/orders/route.ts
 export async function POST(request: Request) {
   try {
-    return Response.json(await callerFor(request).run(orders.place, await request.json()), { status: 201 });
+    const caller = registry.as(await scopeFrom(request));
+    return Response.json(await caller.run(orders.place, await request.json()), { status: 201 });
   } catch (e) {
     if (isDomainError(e)) return toResponse(e);
     console.error(e);
@@ -54,7 +55,7 @@ The map is exported as `statusOf`.
 ## Signed out
 
 - **A route that also serves public functions:** build the caller with a scope that has no actor. Functions whose `authorize` needs one answer 403.
-- **A route that's entirely session-only:** throw `unauthenticated()` (from `logic-sdk`) before the caller is built, and `toResponse` makes it a 401.
+- **A route that's entirely session-only:** throw `unauthenticated()` (from `logic-sdk`) in `scopeFrom(request)`, before the caller is built, and `toResponse` makes it a 401.
 
 ```ts
 import { unauthenticated } from "logic-sdk";

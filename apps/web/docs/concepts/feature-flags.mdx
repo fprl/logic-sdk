@@ -1,6 +1,6 @@
 ---
 title: Feature flags
-description: Three places a flag can live, and what each one costs.
+description: Four places a flag can live, and what each one costs.
 ---
 
 A flag is just data your code reads. What matters is where it lives, because that decides who can read it and when it's read.
@@ -8,19 +8,21 @@ A flag is just data your code reads. What matters is where it lives, because tha
 | Where | Read by | Pick it when |
 |---|---|---|
 | **In scope** | Everything, including policies | The flag is per user or account and cheap to resolve per request |
-| **Behind a service** | Actions and listeners | You already use a flag provider (a network call) |
+| **Behind a service** | Actions, listeners and crons | You already use a flag provider (a network call) |
 | **In your database** | Queries and mutations | The flag changes what your data means, or you want it in the same transaction |
 | **In [config](/docs/concepts/config)** | Every function | The same for everyone, and a deploy is fine to flip it |
 
-## In scope, resolved at the edge
+## In scope, resolved at the entry
 
 Resolve the flags once, where you build the scope, and every function sees them:
 
 ```ts
-async function scopeOf(request: Request): Promise<Scope> {
+async function scopeFrom(request: Request): Promise<Scope> {
   const session = await auth.getSession(request);
   return {
-    ...scopeFrom(session),
+    actor: session.user,
+    accountId: session.accountId,
+    locale: session.locale,
     flags: { newCheckout: await flagsFor(session, "new-checkout") },
   };
 }
@@ -40,7 +42,7 @@ export const betaCheckout = (s: Scope): s is MemberScope =>
 
 ## Behind a service, from an action
 
-When the flag comes from a provider over the network, it's a service. Services reach actions and listeners only, so read it there and pass the answer down as input:
+When the flag comes from a provider over the network, it's a service. Services reach actions, listeners and crons only, so read it there and pass the answer down as input:
 
 ```ts
 /** Charge the guest and confirm the booking */

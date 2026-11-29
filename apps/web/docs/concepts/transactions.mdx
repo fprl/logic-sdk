@@ -36,15 +36,13 @@ try {
 
 Postgres does the same after a failed statement. See [catching errors](/docs/concepts/errors#catching) for what you can do instead.
 
-When the caller caught the failure and returned, the commit fails with an error of its own. It names the path down to the failure, and keeps the failure as its `cause`:
+If the caller catches the failure and returns, the commit fails. The error names the path to the failure and keeps it as `cause`:
 
 ```text
 [logic-sdk] reminders.wake failed inside reminders.wakeDue's transaction (reminders.wakeDue → reminders.wake)
 and was caught, so reminders.wakeDue can't commit: a mutation shares its transaction with the mutations it runs.
 To let each one commit or fail on its own, run them from an action. The failure (this error's cause): …
 ```
-
-A job is retried the way its cause would be, so a swallowed `reject` still fails at once.
 
 ## One commit per item
 
@@ -61,7 +59,7 @@ Work over many rows where each must succeed or fail alone, like a cron over ever
 /** Every minute: wake each due reminder in its own transaction */
 export const wakeDue = cron({
   schedule: "* * * * *",
-  scope: { kind: "system", job: "reminders.wakeDue" },
+  scope: { kind: "system", job: "reminders.wakeDue", actor: null },
   async handler(ctx) {
     for (const { id } of await ctx.run(dueReminders)) {
       try {
@@ -95,7 +93,7 @@ createRegistry({
 });
 ```
 
-It's the registry's, not the adapter's: how many tries a mutation gets decides what ends up in your data. The adapter only says what's worth retrying (`retryable`).
+The adapter says what's worth retrying (`retryable`).
 
 ## Lock rows in one order
 
@@ -131,4 +129,4 @@ export const hold = mutation({
 });
 ```
 
-The `examples/bookings` app races three agents confirming overlapping dates on real Postgres: one wins, and the others get a clean `conflict`.
+The `examples/bookings` app takes this lock, and a Postgres exclusion constraint backs it up. Its race test has three agents confirm overlapping dates on real Postgres: one wins, and the others get a clean `conflict`.
