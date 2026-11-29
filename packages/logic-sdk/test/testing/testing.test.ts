@@ -21,8 +21,8 @@ test("testing: rollback per test, stubs, recorded events, frozen time", async ()
 });
 
 test("testing: a failing mutation inside a test rolls back only itself", async () => {
-  const { registry } = setup();
-  const t = createTestRegistry(registry);
+  const { registry, services } = setup();
+  const t = createTestRegistry(registry, { services });
   await t.begin();
   const app = t.as({ actor: "ana", locale: "es" });
   await app.run(items.add, { name: "keep" });
@@ -48,7 +48,7 @@ test("testing: manual jobs wait in queued until drained", async () => {
 
 test("testing: a failing listener makes run throw, so a test can't pass over it", async () => {
   const { registry, services } = setup();
-  const t = createTestRegistry(registry);
+  const t = createTestRegistry(registry, { services });
   await t.begin();
   const app = t.as({ actor: "a", locale: "es" });
   await expect(app.run(items.add, { name: "listener-fails" })).rejects.toThrow("listener exploded");
@@ -68,7 +68,7 @@ test("testing: a listener failure from a call through t.registry fails the test 
 
 test("testing: perform runs one listener by hand, as a scope; drain and perform throw its failure", async () => {
   const { registry, services } = setup();
-  const t = createTestRegistry(registry, { jobs: "manual" });
+  const t = createTestRegistry(registry, { jobs: "manual", services });
   await t.begin();
   expect(await t.jobs.perform(log.onAdded, { name: "p" }, { scope: { actor: "a", locale: "en" } })).toEqual("done");
   expect(services.log).toEqual(["added p (items.added, en)"]);
@@ -253,5 +253,42 @@ test("testing: jobs.scope.load reads the test's transaction, so a job for rows t
   expect(await t.jobs.perform(welcome, { org: "acme" }, { scope: ana })).toEqual("done");
   expect(await t.jobs.perform(welcome, { org: "acme" }, { scope: { actor: "bo", locale: "es" } })).toEqual("discarded"); // not a member
   expect(welcomed).toEqual(["acme as ana"]);
+  await t.rollback();
+});
+
+test("testing: services are the test's own, by name; one it didn't pass throws when touched, naming it", async () => {
+  const { registry, services: real } = setup(); // the registry's own: a test never reaches them
+  const passed = { log: [] as string[] };
+  const t = createTestRegistry(registry, { services: passed });
+  await t.begin();
+  await t.as({ actor: "a", locale: "es" }).run(items.greet, { name: "ana" });
+  expect(passed.log).toEqual(["greet ana", "added ana (items.added, es)"]);
+  expect(real.log).toEqual([]);
+  await t.rollback();
+
+  const none = createTestRegistry(registry); // nothing passed: still never the registry's
+  await none.begin();
+  await expect(none.as({ actor: "a", locale: "es" }).run(items.greet, { name: "bo" })).rejects.toThrow(
+    "[logic-sdk] services.log wasn't passed to createTestRegistry: pass it, createTestRegistry(registry, { services: { log } }).",
+  );
+  await none.rollback();
+  expect(real.log).toEqual([]);
+});
+
+test("testing: perform runs a listener that declares its scope as that scope; { scope } is for the others", async () => {
+  const s = init<{ scope: { who: string; org?: string }; db: Store }>();
+  const woken = s.event({ payload: z.object({ org: z.string() }) });
+  const seen: string[] = [];
+  const asOrg = s.listener({ event: () => woken, scope: (p) => ({ who: "system", org: p.org }), async handler(ctx) { seen.push(`${ctx.scope.who} ${ctx.scope.org}`); } });
+  const asEmitter = s.listener({ event: () => woken, async handler(ctx) { seen.push(ctx.scope.who); } });
+  const t = createTestRegistry(s.createRegistry({ modules: { x: { woken, asOrg, asEmitter } }, database: { adapter: memoryDatabase() } }));
+  await t.begin();
+  expect(await t.jobs.perform(asOrg, { org: "o1" })).toEqual("done");
+  expect(await t.jobs.perform(asEmitter, { org: "o1" }, { scope: { who: "ana" } })).toEqual("done");
+  expect(seen).toEqual(["system o1", "ana"]);
+  expect(() => t.jobs.perform(asOrg, { org: "o1" }, { scope: { who: "ana" } })).toThrow(
+    "[logic-sdk] t.jobs.perform(x.asOrg) got { scope }, but x.asOrg declares its own: leave it out, its jobs run as that.",
+  );
+  expect(() => t.jobs.perform(asEmitter, { org: "o1" })).toThrow("[logic-sdk] t.jobs.perform(x.asEmitter) needs { scope }: the scope that emitted the event.");
   await t.rollback();
 });

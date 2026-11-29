@@ -115,7 +115,7 @@ export const list = query({
 ## Nested calls and listeners
 
 - **Nested calls keep the scope**, and each callee's `authorize` runs against it.
-- **Listeners run with the emitter's scope.** A booking confirmed by a guest reaches `tasks.prepareStay` as that guest.
+- **Listeners run with the emitter's scope.** A booking confirmed by a guest reaches `tasks.prepareStay` as that guest. A listener for work that belongs to the organization declares its own [`scope`](/docs/concepts/jobs#running-as-the-organization-scope).
 - So **listeners and jobs run internal functions**, which carry no `authorize` or one that fits the job. Keep published functions thin: check, then `run` the internal function that does the work.
 - **Acting as someone else on purpose** is a scope change for one call, and every check inside it sees the new one. `logic-sdk show` lists it on that run: `tasks.create (scope: actor)`.
 
@@ -124,6 +124,26 @@ const system = { id: "system", role: "admin" } as const;
 
 await ctx.run(tasks.create, { bookingId, title: "Prepare the house" }, { scope: { ...ctx.scope, actor: system } });
 ```
+
+## `authorize` and `scope`: who may call, and who runs
+
+Something calls a query, mutation or action, so the function says who **may call** it: `authorize`. Nothing calls a request, a cron or a listener. They start the work, so they say who **runs**: a scope.
+
+```mermaid
+flowchart LR
+  R["Request: registry.as(scope)"] --> F["query, mutation, action: authorize checks the scope"]
+  C["Cron: scope"] --> F
+  L["Listener: the emitter's scope, or scope(p)"] --> F
+  F --> X["ctx.run(fn, input, { scope }): for one call"]
+```
+
+| | Something calls it? | It declares |
+|---|---|---|
+| Query, mutation, action | Yes: a request, a handler, an AI tool | `authorize`: who may call it |
+| Cron | No: the clock starts it | `scope`: who runs |
+| Listener | No: an event starts it | The emitter's scope, or its own [`scope`](/docs/concepts/jobs#running-as-the-organization-scope) |
+
+A function never declares a scope. A mutation that always ran as the system would give the system's rights to every caller. To change who runs, change it at the call: `ctx.run(fn, input, { scope })`.
 
 ## Recipes
 

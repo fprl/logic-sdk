@@ -420,6 +420,35 @@ export function jobsTableSuite(name: string, target: Target) {
       expect(ran.filter((r) => r === "tidy")).toEqual([]);
     });
 
+    test("a listener's own scope is stored on its row: it runs as that, and failed({ scope }) finds it by that", async () => {
+      const { database } = running;
+      await run("delete from logic_jobs");
+      const { mutation, event, listener, createRegistry } = init<{ scope: { who: string; org?: string }; db: any }>();
+      const ran: string[] = [];
+      const woken = event({ payload: z.object({ org: z.string() }) });
+      const wake = mutation({ input: woken.payload, async handler(ctx, p) { ctx.emit(woken, p); } });
+      const asOrg = listener({
+        event: () => woken,
+        scope: (p) => ({ who: "system", org: p.org }),
+        async handler(ctx) {
+          ran.push(`${ctx.scope.who} ${ctx.scope.org}`);
+          throw new Error(AWKWARD);
+        },
+      });
+      const registry = createRegistry({
+        modules: { x: { woken, wake, asOrg } },
+        database: { adapter: database },
+        jobs: { adapter: target.databaseQueue(), scope: { load: (_ctx, saved) => saved } },
+        onError: () => {},
+      });
+      await registry.as({ who: "ana" }).run(wake, { org: "o1" });
+      await registry.jobs.sweep();
+      expect(ran).toEqual(["system o1"]);
+      const failed = await registry.jobs.failed({ scope: { who: "system", org: "o1" } });
+      expect(failed.jobs).toEqual([expect.objectContaining({ source: "x.asOrg", scope: { who: "system", org: "o1" } })]);
+      expect((await registry.jobs.failed({ scope: { who: "ana" } })).jobs).toEqual([]);
+    });
+
     test("invoke: a cron now, through the adapter, beside the minute's own tick; a failed one is kept under its id", async () => {
       const { registry, nightly, ran, state } = await app();
       const id = await registry.jobs.invoke("x.nightly", { at: new Date("2026-11-23T03:00:30Z") });

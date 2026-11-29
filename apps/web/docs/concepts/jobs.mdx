@@ -353,6 +353,58 @@ A job runs as the scope that emitted or scheduled it, so policies check it again
 
 The registry applies `scope` in every adapter, `inProcess()` and tests included, so what passes in tests passes in production.
 
+### Running as the organization: `scope`
+
+```ts
+export const wake = listener({
+  event: () => threads.posted,
+  key: (p) => p.threadId,
+  scope: (p) => ({ kind: "system", job: "agents.wake", organization: p.organization }), // not the member who posted
+  async handler(ctx, { threadId }) {
+    await ctx.run(agents.respond, { threadId });
+  },
+});
+```
+
+- **By default, a listener runs as the emitter's scope.** Use that for work done for a person, like a receipt. If the person leaves the organization, `load` returns `null` and the job is discarded.
+- **Give the listener a `scope` when the work belongs to the organization.** The job then runs after the person leaves, and it can call functions that only the system may call.
+- **It's the whole scope, from the payload, at commit,** like `key`. The emitter puts the organization in the event from its own `ctx.scope`, never from `input`: `ctx.emit(posted, { threadId, organization: ctx.scope.organization, postedBy: ctx.scope.actor.id })`.
+- **It's saved through `store` and rebuilt by `load`,** like every stored scope. So `load` must rebuild the system variant. `null` still discards the job, for example when the organization was deleted.
+- **Only this listener changes.** The event's other listeners run as the emitter's scope.
+- **The event says who did it** (`postedBy`). The scope says who runs.
+- **Every `ctx.run` inside checks `authorize`,** as in a [cron](/docs/concepts/crons). `registry.jobs.failed({ scope })` matches this scope. In tests, `t.jobs.perform(wake, payload)` takes no `{ scope }`.
+
+A job always saves a scope, and `load` always rebuilds it. Only the saved scope is different:
+
+```mermaid
+flowchart LR
+  subgraph byListener["With scope: runs as the listener says"]
+    direction LR
+    B1["Emit, as the member"] --> B2["scope(p): the system"] --> B3["load: the system"] --> B4["Handler, as the system"]
+  end
+  subgraph byEmitter["Default: runs as the emitter"]
+    direction LR
+    A1["Emit, as the member"] --> A2["store: the member"] --> A3["load: today's roles"] --> A4["Handler, as the member"]
+  end
+```
+
+| Example | Listener | Saved | When the job runs |
+|---|---|---|---|
+| A member places an order | `sendReceipt` | the member | Runs as the member, with today's roles |
+| The member was removed first | `sendReceipt` | the member | `load` returns `null`: discarded |
+| An admin was demoted first | `exportReport` | the admin | `authorize` refuses: they can't export anymore |
+| A member posts in a thread | `wake`, with `scope` | the system | Runs as the system, also if the member left |
+| A cron emits `digestDue` | `sendDigest` | the cron's system scope | Runs as the system |
+| The organization was deleted first | `wake`, with `scope` | the system | `load` returns `null`: discarded |
+
+If every listener in your app runs as the organization, write the scope once:
+
+```ts
+const asOrganization = (job: string) => (p: { organization: string }) => ({ kind: "system", job, organization: p.organization }) as const;
+
+export const wake = listener({ event: () => threads.posted, scope: asOrganization("agents.wake"), handler });
+```
+
 ## The contract
 
 For writing an adapter:
