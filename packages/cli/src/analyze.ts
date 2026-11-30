@@ -18,6 +18,9 @@ export interface Edge {
 /** What a handler's ctx calls: `ctx.run`, `ctx.emit`, `ctx.schedule` and `ctx.error`, or the same names destructured from ctx. */
 const CALLS = ["run", "emit", "schedule", "error"] as const;
 type Call = (typeof CALLS)[number];
+/** The built-in errors a handler raises itself: `ctx.error.notFound()` and `ctx.error.deny()`. */
+const BUILT_INS = ["notFound", "deny"] as const;
+export type BuiltIn = (typeof BUILT_INS)[number];
 /** A `const name = …(…)` a module exports, wherever it's declared. Matched against the registry by module and export, so definer names don't matter. */
 export interface SourceFn {
   key: string; // `<module>.<export>`: the id can differ
@@ -27,6 +30,7 @@ export interface SourceFn {
   emits: Edge[];
   schedules: Edge[];
   fails: Edge[]; // the errors it raises: ctx.error(minNights, …) → "bookings.minNights"
+  builtIns: BuiltIn[]; // ctx.error.notFound() and ctx.error.deny() it calls, directly or through this module's helpers
   checks: string[]; // can*(...) record checks it calls, directly or through this module's helpers
   config: string[]; // ctx.config keys it reads ("orders.maxItems"), directly or through this module's helpers
   doc?: string; // the first paragraph of the JSDoc block above the export, shown by list and show
@@ -151,6 +155,16 @@ const ctxIn = (fns: Node[], param: number | "any") => {
     const prop = call.callee.type === "MemberExpression" && !call.callee.computed ? call.callee.property?.name : undefined;
     return CALLS.includes(prop) && onCtx(call.callee.object) ? prop : undefined;
   };
+  /** `ctx.error.notFound()`, or `error.deny()` with error taken from ctx: the built-in it raises. */
+  const builtInOf = (call: Node): BuiltIn | undefined => {
+    const c = call.callee;
+    const name = c.type === "MemberExpression" && !c.computed ? BUILT_INS.find((b) => b === c.property?.name) : undefined;
+    if (!name) return undefined;
+    const o = unwrap(c.object);
+    const isError =
+      o?.type === "Identifier" ? direct.get(o.name) === "error" : o?.type === "MemberExpression" && !o.computed && o.property?.name === "error" && onCtx(o.object);
+    return isError ? name : undefined;
+  };
   /**
    * The config path an expression holds: `ctx.config.orders.maxItems` or `config.orders.maxItems` → "orders.maxItems",
    * `ctx.config` → "" (all of it). `callee`: it's being called, so its last name is a method (`url.startsWith`), not a key.
@@ -178,7 +192,7 @@ const ctxIn = (fns: Node[], param: number | "any") => {
     if (n.id?.type === "Identifier") configNames.set(n.id.name, held);
     if (n.id?.type === "ObjectPattern") fromConfigPattern(n.id, held);
   });
-  return { kindOf, configPath, configKeys };
+  return { kindOf, builtInOf, configPath, configKeys };
 };
 
 export function analyze(projectRoot: string, registryPath: string): Source {
@@ -372,7 +386,7 @@ const definitionsIn = (program: Node): { statement: Node; d: Node; call: Node }[
   });
 
 type File = Parsed & { nameOf: (arg: Node | undefined) => string };
-type Found = Pick<SourceFn, "runs" | "emits" | "schedules" | "fails" | "checks" | "config">;
+type Found = Pick<SourceFn, "runs" | "emits" | "schedules" | "fails" | "builtIns" | "checks" | "config">;
 /** A `const x = definer({…})` in a module's files: exported from its entry under `names`, or private. */
 type Def = { file: File; statement: Node; d: Node; call: Node; names: string[]; private?: FnKind };
 /** A module's files, and the definitions in them its handlers get followed from. */
@@ -459,7 +473,7 @@ function followHandlers(prepared: ModuleDefs[], privateIds: PrivateIds) {
     const helpers = helpersIn(files);
     for (const def of defs) {
       const { file, statement, d, call } = def;
-      const found: Omit<SourceFn, "key"> = { at: file.loc(d.start), runs: [], emits: [], schedules: [], fails: [], checks: [], config: [], doc: file.docAt(statement.start) };
+      const found: Omit<SourceFn, "key"> = { at: file.loc(d.start), runs: [], emits: [], schedules: [], fails: [], builtIns: [], checks: [], config: [], doc: file.docAt(statement.start) };
       const props = propsOf(call);
       const authorize = props.find((p) => p.key?.name === "authorize")?.value;
       if (authorize)
@@ -555,11 +569,14 @@ function follow(helpers: Helpers, node: unknown, file: File, ctx: ReturnType<typ
     }
     const name = calleeName(n);
     const kind = ctx.kindOf(n);
+    const builtIn = ctx.builtInOf(n);
     if (kind === "run") found.runs.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start), ...scopeOf(n.arguments[2]) });
     else if (kind === "emit") found.emits.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start) });
     else if (kind === "schedule") found.schedules.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start) });
     else if (kind === "error") found.fails.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start) });
-    else if (name && CAN.test(name)) {
+    else if (builtIn) {
+      if (!found.builtIns.includes(builtIn)) found.builtIns.push(builtIn);
+    } else if (name && CAN.test(name)) {
       if (!found.checks.includes(name)) found.checks.push(name);
     } else if (name && n.callee.type === "Identifier")
       for (const h of helpers.get(name) ?? []) {
