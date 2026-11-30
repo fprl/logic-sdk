@@ -1,5 +1,12 @@
 # logic-sdk
 
+## 0.8.2
+
+### Patch Changes
+
+- f543b48: Hovers on a caller, `caller.try`'s errors, `AppErrorOf`, `CallerOf` and `EventOf` print the `AppError` members and events, not internal helper names around the modules map.
+- @logic-sdk/cli@0.6.8
+
 ## 0.8.1
 
 ### Patch Changes
