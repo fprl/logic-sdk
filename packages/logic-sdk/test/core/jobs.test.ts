@@ -177,6 +177,7 @@ test("jobs.scope: what store returns must be plain JSON; a load that throws is r
   const flaky = make({ load: async () => { throw new Error("db down"); } });
   const job = { kind: "delivery" as const, attempts: 2, id: "x.react@e", listener: "x.react", envelope: { id: "e", name: "x.happened", payload: {}, scope: {}, occurredAt: "", depth: 1 } };
   await expect(flaky.jobs.run(job)).rejects.toThrow("db down");
+  expect(await flaky.jobs.run({ ...job, attempts: 1 })).toEqual("failed"); // a try like any other: out of them, it fails
 });
 
 test("a job of a kind this version doesn't know uses its attempts, then it's kept", async () => {
@@ -186,14 +187,6 @@ test("a job of a kind this version doesn't know uses its attempts, then it's kep
   await expect(registry.jobs.run(job as never)).rejects.toThrow(/which this version can't run/);
   expect(await registry.jobs.run(job as never, { attempt: 2 })).toEqual("failed");
   expect(kept).toEqual([expect.stringMatching(/x: .*job x has kind "nope", which this version can't run/)]);
-});
-
-test("jobs.scope.load failing counts as a try: at the default of one, the job fails", async () => {
-  const happened = event({ payload: z.object({}) });
-  const react = listener({ event: () => happened, async handler() {} });
-  const r = createRegistry<Scope>({ modules: { x: { happened, react } }, onError: () => {}, jobs: { scope: { load: async () => { throw new Error("db down"); } } } });
-  const job = { kind: "delivery" as const, attempts: 1, id: "x.react@e", listener: "x.react", envelope: { id: "e", name: "x.happened", payload: {}, scope: {}, occurredAt: "", depth: 1 } };
-  expect(await r.jobs.run(job)).toEqual("failed");
 });
 
 test("jobs.scope: an adapter that keeps jobs to run later (any without runsNow) needs load: a job runs with today's roles", () => {

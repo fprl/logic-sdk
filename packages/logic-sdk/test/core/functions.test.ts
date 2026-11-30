@@ -12,12 +12,6 @@ test("no input: run(fn), and whatever an adapter sends is ignored", async () => 
   expect(await app.run(items.locale, {} as never)).toBe("es"); // an AI tool sends {}
 });
 
-test("invalid input → AppError kind invalid, with issues", async () => {
-  const { app } = setup();
-  // @ts-expect-error wrong input type
-  await expect(app.run(items.add, { name: 1 })).rejects.toMatchObject({ kind: "invalid", code: "items.add.invalidInput", message: "Invalid input" });
-});
-
 test("run options: { scope } changes who is calling for that call, and checks see it", async () => {
   const asAdmin = action({
     input: z.object({ name: z.string() }),
@@ -35,13 +29,17 @@ test("bad input on a nested run is a bug in your code (plain Error), not the cal
   expect(err).toHaveProperty("message", expect.stringMatching(/items\.add was run with invalid input/));
 });
 
-test("output schema is enforced", async () => {
+test("output schema is enforced, and strips keys it doesn't name, so a returned row can't leak a column", async () => {
   const { app } = setup();
   expect(await app.run(items.typed, { n: 2 })).toEqual({ doubled: 4 });
   // invalid output is a bug in our code, not a bad request: a plain Error (→ 500), never a AppError (→ 400)
   const err = await app.run(items.typed, { n: 50 }).catch((e: unknown) => e);
   expect(isAppError(err)).toBe(false);
   expect(err).toHaveProperty("message", expect.stringMatching(/items\.typed output is invalid/));
+  const row = { name: "a", passwordHash: "x" }; // what a select * returns
+  const leaky = query({ output: z.object({ name: z.string() }), handler: async () => row });
+  const r = createRegistry<Scope>({ modules: { x: { leaky } }, database: { adapter: memoryDatabase() } });
+  expect(await r.as({ actor: "a", locale: "es" }).run(leaky)).toEqual({ name: "a" });
 });
 
 test("scope: nested calls inherit it, a run's { scope } overrides it for that call only", async () => {
@@ -52,14 +50,12 @@ test("scope: nested calls inherit it, a run's { scope } overrides it for that ca
 });
 
 test("kinds: a query can't run a mutation (runtime guard behind the type)", async () => {
-  const { app } = setup();
   const bad = query({
     // @ts-expect-error queries can only run queries
     handler: async ({ run }) => run(items.add, { name: "x" }),
   });
   const d = createRegistry<Scope>({ modules: { items, bad: { bad } }, database: { adapter: memoryDatabase() } });
   await expect(d.as({ actor: "a", locale: "es" }).run(bad)).rejects.toThrow(/is a mutation/);
-  void app;
 });
 
 test("action: services available, each mutation commits on its own, so a later failure keeps the earlier ones", async () => {
@@ -78,13 +74,6 @@ test("action: services available, each mutation commits on its own, so a later f
   const r = createRegistry<Scope>({ modules: { items, log, x: { twoSteps } }, database: { adapter: own }, services: { log: [] } });
   await expect(r.as({ actor: "a", locale: "es" }).run(twoSteps)).rejects.toMatchObject({ code: "items.boom" });
   expect(own.store.rows.items).toEqual([{ name: "first" }]);
-});
-
-test("output strips keys the schema doesn't name, so a returned row can't leak a column", async () => {
-  const row = { name: "a", passwordHash: "x" }; // what a select * returns
-  const leaky = query({ output: z.object({ name: z.string() }), handler: async () => row });
-  const r = createRegistry<Scope>({ modules: { x: { leaky } }, database: { adapter: memoryDatabase() } });
-  expect(await r.as({ actor: "a", locale: "es" }).run(leaky)).toEqual({ name: "a" });
 });
 
 test("ctx.run nests 64 deep, and a function that runs itself fails fast with the path", async () => {
@@ -220,7 +209,7 @@ test("caller.try: the value, or an expected failure as a value with its code and
     expect([refused.error.code, refused.error.message, refused.error.details]).toEqual(["bookings.tooShort", "Stay at least 3 nights", { min: 3 }]); // id keeps the code
   }
   const bad = await app.try(book, { nights: "x" } as unknown as { nights: number }); // bad input is expected too: the caller's mistake
-  expect(!bad.ok && [bad.error.kind, bad.error.code]).toEqual(["invalid", "bookings.book.invalidInput"]);
+  expect(!bad.ok && [bad.error.kind, bad.error.code, bad.error.message]).toEqual(["invalid", "bookings.book.invalidInput", "Invalid input"]);
   await expect(app.try(book, { nights: 0 })).rejects.toThrow("db down");
 });
 

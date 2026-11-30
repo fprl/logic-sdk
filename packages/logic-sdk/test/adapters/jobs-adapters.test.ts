@@ -64,11 +64,6 @@ async function openInProcess(url?: string): Promise<Running> {
   return { db, close, adapter: inProcess(), settle: async () => {} };
 }
 
-async function openDatabaseQueue(url?: string): Promise<Running> {
-  const { db, close } = await openDatabase(url);
-  return { db, close, adapter: databaseQueue(), settle: (registry) => sweepAll(db, registry) };
-}
-
 async function openCloudflare(url?: string): Promise<Running> {
   const { db, close } = await openDatabase(url);
   const queue = fakeCloudflare();
@@ -123,7 +118,6 @@ async function openWorker(url?: string): Promise<Running> {
 
 const adapters: [string, (url?: string) => Promise<Running>, Guarantees][] = [
   ["inProcess", openInProcess, { kept: false, tries: 1, keepsFailed: false, holds: false, replaces: false, ticks: 2, lists: false, orders: true }],
-  ["databaseQueue", openDatabaseQueue, { kept: true, tries: 3, keepsFailed: true, holds: true, replaces: true, ticks: 1, lists: true, orders: true }],
   ["cloudflareQueue", openCloudflare, { kept: false, tries: 3, keepsFailed: false, holds: true, replaces: false, ticks: 2, lists: false, orders: false }],
   ["outbox in front of cloudflareQueue", openOutbox, { kept: true, tries: 3, keepsFailed: true, holds: true, replaces: true, ticks: 1, lists: true, orders: true }],
   ["databaseQueue with workers", openWorker, { kept: true, tries: 3, keepsFailed: true, holds: true, replaces: true, ticks: 1, lists: true, orders: true }],
@@ -131,5 +125,8 @@ const adapters: [string, (url?: string) => Promise<Running>, Guarantees][] = [
 const url = process.env.DATABASE_URL;
 const databases: [string, string | undefined][] = [["PGlite", undefined], ...(url ? [["Postgres", url] satisfies [string, string]] : [])];
 
+// inProcess() and cloudflareQueue never touch the jobs table, so another database can't change what they guarantee
+const tableFree = ["inProcess", "cloudflareQueue"];
 for (const [database, at] of databases)
-  for (const [name, open, guarantees] of adapters) jobsAdapterSuite(`${name} on ${database}`, () => open(at), guarantees);
+  for (const [name, open, guarantees] of adapters)
+    if (!at || !tableFree.includes(name)) jobsAdapterSuite(`${name} on ${database}`, () => open(at), guarantees);

@@ -39,29 +39,20 @@ test("wrap sees calls that fail validation or authorization (audit trails includ
   expect(calls).toEqual(["items.add:forbidden", "items.add:invalid"]);
 });
 
-test("meta is set per function and visible in wrap and the registry", async () => {
-  const m = init<{ scope: Scope; meta: { tags: string[] } }>();
-  const tagged = m.query({ meta: { tags: ["billing"] }, handler: async () => 1 });
-  const seen: unknown[] = [];
-  const r = m.createRegistry({ modules: { billing: { tagged } }, wrap: async (call, next) => { seen.push(call.meta?.tags); return next(); } });
-  await r.as({ actor: "a", locale: "es" }).run(tagged);
-  expect(seen).toEqual([["billing"]]);
-  expect(r.definitions.functions.find((f) => f.id === "billing.tagged")?.fn.meta).toEqual({ tags: ["billing"] });
-});
-
-test("listeners carry meta into wrap, like functions", async () => {
+test("meta is set per function and listener, visible in wrap and the registry", async () => {
   const m = init<{ scope: Scope; db: Store; meta: { tags: string[] } }>();
   const happened = m.event({ payload: z.object({}) });
-  const doIt = m.mutation({ async handler(ctx) { ctx.emit(happened, {}); } });
+  const tagged = m.mutation({ meta: { tags: ["billing"] }, async handler(ctx) { ctx.emit(happened, {}); } });
   const audit = m.listener({ event: () => happened, meta: { tags: ["audit"] }, async handler() {} });
   const seen: string[] = [];
   const r = m.createRegistry({
-    modules: { x: { happened, doIt, audit } },
+    modules: { billing: { happened, tagged, audit } },
     database: { adapter: memoryDatabase() },
     wrap: async (call, next) => { seen.push(`${call.kind}:${call.meta?.tags ?? "-"}`); return next(); },
   });
-  await r.as({ actor: "a", locale: "es" }).run(doIt);
-  expect(seen).toEqual(["mutation:-", "listener:audit"]);
+  await r.as({ actor: "a", locale: "es" }).run(tagged);
+  expect(seen).toEqual(["mutation:billing", "listener:audit"]);
+  expect(r.definitions.functions.find((f) => f.id === "billing.tagged")?.fn.meta).toEqual({ tags: ["billing"] });
 });
 
 test("ids: an explicit id is local to its module, and jobs store it", async () => {

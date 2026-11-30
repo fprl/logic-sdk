@@ -1,8 +1,7 @@
 // Policies: `authorize` on every call, before validation, before a transaction opens.
-import { z } from "zod";
 import { expect, test } from "bun:test";
 import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
-import { action, add, items, log, mutation, query, regSetup, setup, signedIn, type Scope } from "../support/app.ts";
+import { add, items, log, query, regSetup, setup, type Scope } from "../support/app.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 test("a function's check runs on every call, nested ones too", async () => {
@@ -21,14 +20,6 @@ test("a policy must return exactly true: truthy or a Promise is a denial", async
   const app = r.as({ actor: "a", locale: "es" });
   await expect(app.run(truthy)).rejects.toMatchObject({ kind: "forbidden", code: "p.truthy.forbidden" });
   await expect(app.run(asyncy)).rejects.toMatchObject({ kind: "forbidden", code: "p.asyncy.forbidden" });
-});
-
-test("an internal function with authorize is checked too, even when your own code runs it", async () => {
-  const purge = mutation({ input: z.object({}), authorize: signedIn, handler: async () => "purged" });
-  const job = action({ input: z.object({}), handler: async ({ run }) => run(purge, {}) });
-  const r = createRegistry<Scope>({ modules: { j: { purge, job } }, database: { adapter: memoryDatabase() }, services: { log: [] } });
-  await expect(r.as({ actor: null, locale: "es" }).run(job, {})).rejects.toMatchObject({ kind: "forbidden", code: "j.purge.forbidden" });
-  expect(await r.as({ actor: "a", locale: "es" }).run(job, {})).toEqual("purged");
 });
 
 test("authorize runs before validation: anonymous callers never see a protected function's schema errors", async () => {

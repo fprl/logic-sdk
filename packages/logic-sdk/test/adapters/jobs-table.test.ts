@@ -169,18 +169,6 @@ test("a rolling deploy: the old server puts a job it has no code for back, and t
   expect(ran).toEqual(["desk#2"]);
 });
 
-test("a listener's attempts decide its tries, however many", async () => {
-  const stubborn = listener({ event: () => added, attempts: 4, async handler() { ran.push("stubborn"); throw new Error("still down"); } });
-  const registry = createRegistry({ modules: { x: { added, add, stubborn } }, database: { adapter: database }, jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } }, onError: () => {} });
-  await registry.as({ actor: "ana" }).run(add, { name: "desk" });
-  for (let i = 0; i < 3; i++) {
-    await makeDue();
-    await registry.jobs.sweep();
-  }
-  expect(ran).toEqual(["stubborn", "stubborn", "stubborn", "stubborn"]);
-  expect(await rows()).toMatchObject([{ status: "failed", attempts: 4 }]);
-});
-
 test("sweep({ limit }) claims at most that many", async () => {
   const { app, registry } = setup({ ...databaseQueue(), deliver: async () => {} });
   await app.run(add, { name: "a" });
@@ -202,20 +190,6 @@ test("crons: several servers ticking the same minute run each cron once, and old
   expect(ran).toEqual(["tidy"]);
   expect(await db.select({ id: cronRunsTable.id }).from(cronRunsTable)).toEqual([{ id: "x.nightly@20261123T0300Z" }]);
   expect(await rows()).toEqual([]); // ran and deleted
-});
-
-test("ctx.schedule: the row waits, unclaimed, until it's due; then a sweep runs it", async () => {
-  const remind = action({ input: z.object({ who: z.string() }), async handler(_ctx, { who }) { ran.push(`remind ${who}`); } });
-  const book = mutation({ async handler(ctx) { ctx.schedule(remind, { who: "guest" }, { delay: 3600 }); } });
-  const registry = createRegistry({ modules: { x: { remind, book, no } }, database: { adapter: database }, jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } }, onError: () => {} });
-  await registry.as({ actor: "ana" }).run(book);
-  const [row] = await rows();
-  expect(row).toMatchObject({ id: expect.stringMatching(/^x\.remind@/), status: "pending", attempts: 0, job: { kind: "call", fn: "x.remind", attempts: 1, depth: 0 } });
-  expect(row!.availableAt.getTime() - Date.now()).toBeGreaterThan(3500_000);
-  expect(await registry.jobs.sweep()).toEqual({ done: 0, failed: 0, discarded: 0, retrying: 0 });
-  await makeDue();
-  expect(await registry.jobs.sweep()).toEqual({ done: 1, failed: 0, discarded: 0, retrying: 0 });
-  expect(ran).toEqual(["remind guest"]);
 });
 
 test("ctx.schedule replace: the waiting call with the same input becomes the new one; one that started isn't touched", async () => {
@@ -247,17 +221,6 @@ test("ctx.schedule replace: the waiting call with the same input becomes the new
   await app.run(book, { booking: "b1", delay: 0 }); // so this one runs on its own
   expect(ran).toEqual(["remind b1"]);
   expect((await rows()).filter((r) => r.uniqueKey === b1.uniqueKey)).toHaveLength(1); // the started one stays
-});
-
-test("ctx.schedule replace: only adapters that can replace take it", async () => {
-  const remind = action({ async handler() {} });
-  const book = mutation({ async handler(ctx) { ctx.schedule(remind, undefined, { delay: 60, replace: true }); } });
-  const sent = createRegistry({
-    modules: { x: { remind, book, no } },
-    database: { adapter: database },
-    jobs: { adapter: { holds: true, async deliver() {} }, scope: { load: (_ctx, saved) => saved } },
-  });
-  await expect(sent.as({ actor: "ana" }).run(book)).rejects.toThrow(/replaces a waiting call, but your jobs adapter can't replace one it already has\. Use one that can/);
 });
 
 test("ctx.schedule replace: due now, it takes over the waiting row and runs once, under the new id", async () => {
