@@ -1,141 +1,138 @@
 ---
 title: Quickstart
-description: Declare your types once, write a module, register it, and call it.
+description: Set up a module, run one query, and test its result.
 ---
 
-<Steps>
-  <Step title="Declare your types in logic.ts">
+This tutorial runs a query in a new Bun project. The query uses no database.
 
-`init` returns the definers, typed with your config.
+## 1. Create a project
 
-```ts
-import {
-  init,
-  type MutationCtx as Mutation,
-  type QueryCtx as Query,
-} from "logic-sdk";
-import type { DrizzleDb } from "logic-sdk/drizzle/pg";
-import type { db } from "./db"; // its type only: modules reach the database through ctx.db
-import type { Scope } from "./policies";
+In a terminal, run these commands.
 
-type Db = typeof db;
-
-type Config = {
-  // Who is calling: your own type, JSON only
-  scope: Scope;
-  // Queries get a reader (no insert, update, delete or execute), mutations the transaction
-  db: DrizzleDb<Db>;
-  // What actions, listeners and crons get
-  services: { mailer: Mailer; payments: Payments };
-  // Settings every function reads as ctx.config: plain data
-  config: { app: { url: string } };
-};
-
-// For helpers like findBooking(ctx, id)
-export type QueryCtx = Query<Config>;
-export type MutationCtx = Mutation<Config>;
-
-export const { query, mutation, action, event, listener, cron, createRegistry } = init<Config>();
+```bash
+mkdir booking-demo
+cd booking-demo
+bun init -y
+bun add logic-sdk zod
 ```
 
-  </Step>
-  <Step title="Write your policies in policies.ts">
+Your `package.json` lists `logic-sdk` and `zod`.
 
-A policy is a plain, sync function over the scope that says who may call a function. Write them as type guards, and they narrow `ctx.scope`:
+## 2. Define a module
 
-```ts
-export type Scope = SignedOutScope | MemberScope | SystemScope;
+Create `pricing.ts` with the following code.
 
-export const anyone = () => true;
-export const member = (s: Scope): s is MemberScope => s.actor !== null;
-export const staff = (s: Scope): s is StaffScope =>
-  s.actor !== null && s.actor.role !== "guest";
-```
+```ts twoslash
+import { init } from "logic-sdk";
+import { z } from "zod";
 
-[Authorization](/docs/concepts/authorization) has the full file and the rules for records.
+export const { query, createRegistry } = init<{ scope: { currency: string } }>();
 
-  </Step>
-  <Step title="Write a module">
-
-A module is a folder. Other modules import only its `index.ts`.
-
-```txt
-src/bookings/
-  index.ts        export * from each public file
-  queries.ts
-  mutations.ts
-  actions.ts
-  events.ts
-  errors.ts       what it refuses: error({ ... })
-  listeners.ts    reacting to other modules
-  data.ts         helpers that take ctx
-  schema.ts       tables this module owns
-```
-
-```ts
-// src/bookings/errors.ts
-export const alreadyCancelled = error(); // code "bookings.alreadyCancelled"
-```
-
-```ts
-// src/bookings/mutations.ts
-/** Cancel a booking and free its dates */
-export const cancel = mutation({
-  input: z.object({ bookingId: z.uuid() }),
-  output: Booking,
-  // Who may call it, on every call
-  authorize: member,
-
-  async handler(ctx, input) {
-    const booking = await findBooking(ctx, input.bookingId);
-    if (booking.status === "cancelled") {
-      throw ctx.error(alreadyCancelled);
-    }
-
-    await ctx.run(availability.release, { sourceId: booking.id });
-    ctx.emit(cancelled, { bookingId: input.bookingId });
-
-    return setStatus(ctx, booking.id, "cancelled");
+/** Quote a stay at a fixed nightly rate. */
+export const priceStay = query({
+  input: z.object({ nights: z.number().int().positive() }),
+  async handler(ctx, { nights }) {
+    return { amount: nights * 100, currency: ctx.scope.currency };
   },
 });
 ```
 
-  </Step>
-  <Step title="Register your modules in registry.ts">
+Your module exports `priceStay`. Its input requires a positive whole number of nights.
 
-```ts
-import { drizzleAdapter } from "logic-sdk/drizzle/pg";
-import * as availability from "./availability";
-import * as bookings from "./bookings";
+## 3. Run the query
 
-export const registry = createRegistry({
-  // Ids come from the keys: "bookings.cancel"
-  modules: { bookings, availability },
-  database: { adapter: drizzleAdapter(db) },
-  services: { mailer, payments },
-  // Read env here, at the entry; modules read ctx.config
-  config: { app: { url: process.env.APP_URL! } },
+Create `registry.ts` to register the module.
+
+```ts twoslash
+// @filename: pricing.ts
+import { init } from "logic-sdk";
+import { z } from "zod";
+export const { query, createRegistry } = init<{ scope: { currency: string } }>();
+export const priceStay = query({
+  input: z.object({ nights: z.number().int().positive() }),
+  async handler(ctx, { nights }) {
+    return { amount: nights * 100, currency: ctx.scope.currency };
+  },
+});
+// @filename: registry.ts
+// ---cut---
+import * as pricing from "./pricing";
+
+export const registry = pricing.createRegistry({ modules: { pricing } });
+```
+
+Replace `index.ts` with the code below.
+
+```ts twoslash
+// @filename: pricing.ts
+import { init } from "logic-sdk";
+import { z } from "zod";
+export const { query, createRegistry } = init<{ scope: { currency: string } }>();
+export const priceStay = query({
+  input: z.object({ nights: z.number().int().positive() }),
+  async handler(ctx, { nights }) {
+    return { amount: nights * 100, currency: ctx.scope.currency };
+  },
+});
+// @filename: registry.ts
+import * as pricing from "./pricing";
+export const registry = pricing.createRegistry({ modules: { pricing } });
+// @filename: index.ts
+// ---cut---
+import { priceStay } from "./pricing";
+import { registry } from "./registry";
+
+const caller = registry.as({ currency: "EUR" });
+const quote = await caller.run(priceStay, { nights: 3 });
+console.log(JSON.stringify(quote));
+```
+
+Run `bun index.ts`. The terminal prints `{"amount":300,"currency":"EUR"}`.
+
+- **Module key.** The key `pricing` gives the query its ID, `pricing.priceStay`.
+- **Scope.** `registry.as` sets the currency that reaches the query as `ctx.scope.currency`.
+
+## 4. Test the query
+
+Create `pricing.test.ts` with the following code.
+
+```ts twoslash
+// @filename: pricing.ts
+import { init } from "logic-sdk";
+import { z } from "zod";
+export const { query, createRegistry } = init<{ scope: { currency: string } }>();
+export const priceStay = query({
+  input: z.object({ nights: z.number().int().positive() }),
+  async handler(ctx, { nights }) {
+    return { amount: nights * 100, currency: ctx.scope.currency };
+  },
+});
+// @filename: registry.ts
+import * as pricing from "./pricing";
+export const registry = pricing.createRegistry({ modules: { pricing } });
+// @filename: pricing.test.ts
+/// <reference types="bun" />
+// ---cut---
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { createTestRegistry } from "logic-sdk/testing";
+import { registry } from "./registry";
+import { priceStay } from "./pricing";
+
+const t = createTestRegistry(registry);
+beforeEach(() => t.begin());
+afterEach(() => t.rollback());
+
+test("quotes three nights in euros", async () => {
+  const caller = t.as({ currency: "EUR" });
+  const quote = await caller.run(priceStay, { nights: 3 });
+  expect(quote).toEqual({ amount: 300, currency: "EUR" });
 });
 ```
 
-`createRegistry` walks each module's exports and picks up every query, mutation, action, event, listener and cron. A new listener is live as soon as it's exported.
+Run `bun test`. The terminal reports one passing test.
 
-  </Step>
-  <Step title="Call it from anywhere">
+## See also
 
-Bind who is calling once per request, job or test. Every nested call inherits it.
-
-```ts
-const caller = registry.as({
-  actor,
-  accountId,
-  locale: "en",
-});
-
-await caller.run(bookings.cancel, { bookingId });
-```
-
-  </Step>
-</Steps>
-
-From here, publish functions through [oRPC](/docs/integrations/orpc) or your own [HTTP routes](/docs/integrations/fetch), or read how [authorization](/docs/concepts/authorization) and [transactions](/docs/concepts/transactions) work.
+- [Functions](/docs/concepts/functions)
+- [Testing](/docs/guides/testing)
+- [Examples](/docs/examples)

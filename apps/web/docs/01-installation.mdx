@@ -1,32 +1,33 @@
 ---
 title: Installation
-description: Add the package, a schema library and a database adapter.
+description: Add Logic SDK and choose a database adapter for mutations.
 ---
 
+Logic SDK is a TypeScript package for Node 24 or newer, Bun, and Cloudflare Workers.
+
+## 1. Add the package
+
+In your project folder, run this command.
+
 ```bash
-npm i logic-sdk zod
+npm install logic-sdk zod
 ```
 
-Any [Standard Schema](https://standardschema.dev) library works for `input` and `output`. These docs use Zod.
+Your `package.json` lists `logic-sdk` and `zod`.
 
-## What's in the package
+- **Schemas.** Use any Standard Schema library for input and output. This manual uses Zod.
+- **TypeScript.** The project tests against TypeScript 7.
 
-| Import | What it gives you |
-|---|---|
-| `logic-sdk` | `init`, the definers, `createRegistry`, errors |
-| `logic-sdk/drizzle/pg` | `drizzleAdapter(db)`, and jobs in your Postgres: `databaseQueue`, `outbox`, `failedJobs` |
-| `logic-sdk/postgres` | The same three on Postgres with any ORM, and the tables as SQL |
-| `logic-sdk/drizzle/sqlite` | `drizzleAdapter(open)` for SQLite on a disk, and the same jobs |
-| `logic-sdk/sqlite` | The jobs on SQLite with any ORM |
-| `logic-sdk/cloudflare` | `cloudflareQueue`, `handleQueue`, `handleScheduled` |
-| `logic-sdk/node` | `work(registry)`: a worker for a long-running process, its jobs and crons |
-| `logic-sdk/fetch` | `toResponse`, an app error as an HTTP response, for your own routes |
-| `logic-sdk/orpc` | `toORPCProcedure`, a function as an oRPC v2 procedure for your router |
-| `logic-sdk/ai` | `toAITool`, a function as an AI SDK tool for agents |
-| `logic-sdk/testing` | `createTestRegistry` |
+## 2. Choose a database adapter
 
-## Requirements
+If your app uses mutations, choose an adapter for a database with interactive transactions. Your adapter supplies the transaction that `ctx.db` uses.
 
-- **Node 24 or newer**, Bun, or Cloudflare Workers.
-- **TypeScript:** developed and tested on TypeScript 7. Older versions are untested.
-- **A database with interactive transactions** for mutations: Postgres, through Drizzle or [another ORM](/docs/adapters/other-orms), or [SQLite on a disk](/docs/adapters/sqlite). Cloudflare D1 and HTTP-only drivers can't hold a transaction open, so they can't run mutations.
+- **Postgres.** Use `logic-sdk/drizzle/pg` with Drizzle. For another ORM, see [Adapters](/docs/reference/adapters).
+- **SQLite.** Use `logic-sdk/drizzle/sqlite` with Drizzle on disk. For another ORM, see [Adapters](/docs/reference/adapters).
+- **Transactions.** Cloudflare D1 and HTTP-only drivers cannot run SDK mutations because they cannot hold a transaction open.
+- **Quickstart.** You can run a query that uses no database.
+
+## See also
+
+- [Quickstart](/docs/quickstart)
+- [API](/docs/reference/api)

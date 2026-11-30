@@ -1,7 +1,8 @@
 import { defineMeta } from "blume";
 
-export default defineMeta({
+export const section = {
   title: "Concepts",
-  order: 3,
-  pages: ["functions", "transactions", "authorization", "output", "scope", "config", "events", "jobs", "crons", "errors", "feature-flags", "meta"],
-});
+  pages: ["functions", "scope", "authorization", "transactions", "events", "jobs", "crons", "errors", "config", "output", "meta"],
+};
+
+export default defineMeta(section);
