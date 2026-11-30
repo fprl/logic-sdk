@@ -545,3 +545,16 @@ noInput.input.pick;
   const like: CallerLike<Scope> = caller;
   toAITool(like, tool);
 }
+// an event keeps its payload schema as written, so a stored row is checked with it, no cast and no copy
+{
+  const escalated = event({ payload: z.object({ reason: z.string() }) });
+  const waited = event({ id: "waited", payload: z.object({ until: z.string().nullable() }) });
+  const row = z.discriminatedUnion("name", [
+    z.object({ name: z.literal("tasks.escalated"), data: escalated.payload }),
+    z.object({ name: z.literal("tasks.waited"), data: waited.payload }),
+  ]);
+  const parsed = row.parse({ name: "tasks.waited", data: { until: null } });
+  if (parsed.name === "tasks.waited") { const until: string | null = parsed.data.until; void until; }
+  // @ts-expect-error a payload the schema doesn't have
+  if (parsed.name === "tasks.escalated") parsed.data.until;
+}

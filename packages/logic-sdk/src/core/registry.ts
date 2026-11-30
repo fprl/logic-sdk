@@ -111,7 +111,7 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
        */
       id?: Id;
       payload: S;
-    }): EventDef<In<S>, Out<S>, Id> =>
+    }): EventDef<In<S>, Out<S>, Id, S> =>
       Object.freeze({ [BRAND]: "event" as const, kind: "event" as const, ...def }),
     /**
      * An expected failure of this module: `export const minNights = error({ details: z.object({ min: z.number() }) })`,
