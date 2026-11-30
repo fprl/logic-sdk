@@ -41,12 +41,12 @@ export const registry = createRegistry({
 });
 ```
 
-- **Entry.** Read env and build service clients at the app's entry. Declare their shapes in `init`. Supply the required fields in `createRegistry`.
-- **Config (1).** Functions, listeners, crons, and `jobs.scope.load` read the registry's `ctx.config`. A listener reads config from the registry that runs it.
-- **Services (2).** Only actions, listeners, and crons get `ctx.services`. Keep secrets used by a client inside the service you build.
+- **Entry.** Read env and build clients at the entry. Declare shapes in `init`. Supply required fields to `createRegistry`.
+- **Config (1).** Each handler and `jobs.scope.load` reads `ctx.config` from its registry.
+- **Services (2).** Only actions, listeners, and crons get `ctx.services`. Keep client secrets inside the service.
 - **Plain data.** Use strings, finite numbers, booleans, null, arrays, and plain objects. The registry reports the path of invalid values, such as a `Date`.
 - **Read-only.** The registry copies and freezes config at creation. Test overrides merge object sections and replace arrays in the test registry.
-- **Inspection.** `logic-sdk show` lists the config keys a function reads and omits their values.
+- **Inspection.** See [CLI show](/docs/reference/cli#show) for config keys.
 
 ## Feature flags
 

@@ -20,12 +20,10 @@ Your `package.json` lists `logic-sdk` and `zod`.
 
 ## 2. Choose a database adapter
 
-If your app uses mutations, choose an adapter for a database with interactive transactions. Your adapter supplies the transaction that `ctx.db` uses.
+Mutations need an adapter with interactive transactions. D1 and HTTP-only drivers cannot hold a transaction open.
 
-- **Postgres.** Use `logic-sdk/drizzle/pg` with Drizzle. For another ORM, see [Adapters](/docs/reference/adapters).
-- **SQLite.** Use `logic-sdk/drizzle/sqlite` with Drizzle on disk. For another ORM, see [Adapters](/docs/reference/adapters).
-- **Transactions.** Cloudflare D1 and HTTP-only drivers cannot run SDK mutations because they cannot hold a transaction open.
-- **Quickstart.** You can run a query that uses no database.
+- **Drizzle.** Use `logic-sdk/drizzle/pg` for Postgres or `logic-sdk/drizzle/sqlite` for SQLite on disk.
+- **Other ORMs.** See [Adapters](/docs/reference/adapters).
 
 ## See also
 

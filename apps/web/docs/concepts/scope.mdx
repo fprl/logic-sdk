@@ -29,16 +29,14 @@ await caller.run(getLocale);
 ```
 
 - **Binding.** Bind once per request, script, or test. Use `CallerOf<typeof registry>` for helpers that take the caller.
-- **Inheritance (1).** Pass `{ scope }` as the third argument to `ctx.run` to replace the entire scope for that call and its descendants.
-- **Listeners (2).** A listener can declare its own `scope` from the payload. Take the account ID for that payload from `ctx.scope`.
-- **Storage.** Keep stored scope data JSON-compatible. Use `jobs.scope.store` to save IDs and `jobs.scope.load` to rebuild roles or discard a job with `null`.
-- **Loading.** An adapter that keeps jobs for later requires `load`. Without a scope loader, `inProcess()` uses the scope captured at emit.
+- **Inheritance (1).** Pass `{ scope }` as the third argument to `ctx.run`. This replaces the whole scope for the call and its descendants.
+- **Listeners (2).** See [Job scope](/docs/concepts/jobs#scope) for listener overrides and how `jobs.scope.load` rebuilds scope.
 
 ## The system
 
 Use distinct scope variants for signed-out actors, signed-in actors, and system work. A system scope can carry `kind: "system"`, a `job` name, `actor: null`, and an account ID when needed.
 
-Create system scopes in crons or trusted scripts. Grant system access explicitly in policies. Preserve the variant when you store and load scope for jobs that a cron queues.
+Create system scopes in crons or trusted scripts. Grant system access explicitly in policies. Preserve the variant in [job scope](/docs/concepts/jobs#scope).
 
 ## See also
 

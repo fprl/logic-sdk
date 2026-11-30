@@ -34,8 +34,8 @@ export const get = query({
 ```
 
 - **Return value (1).** The handler returns the full row. The Zod object in this example strips unknown keys, including `accountId`.
-- **Parsed result (2).** Callers and oRPC clients get the schema's output type. Without `output`, callers get the handler's full return value and its type.
-- **Public contract.** Set an output schema on each published function. Choose a schema that keeps only the fields you intend to expose. For a Drizzle table, you can derive it with `createSelectSchema` from `drizzle-orm/zod`.
+- **Parsed result (2).** Callers get the parsed value and type, or the handler's full result if you omit `output`.
+- **Public contract.** Set an output schema that keeps only the fields you intend to publish. For a Drizzle table, you can derive it with `createSelectSchema` from `drizzle-orm/zod`.
 - **Validation.** Any Standard Schema works. Invalid output throws an unexpected error. In a mutation, that failure rolls back the transaction.
 
 ## See also

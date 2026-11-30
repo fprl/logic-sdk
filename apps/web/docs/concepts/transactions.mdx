@@ -25,20 +25,20 @@ async handler(ctx, input) {
 ```
 
 - **Entry.** The registry checks the top-level policy and validates input before it opens the transaction.
-- **Nesting.** Queries and mutations that run inside a mutation use its transaction, even across modules. Use `ctx.run` for writes that need to join it.
-- **Commit (1).** The registry delivers events only after a successful commit.
-- **Roll back (2).** A failure that escapes the mutation rolls it back. A failed nested mutation blocks commit even if the caller catches its error.
+- **Nesting.** Use `ctx.run` to share a mutation's transaction, including across modules.
+- **Commit (1).** [Delivery](/docs/concepts/events) starts after commit.
+- **Roll back (2).** An uncaught failure rolls back the mutation.
 - **Independent commits.** Run each mutation from an action, listener, or cron when one item must commit or fail on its own.
 
 ## Caught failures
 
 If a caller catches a nested mutation's error and returns, commit throws with the failure path and the original error as `cause`. You can catch a nested query's application error and still commit.
 
-Keep external effects in actions and listeners. Run nested mutations with `ctx.run`. A database savepoint can roll back its writes while leaving events queued in the outer transaction.
+Keep external effects in actions, listeners, and crons. A savepoint can roll back its writes and leave events queued in the outer transaction.
 
 ## Lost races are retried
 
-When the database adapter marks a failure retryable, the registry starts the entire mutation again in a fresh transaction. It rebuilds events on each attempt. A caught retryable failure from a nested mutation can still cause a retry.
+A retryable failure restarts the entire mutation in a fresh transaction and rebuilds events. Even a caught nested mutation failure can cause a retry.
 
 Postgres adapters retry deadlocks (`40P01`) and serialization failures (`40001`). The default is three attempts with a short random pause. Set `database.transactionAttempts` to `1` for one attempt. A job's `attempts` controls job retries separately.
 

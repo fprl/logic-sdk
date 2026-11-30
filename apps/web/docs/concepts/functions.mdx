@@ -36,39 +36,35 @@ export const quote = query({
 });
 ```
 
-- **Shared context.** Every function gets `ctx.scope`, `ctx.config`, and `ctx.error`.
-- **Time.** Read `ctx.now()` so tests can set the clock.
-- **Database.** Use `DrizzleDb<Db>` for a read-only query type. A mutation reads and writes through its transaction. An action has no `ctx.db`.
-- **Action context.** Listeners and crons also get services and can run any function. They add `ctx.event` and `ctx.cron`, respectively.
-- **Cancellation.** The registry checks a signal passed to `run` before the call starts. Pass `ctx.signal` to external work in an action. A listener gets a signal when it sets a `timeout`.
+- **Context.** See [context members](/docs/reference/api#context-members). Read `ctx.now()` so tests can set the clock.
+- **Database.** Use `DrizzleDb<Db>` for a query's reader and a mutation's transaction.
+- **Cancellation.** The registry checks a call's signal before starting. Pass `ctx.signal` to external work in an action.
 
 ## Input
 
-Omit `input` for a function that takes nothing. Its `input` property is `undefined`, and callers use `run(fn)`.
+Omit `input` for a function without input. Its `input` is `undefined`. Run it with `run(fn)`.
 
-Use `Input<typeof fn>` and `Output<typeof fn>` for a function or its schema. Derive form fields from the function when the shapes match.
+Use `Input<typeof fn>` and `Output<typeof fn>` for a function or its schema. Derive form fields when the shapes match.
 
 ```ts
 const fields = properties.update.input.pick({ name: true, city: true });
 ```
 
-`run` parses the input again. If the entry changes its type when it parses, pass the original input. If the entry accepts different values, such as a filter's `"all"`, use a separate schema and translate.
+`run` parses input itself. If parsing at the entry changes the input type, pass the original input. Use a separate schema and translate if the entry accepts different values.
 
 ## Helpers and nested calls
 
-Use plain helpers that take `ctx` first inside a module. A helper typed with `QueryCtx` can also read through a mutation's `ctx`. Use `ctx.run` when you need the function's policy, validation, or tracing.
+Put `ctx` first in helpers. A `QueryCtx` helper can read through a mutation's `ctx`.
 
-Across modules, import from the module's index and use `ctx.run`. Use events to break cycles between writes. Calls can nest 64 levels before the registry throws with the call path.
+Use `ctx.run` for policy, validation, and tracing. Import across modules through their indexes. Use events to break write cycles. The registry reports the call path above 64 levels.
 
 ## Private functions
 
-A private function stays out of the module's index. Run it with `ctx.run` from its own module. Keep a mutation private when requests must go through its action's checks.
+Keep a private function out of the index. Use this for a mutation that needs its action's checks. Put private functions shared across files in `data.ts`.
 
-For a private function shared across files, use `data.ts` and keep that file out of the index.
+The call uses the calling module's name with `(private)` or its `id`. Scheduling and direct runs by a registry or test caller require registration. Test a private function through the definition that runs it.
 
-A private function runs under the calling module's name, such as `bookings.(private)` or `bookings.<id>`. Scheduling and direct runs with `registry.as(scope)` or a test caller require registration. Test a private function through the definition that runs it.
-
-An internal function is a registered function you keep off your public API.
+An internal function is registered and stays off the public API.
 
 ## See also
 

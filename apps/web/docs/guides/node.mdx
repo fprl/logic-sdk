@@ -23,7 +23,7 @@ export const registry = createRegistry({
 </Step>
 <Step title="Start the worker">
 
-Use the same registry in the web process and the worker entry. Start `work` in the web process for immediate wakeups. For a separate worker process, set `databaseQueue({ runIn: "worker" })` in both processes. Start `work` only in the worker.
+For a local worker, start `work` in the web process. For a separate worker, set `databaseQueue({ runIn: "worker" })` in both processes. Start `work` in the worker process.
 
 ```ts
 import { work } from "logic-sdk/node";
@@ -46,12 +46,12 @@ process.on("SIGTERM", async () => {
 </Step>
 <Step title="Check delivery">
 
-Run a mutation that queues a job. When the worker takes its jobs, the request returns without waiting for them. A local worker wakes at commit. A separate worker claims the job on its next poll.
+Run a mutation that queues a job. The worker takes it and the request returns without waiting.
 
 </Step>
 </Steps>
 
-Without a worker or `runIn: "worker"`, the request runs due-now jobs before it returns. Sweep regularly to recover missed jobs and run delays and retries. With several workers, the jobs table coordinates claims and cron ticks.
+With the default `runIn` and no local worker, the request runs due-now jobs or hands them to `waitUntil`. [Sweep regularly](/docs/concepts/jobs#operations) if no worker polls the table.")
 
 ## See also
 

@@ -3,36 +3,36 @@ title: CLI commands
 description: List, inspect, and graph logic-sdk definitions from the terminal.
 ---
 
-The `logic-sdk` CLI reads your app's definitions and the relationships it can find in source.
+The `logic-sdk` CLI inspects definitions and their relationships.
 
 ```bash
 npm install -D @logic-sdk/cli
 npx logic-sdk list
 ```
 
-Run it from the app root. The command in `logic-sdk` delegates to `@logic-sdk/cli`.
+Run from the app root. `logic-sdk` delegates to `@logic-sdk/cli`.
 
-The flags come from `packages/cli/src/app.ts`.
+{/* source: packages/cli/src/app.ts */}
 
 | Command | Result | Flags |
 |---|---|---|
-| `list` | Functions, listeners, crons, and errors. It lists unregistered definitions separately. | `--module <name>`, `--kind <kind>`, `--json` |
-| `show <name>` | Details for a function, listener, cron, event, or error | `--json` |
-| `graph` | Runs, schedules, emitted events, and listeners | `--module <name>`, `--format text\|mermaid\|json` |
-| Any command | Load extra environment files before imports | `--env-file <path>` (repeatable) |
+| `list` | Definitions, with unregistered ones separate. Omits registered events. | `--module <name>`, `--kind <kind>`, `--json` |
+| `show <name>` | Details for one definition. | `--json` |
+| `graph` | Runs, schedules, emits, and listens. | `--module <name>`, `--format text\|mermaid\|json` |
+| All | Load environment files before imports. | `--env-file <path>` (repeatable) |
 
-`--kind` accepts `query`, `mutation`, `action`, `listener`, `cron`, `event`, and `error`. The registered list omits events. The graph's module filter keeps edges that touch the selected module. JSON graphs contain nodes and edges.
+`--kind` accepts `query`, `mutation`, `action`, `listener`, `cron`, `event`, and `error`. The graph filter keeps edges touching the module.
 
 ## Registry and environment
 
 | Input | Rule |
 |---|---|
 | Registry | Defaults to `src/registry.ts`. Set `"logic-sdk": { "registry": "lib/registry.ts" }` in `package.json` to change it. |
-| Modules | The CLI reads `createRegistry({ modules })` and follows imports and re-exports, including workspace packages. It imports the modules to read definitions. |
-| Env files | The CLI reads `.env`, `.env.local`, then each `--env-file` in order, from the app root. Later files win. Existing process variables take precedence. |
-| Import failures | `app-load-failed` reports the import error and its source location when available. Module imports run top-level code. The CLI does not run your functions. |
-| Exit status | `0` for success, `1` for an app load or read failure, `2` for a usage error. |
-| Streams | Data goes to stdout. Diagnostics go to stderr. Piped output has no color. For command errors in JSON mode, read `{ error: { code, message, fix } }`. |
+| Modules | Reads `createRegistry({ modules })` and follows imports and re-exports, including workspace packages. |
+| Env files | Loads `.env`, `.env.local`, then each `--env-file`. Later files win. Process variables take precedence. |
+| Import failures | `app-load-failed` includes the import error and any source location. Imports run top-level code. |
+| Exit status | `0` for success, `1` for load or read failure, `2` for usage errors. |
+| Streams | Data on stdout, diagnostics on stderr. Pipes disable color. JSON errors use `{ error: { code, message, fix } }`. |
 
 ## List
 
@@ -70,7 +70,7 @@ bookings.notPending              error              -        rejected · raised 
 26 of 26 · logic-sdk show <name> for details
 ```
 
-The policy column shows the name, `inline`, or `none`. Private functions use their runtime names. The CLI scans the registry and module directories for unregistered definitions, including definitions in files the module never imports. It skips tests and `node_modules`.
+Policy is a name, `inline`, or `none`. The scan skips tests and `node_modules`.
 
 ## Show
 
@@ -94,14 +94,12 @@ called by   nothing in this app (an entry point)
 
 | Row | Meaning |
 |---|---|
-| `checks` | `can*` record checks the CLI finds directly or through named helpers |
-| `config` | Config keys the function reads. The CLI omits values. |
-| `runs` | Functions this definition can run. When visible, the CLI shows changed scope keys. |
+| `checks` | Detected `can*` record checks. |
+| `config` | Read keys, without values. |
+| `runs` | Possible calls and visible scope changes. |
 | `when` | The listener filters its event. |
-| `fails with` | Detected app errors, errors from nested calls marked `via`, and built-in codes. |
+| `fails with` | App and built-in codes. `via` marks nested calls. Omits nested `invalidInput`. |
 | `called by` | Definitions that run or schedule this function. |
-
-`fails with` includes `forbidden` for a policy or `ctx.error.deny()`, `invalidInput` for declared input, and `notFound` for `ctx.error.notFound()`. It omits nested `invalidInput`. JSON exposes `conditional`, `config`, `scopeChanges`, and `failsWith` entries with `code`, `via`, and `builtIn` where applicable.
 
 ## Graph
 
@@ -147,13 +145,13 @@ tasks
                           runs tasks.create
 ```
 
-A `schedules` edge comes from `ctx.schedule` and represents a later call.
+`ctx.schedule` adds a `schedules` edge. JSON lists nodes and edges.
 
 ## Static reading
 
-- **Runtime data.** The CLI imports modules for registered names and schemas. It can show schemas expressible as JSON Schema. It reads private definitions from source only.
-- **Source data.** The CLI follows named helpers and recognizes aliases of the definers from `init()`. It cannot follow calls through arbitrary methods or callbacks.
-- **Possible edges.** Computed targets can appear as `(dynamic)`. Conditional branches can appear even when they do not run. Caught errors can appear under `fails with`.
+- **Runtime.** Imports supply registered names and JSON Schema. Source supplies private definitions.
+- **Source.** The CLI follows named helpers and definer aliases. Arbitrary callbacks can hide calls.
+- **Possible edges.** Computed targets can appear as `(dynamic)`. Branches and caught errors can appear.
 
 ## See also
 

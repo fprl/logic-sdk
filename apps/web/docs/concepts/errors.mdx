@@ -51,43 +51,32 @@ if (!result.ok) {
 }
 ```
 
-- **Raise (1).** Export errors from the module's index. Each module raises its own errors. To get another module's error, run its function.
-- **Handle (2).** Use `caller.try` for a failure you need to handle by code. It returns `{ ok: true, value }` or `{ ok: false, error }`. Unexpected failures still throw.
-- **Forward (3).** Rethrow unhandled cases with `default: throw result.error`. Use `caller.run` if you handle none.
-- **Identity.** Codes use `<module>.<export>`. Set `id` to preserve a code across renames. The effective local name cannot be `notFound`, `forbidden`, or `invalidInput`.
-- **Details.** Use a synchronous schema. `ctx.error` keeps the parsed value and throws an unexpected error if the details fail validation.
-- **Messages.** Use a string with `$name` to insert a detail, or a function that takes the parsed details. Omit it for the default by kind.
-- **Types.** The registry types built-in and custom codes from registered names and IDs. A helper that switches on codes takes `AppErrorOf<typeof registry>`.
-- **Inspection.** Use `isAppError(e)` to check the class and `minNights.is(e)` to narrow details. The `trail` lists the calls from outermost to innermost.
+- **Raise (1).** Export errors from the module's index. Raise your module's own errors. Run another module's function to get its errors.
+- **Handle (2).** Use `caller.try` to handle an expected failure by code. Unexpected exceptions still throw.
+- **Forward (3).** Keep `default: throw result.error`. Use `caller.run` if you handle no cases.
+- **Identity.** Codes use `<module>.<export>` or `<module>.<id>`. See [reserved names](/docs/reference/errors#built-in-codes).
+- **Details.** Use a synchronous schema. Invalid details raise an unexpected exception.
+- **Messages.** Use `$name` to insert a detail or compute the message from parsed details.
+- **Types.** Use `AppErrorOf<typeof registry>` for a helper that switches on codes. Use `minNights.is(e)` to narrow details.
+- **Inspection.** Use `isAppError(e)` to check the class.
 
 ## Kinds and default messages
 
-| Kind | Source | Default message | HTTP status |
-| --- | --- | --- | --- |
-| `invalid` | Bad input in a top-level call, `<function>.invalidInput` | Invalid input | 400 |
-| `unauthenticated` | `unauthenticated()` at a session-only entry | Not signed in | 401 |
-| `forbidden` | Policy denial or `ctx.error.deny()`, `<function>.forbidden` | You can't do that | 403 |
-| `not_found` | `ctx.error.notFound()`, `<module>.notFound` | Not found | 404 |
-| `conflict` | A conflict with another write or the current state | Conflict | 409 |
-| `rejected` | A rule refused the call, the default kind | Not possible | 422 |
-
-In an unnamed private function, a denial uses `<module>.forbidden`. An invalid input error includes `details.issues` with messages and optional paths. Invalid input from a nested `ctx.run` is an unexpected error.
+See [kinds, messages, and statuses](/docs/reference/errors#kinds-and-statuses).
 
 ## Catching inside logic [#catching]
 
-Catch in an action to compensate, fall back, or continue a batch. Translate a known service failure where you use the service. Rethrow anything else.
+Catch in an action to compensate or continue. Translate known service failures where they occur. Rethrow the rest.
 
-A failed nested mutation blocks commit. Catch its error only to translate it. For a check you need to recover from, run a query before writing.
-
-A job with attempts left retries `conflict` by default. A listener or cron can set `retry` to choose which application errors it retries.
+A failed nested mutation blocks commit. Catch it only to translate its error. Use a query first for a check you need to recover from.
 
 ## Unexpected errors
 
-Invalid output and invalid event payloads are unexpected failures. `toResponse` and oRPC rethrow unexpected errors for your framework to handle. The AI integration reports them and returns `internal_error` to the model as a tool error. The registry reports job failures through `onError`.
+See [validation exceptions and integration behavior](/docs/reference/errors). Job failures reach `onError`.
 
 ## Database errors
 
-Use `sqlState` from `logic-sdk/drizzle/pg` to read a SQLSTATE code through a wrapped error. Translate known cases where you know their meaning. For example, `23505` can mean an email address is taken.
+Use `sqlState` from `logic-sdk/drizzle/pg` to read wrapped SQLSTATE codes. Translate a code only where you know its meaning.
 
 ## See also
 

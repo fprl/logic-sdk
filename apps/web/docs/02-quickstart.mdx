@@ -3,7 +3,7 @@ title: Quickstart
 description: Set up a module, run one query, and test its result.
 ---
 
-This tutorial runs a query in a new Bun project. The query uses no database.
+Run and test a query without a database.
 
 ## 1. Create a project
 
@@ -20,7 +20,7 @@ Your `package.json` lists `logic-sdk` and `zod`.
 
 ## 2. Define a module
 
-Create `pricing.ts` with the following code.
+Create `pricing.ts`.
 
 ```ts twoslash
 import { init } from "logic-sdk";
@@ -61,7 +61,7 @@ import * as pricing from "./pricing";
 export const registry = pricing.createRegistry({ modules: { pricing } });
 ```
 
-Replace `index.ts` with the code below.
+Replace `index.ts`.
 
 ```ts twoslash
 // @filename: pricing.ts
@@ -94,7 +94,7 @@ Run `bun index.ts`. The terminal prints `{"amount":300,"currency":"EUR"}`.
 
 ## 4. Test the query
 
-Create `pricing.test.ts` with the following code.
+Create `pricing.test.ts`.
 
 ```ts twoslash
 // @filename: pricing.ts

@@ -1,13 +1,11 @@
 ---
 title: Glossary
-description: Terms used in the Logic SDK manual.
+description: Look up terms used in the Logic SDK manual.
 ---
-
-Each term has one meaning in this manual.
 
 ## Action
 
-A function that can use services and run any function. Each mutation it runs has its own transaction.
+A function with access to services that can run any function.
 
 ## Adapter
 
@@ -15,15 +13,15 @@ Code that connects the core to one technology, such as a database or queue.
 
 ## AppError
 
-The class for an expected failure. An `AppError` has a kind, a code, a message, and optional details.
+The class for an expected failure, with a kind, code, message, and optional details.
 
 ## Attempt
 
-One try to run a job. The first attempt counts toward the job's limit.
+One try to run a job.
 
 ## Authorization
 
-A check that the scope or caller may do the work. Use a policy for the scope and a record rule for one record.
+A check that uses a policy or a record rule.
 
 ## Call
 
@@ -31,7 +29,7 @@ One run of a function, with its input.
 
 ## Caller
 
-What runs functions as a scope. A caller can be the object from `registry.as(scope)` or a `ctx`.
+An object that runs functions as a scope.
 
 ## Code
 
@@ -43,27 +41,27 @@ End a transaction and save its changes.
 
 ## Config
 
-Plain settings that the app supplies to the registry. Definitions read these settings through `ctx.config`.
+Plain settings the registry supplies through `ctx.config`.
 
 ## Cron
 
-A definition that runs work on a schedule as its declared scope.
+A definition for scheduled work as a declared scope.
 
 ## Ctx
 
-The object a handler receives as its first argument. Its members depend on the kind of definition.
+The object a handler receives first.
 
 ## Database
 
-The store that queries read and mutations change through an adapter.
+The store that queries read and mutations change.
 
 ## Definer
 
-An API such as `query` or `event` that creates a definition.
+An API that creates a definition.
 
 ## Definition
 
-An object that a definer returns. Functions, events, listeners, crons, and errors are definitions.
+A function, event, listener, cron, or error object.
 
 ## Delivery
 
@@ -71,7 +69,7 @@ A job that runs one listener for one event.
 
 ## Details
 
-Optional data that an `AppError` carries. An error definition can provide a schema for this data.
+Optional data an `AppError` carries.
 
 ## Emit
 
@@ -83,15 +81,15 @@ An expected failure represented by an `AppError` with a kind and a code.
 
 ## Event
 
-A record of something that happened. A mutation emits it and listeners can react to it after commit.
+A record that a mutation emits for listeners.
 
 ## Exception
 
-An unexpected value that code throws, such as a programming fault or a service failure.
+An unexpected value that code throws.
 
 ## Feature flag
 
-A setting that selects whether the app enables a feature. A function can read it from `ctx.config`.
+A setting that controls whether a feature is available.
 
 ## Function
 
@@ -99,39 +97,39 @@ A definition made with `query`, `mutation`, or `action`.
 
 ## Handler
 
-The async code in a function, listener, or cron definition that runs its work.
+The async code that does a definition's work.
 
 ## Host
 
-Code that turns a platform signal into an SDK operation, such as `handleQueue`.
+Code that converts a platform signal into an SDK operation.
 
 ## ID
 
-A definition's registered name, made from a module key and a local name.
+A definition's registered name, with its module key.
 
 ## Input
 
-The data a caller passes to run a function. The registry checks it against the input schema if one is present.
+Data a caller passes to run a function.
 
 ## Integration
 
-Code that connects SDK functions or errors to AI SDK, oRPC, or HTTP through `logic-sdk/ai`, `logic-sdk/orpc`, or `logic-sdk/fetch`.
+Code that connects the SDK to AI SDK, oRPC, or HTTP.
 
 ## Internal function
 
-A registered function that the app can run but does not publish to clients.
+A registered function outside the public API.
 
 ## Job
 
-One unit of work that a jobs adapter can hold or run. It is a delivery, a scheduled call, or a cron run.
+One listener delivery, scheduled call, or cron run.
 
 ## Kind
 
-A category of definition or raised error. An `AppError` uses its kind to select a default message.
+A category of definition or raised error.
 
 ## Lease
 
-A time limit on one runner's claim to a job. Another runner can take the job when the lease expires.
+A time limit on a runner's claim to a job.
 
 ## Listener
 
@@ -139,47 +137,47 @@ A definition that reacts to an event after commit.
 
 ## Meta
 
-Metadata on a definition. Integrations and other extensions can read their own `meta` fields.
+App-defined data about a definition.
 
 ## Module
 
-A group of definitions with one key in the registry. In an app, a module's `index.ts` exports its registered definitions.
+Definitions that share a key in the registry.
 
 ## Mutation
 
-A function that changes data in a transaction. It can run queries and mutations, emit events, and schedule calls.
+A function that writes in a transaction.
 
 ## Nested call
 
-A call that starts when a handler runs a function through `ctx.run`.
+A call started through `ctx.run`.
 
 ## Outbox
 
-A jobs adapter that writes a job in the mutation's transaction. It sends a queue signal after commit.
+An adapter that stores jobs in a transaction and signals a queue after commit.
 
 ## Output
 
-The value a caller receives from a function. If the function has an output schema, the caller receives the parsed value.
+The value a caller receives from a function.
 
 ## Payload
 
-The data an event carries. A listener receives the value that the payload schema parses.
+Data an event carries.
 
 ## Platform
 
-The runtime or infrastructure that runs the app or stores its data, such as Node, Workers, or Postgres.
+Infrastructure for the app, such as Node, Workers, or Postgres.
 
 ## Policy
 
-A synchronous check of the scope. It allows a call by returning `true`.
+A synchronous check that allows a call by returning `true` for the scope.
 
 ## Private function
 
-A function that its module's index does not export. Run it from inside the module with `ctx.run`.
+An unregistered function that runs through `ctx.run`.
 
 ## Publish
 
-Make a function available to an external caller through a route, an oRPC router, or an AI tool.
+Make a function available through a route, procedure, or tool.
 
 ## Query
 
@@ -187,15 +185,15 @@ A function that reads data and can run other queries.
 
 ## Queue
 
-A named lane for jobs. A worker can take jobs from selected queues.
+A named group of jobs.
 
 ## Record rule
 
-A check on one record after a function loads it. It decides what the caller may do with that record.
+A check on what the caller may do with a record.
 
 ## Registry
 
-The object from `createRegistry` that collects definitions, makes callers, and manages jobs.
+The object that collects definitions, makes callers, and manages jobs.
 
 ## Roll back
 
@@ -207,23 +205,23 @@ Make a function execute with `caller.run` or `ctx.run`.
 
 ## Schema
 
-A Standard Schema that checks or transforms data such as function input, output, or an event's payload.
+A Standard Schema that checks or transforms data.
 
 ## Scope
 
-Who runs a call and where, such as the actor, account, and locale. The app defines its shape.
+App-defined data for who runs a call and where.
 
 ## Services
 
-App dependencies for side effects, such as a mailer or payment client. Actions, listeners, and crons receive them through `ctx.services`.
+Dependencies for side effects in actions, listeners, and crons.
 
 ## Side effect
 
-An operation outside the transaction, such as sending an email or charging a payment.
+An operation outside the transaction, such as sending email.
 
 ## System scope
 
-An app-defined scope for work that the app does on its own behalf, such as a cron.
+An app-defined scope for work on the app's behalf.
 
 ## Transaction
 
@@ -235,4 +233,4 @@ The check that data matches a schema.
 
 ## Worker
 
-A process or platform handler that takes jobs from a queue or store and runs them.
+A process or platform handler that takes and runs jobs.
