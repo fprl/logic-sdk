@@ -11,10 +11,10 @@ import Node from "../components/diagram/Node.astro";
 const { config } = data;
 
 const points = [
-  { title: "One transaction", code: "ctx.run(availability.hold, input)" },
-  { title: "Events after commit", code: "ctx.emit(confirmed, { bookingId })" },
+  { title: "One transaction", code: "ctx.run(hold, …)" },
+  { title: "Events after commit", code: "ctx.emit(confirmed, …)" },
   { title: "Policies on every call", code: "authorize: staff" },
-  { title: "Tests with a real database", code: "createTestRegistry(registry)" },
+  { title: "Tests with a real database", code: "createTestRegistry(…)" },
 ];
 ---
 
@@ -90,7 +90,7 @@ const points = [
   h1 {
     font-size: clamp(2.4rem, 6vw, 4.25rem);
     font-weight: 650;
-    letter-spacing: -0.06em;
+    letter-spacing: -0.03em;
     line-height: 1.05;
     text-wrap: balance;
   }
@@ -139,7 +139,6 @@ const points = [
   }
 
   .home :global(.sdk-diagram-group > .sdk-diagram-node) {
-    width: 100%;
     padding-block: 0.5rem;
   }
 
@@ -152,9 +151,15 @@ const points = [
     list-style: none;
   }
 
-  @media (max-width: 48rem) {
+  @media (max-width: 56rem) {
     .points {
       grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 30rem) {
+    .points {
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 
@@ -168,9 +173,13 @@ const points = [
   }
 
   .points code {
+    justify-self: start;
+    padding: 0.2rem 0.45rem;
+    border-radius: 0.35rem;
+    background: var(--blume-code-background);
     color: var(--blume-muted-foreground);
     font-family: var(--blume-font-mono);
     font-size: 0.75rem;
-    overflow-wrap: anywhere;
+    white-space: nowrap;
   }
 </style>
