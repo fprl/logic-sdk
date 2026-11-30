@@ -1,9 +1,9 @@
 ---
 title: API
-description: Registry options, definers, callers, and context members.
+description: Look up registry options, definers, callers, and context members.
 ---
 
-The `logic-sdk` package exports `init` to type your definitions and create your registry.
+`init` types definitions and creates the registry factory.
 
 ## `init`
 
@@ -11,33 +11,25 @@ The `logic-sdk` package exports `init` to type your definitions and create your 
 const { query, mutation, action, event, listener, cron, error, createRegistry } = init<Config>();
 ```
 
-`Config` in `packages/logic-sdk/src/core/types.ts` describes your app's types.
+{/* source: packages/logic-sdk/src/core/types.ts (Config) */}
 
-| Field | Type it describes |
+| Field | Type |
 |---|---|
-| `scope` | Required. Who runs a call and where. The app supplies all fields. |
-| `db` | Optional. A shared database type or `ReadWrite<Reader, Tx>` for separate reader and transaction types. |
-| `services` | Optional. The services that actions, listeners, and crons receive. |
-| `config` | Optional. The plain settings that every `ctx` receives. |
-| `meta` | Optional. The metadata shape for functions, listeners, and crons. |
+| `scope` | Required. App-defined scope. |
+| `db` | Shared database type or `ReadWrite<Reader, Tx>`. |
+| `services` | Dependencies for actions, listeners, and crons. |
+| `config` | Plain settings for every `ctx`. |
+| `meta` | Metadata shape for functions, listeners, and crons. |
 
 ## `createRegistry`
 
-`createRegistry` reads definitions from each module's exports. Use the same `init` for the registry and its functions, listeners, and crons.
+Use the same `init` for the registry, functions, listeners, and crons.
 
-| Option | Value and default |
-|---|---|
-| `modules` | Required. Map of module keys to their exports. The key prefixes each definition's ID. |
-| `database` | `{ adapter, transactionAttempts? }`. Required when `init` declares `db`. Register mutations only with a database adapter. |
-| `services` | App dependencies. Required if the `services` type has required fields. |
-| `config` | App settings. Required if the `config` type has required fields. The registry copies and freezes the data. |
-| `jobs` | Background work options. Defaults to `inProcess()` with the original scope. |
-| `wrap` | `(call, next) => Promise<unknown>`. Wraps calls, including ones that fail authorization or validation. Defaults to running `next()`. |
-| `waitUntil` | Receives the promise for work after commit. By default, the call waits for delivery or handoff. |
-| `onError` | Reports failures in jobs or after commit. Defaults to logging to `console.error`. |
-| `now` | `() => Date`. Defaults to the current time. |
+Mutations need a database adapter. If `init` declares `db`, supply `database`. Supply `services` and `config` if their types require fields. Module keys prefix IDs.
 
-This table follows `TypedOptions` in `packages/logic-sdk/src/core/registry.ts` and `RegistryOptions` in `packages/logic-sdk/src/core/types.ts`.
+<AutoTypeTable path="../../packages/logic-sdk/src/core/types.ts" name="RegistryOptions" />
+
+By default, `wrap` runs `next()`, `onError` logs to `console.error`, and `now` reads the clock.
 
 ### Database options
 
@@ -45,30 +37,27 @@ This table follows `TypedOptions` in `packages/logic-sdk/src/core/registry.ts` a
 
 ### Job options
 
-| Option | Value and default |
-|---|---|
-| `adapter` | A jobs adapter. Defaults to `inProcess()`. |
-| `scope.store` | Synchronously selects what to store from the scope. Defaults to the full scope. |
-| `scope.load` | Rebuilds the scope from stored data. Return `null` to discard the job. Required unless the adapter declares `runsNow`. |
-| `queues` | Queue names in addition to `default`. Defaults to an empty list. |
-| `failed` | Store for failed jobs if the adapter cannot keep them. |
-| `maxEventDepth` | Limits chains of event deliveries and calls that a mutation schedules to run immediately. Defaults to 8. |
+<AutoTypeTable path="../../packages/logic-sdk/src/core/types.ts" name="JobsOptions" />
 
-This table follows `JobsOptions` and `JobScope` in `packages/logic-sdk/src/core/types.ts`.
+<AutoTypeTable path="../../packages/logic-sdk/src/core/types.ts" name="JobScope" />
+
+See [when `load` is required](/docs/concepts/jobs#scope).
 
 ## Registry and caller
 
+{/* source: packages/logic-sdk/src/core/types.ts (Registry, Caller, RunArgs) */}
+
 | Member | Result |
 |---|---|
-| `registry.as(scope)` | A `Caller` that runs functions as the given scope. |
-| `registry.definitions` | Registered `functions`, `events`, `listeners`, `crons`, and `errors` with their IDs. |
-| `registry.idOf(definition)` | The registered ID. Throws if the definition is unregistered. |
-| `registry.jobs` | Operations for running, scheduling, and managing jobs. |
-| `caller.scope` | The scope bound to this caller. |
-| `caller.run(fn, input?, options?)` | Resolves to the output or throws. Omit `input` only if its type permits `undefined`. |
-| `caller.try(fn, input?, options?)` | Resolves to `{ ok: true, value }` or `{ ok: false, error }`. Unexpected exceptions still throw. |
+| `registry.as(scope)` | A caller bound to the scope. |
+| `registry.definitions` | Registered definitions and their IDs. |
+| `registry.idOf(definition)` | Registered ID. Throws for unregistered definitions. |
+| `registry.jobs` | [Job operations](/docs/concepts/jobs#operations). |
+| `caller.scope` | Bound scope. |
+| `caller.run(fn, input?, options?)` | Output or a thrown error. |
+| `caller.try(fn, input?, options?)` | `{ ok: true, value }` or `{ ok: false, error }`. Unexpected exceptions still throw. |
 
-This table follows `Registry`, `Caller`, and `RunArgs` in `packages/logic-sdk/src/core/types.ts`.
+Omit input only if its type permits `undefined`.
 
 ### Call options
 
@@ -86,73 +75,75 @@ This table follows `Registry`, `Caller`, and `RunArgs` in `packages/logic-sdk/sr
 | `event` | | | | Yes | |
 | `cron` | | | | | Yes |
 
-- **`db`.** A nested query uses the current transaction when one is open.
-- **`event`.** A listener receives `id`, `name`, parsed `payload`, `occurredAt`, and `attempt`.
-- **`cron`.** A cron receives its `id`, the scheduled minute as `scheduledAt`, and `attempt`.
-- **`signal`.** An action receives the call's abort signal, if supplied. For a listener with a timeout, the signal aborts at that timeout.
+- **`db`.** Nested queries use the open transaction.
+- **`event`.** Includes `id`, `name`, parsed `payload`, `occurredAt`, and `attempt`.
+- **`cron`.** Includes `id`, `scheduledAt`, and `attempt`.
+- **`signal`.** Comes from the call or the listener's timeout.
 
-This table follows the context interfaces in `packages/logic-sdk/src/core/types.ts`.
+{/* source: packages/logic-sdk/src/core/types.ts (context interfaces) */}
 
 ## Definers
 
-All definers accept an optional `id`. Use letters, digits, `_`, and `-`. The ID defaults to the export name within the module. Set `id` before you rename an export that stored jobs or clients reference.
+Each definer's `id` accepts ASCII letters, digits, `_`, and `-`. It defaults to the export name. Preserve IDs that queued jobs or clients reference.
 
 ### `query`, `mutation`, `action`
 
+{/* source: packages/logic-sdk/src/core/types.ts (Def) */}
+
 | Field | Value |
 |---|---|
-| `handler` | Required. Async function that takes `(ctx, input)`. |
-| `input` | Schema for the input. Omit it for a function that takes no input. |
-| `output` | Schema for the result. If omitted, the caller receives the handler's return value as-is. |
-| `authorize` | Synchronous policy. A type guard narrows `ctx.scope`. AI and oRPC require this field to publish a function. |
-| `meta` | Metadata in the shape declared by `init`. |
-
-This table follows `Def` in `packages/logic-sdk/src/core/types.ts`.
+| `handler` | Required. Async `(ctx, input)`. |
+| `input` | Input schema. Omit for a function without input. |
+| `output` | Output schema. Omit to return the handler's value unchanged. |
+| `authorize` | Sync policy. A type guard narrows `ctx.scope`. [Publish only with a policy](/docs/concepts/authorization#publishing). |
+| `meta` | Metadata typed by `init`. |
 
 ### `event` and `error`
 
+{/* source: packages/logic-sdk/src/core/registry.ts (init) */}
+
 | Definer | Field | Value |
 |---|---|---|
-| `event` | `payload` | Required. Schema for the event data. |
-| `error` | `kind` | An error kind other than `invalid`. Defaults to `rejected`. |
-| `error` | `details` | A synchronous schema. The raised error carries the parsed details. |
-| `error` | `message` | A string with optional `$field` substitutions, or a function of parsed details. Defaults to the message for the kind. |
-| `error` | `meta` | Metadata for the error. |
+| `event` | `payload` | Required schema. |
+| `error` | `kind` | Any kind except `invalid`. Defaults to `rejected`. |
+| `error` | `details` | Sync schema. The error carries the parsed details. |
+| `error` | `message` | String with optional `$field` or function of parsed details. Defaults by kind. |
+| `error` | `meta` | Error metadata. |
 
 ### `listener` and `cron`
 
+{/* source: packages/logic-sdk/src/core/registry.ts (init, CronDef) */}
+
 | Definer | Field | Value |
 |---|---|---|
-| Both | `handler` | Required. Async `(ctx, payload)` for a listener or `(ctx)` for a cron. |
-| Both | `attempts` | Total attempts, including the first. Defaults to 1. |
-| Both | `queue` | A declared queue name. Defaults to `default`. |
-| Both | `meta` | Metadata in the shape declared by `init`. |
-| Both | `retry` | Tests an `AppError` when attempts remain. Defaults to retrying `conflict`. Unexpected exceptions can always retry. |
-| Both | `failed` | Async `(ctx, payload, error)` for a listener or `(ctx, error)` for a cron. Runs after the final failure. |
-| Listener | `event` | Required. A function that returns the event definition. |
-| Listener | `when` | Synchronous predicate over the parsed payload. Defaults to accepting every event. |
-| Listener | `scope` | Synchronous function of the parsed payload. Defaults to the emitter's scope. |
-| Listener | `delay` | Seconds before the first attempt. Defaults to 0. |
-| Listener | `key` | Runs jobs with the same key in emit order, one at a time. Use a jobs adapter that supports ordering. |
-| Listener | `unique` | Drops later jobs with the same key while one waits. Use either `unique` or `key`. |
-| Listener | `timeout` | Optional limit in seconds per attempt. The runner aborts `ctx.signal` at the limit. |
-| Cron | `schedule` | Required. Five-field schedule. |
-| Cron | `timezone` | IANA time zone name. Defaults to UTC. |
-| Cron | `scope` | Required. The whole scope for the cron. |
-
-The event, error, listener, and cron tables follow `init` and `CronDef` in `packages/logic-sdk/src/core/registry.ts`.
+| Both | `handler` | Required. Async `(ctx, payload)` or, for a cron, `(ctx)`. |
+| Both | `attempts` | Total attempts. Default 1. |
+| Both | `queue` | Declared queue. Default `default`. |
+| Both | `meta` | Metadata typed by `init`. |
+| Both | `retry` | Sync predicate for application errors. Default `conflict`. |
+| Both | `failed` | Async `(ctx, payload, error)` or, for a cron, `(ctx, error)`. |
+| Listener | `event` | Required. Returns the event definition. |
+| Listener | `when` | Sync payload filter. Default accepts all. |
+| Listener | `scope` | Sync function of parsed payload. Default emitter scope. |
+| Listener | `delay` | Seconds before first attempt. Default 0. |
+| Listener | `key` | Value for ordered delivery. Exclusive with `unique`. |
+| Listener | `unique` | Value for dropping later jobs while one waits. |
+| Listener | `timeout` | Seconds per attempt. Aborts `ctx.signal`. |
+| Cron | `schedule` | Required five-field schedule. |
+| Cron | `timezone` | IANA time zone. Default UTC. |
+| Cron | `scope` | Required whole scope. |
 
 ## Type helpers
 
+{/* source: packages/logic-sdk/src/core/types.ts */}
+
 | Type | Result |
 |---|---|
-| `Input<typeof fn>` | The type callers pass before validation. Also accepts `typeof schema`. |
-| `Output<typeof fn>` | The type callers receive. For a schema, the parsed type. |
-| `AppErrorOf<typeof registry>` | The union of the registry's errors, typed by code. |
-| `CallerOf<typeof registry>` | The caller type with that registry's scope and errors. |
-| `EventOf<typeof registry>` | The union of `{ name, payload }` for registered events. `payload` is the input type before validation. |
-
-This table follows `packages/logic-sdk/src/core/types.ts`.
+| `Input<typeof fn>` | Input before validation. Also accepts a schema type. |
+| `Output<typeof fn>` | Return type. For a schema, the parsed type. |
+| `AppErrorOf<typeof registry>` | Error union typed by code. |
+| `CallerOf<typeof registry>` | Caller with the registry's scope and errors. |
+| `EventOf<typeof registry>` | Union of `{ name, payload }` with unparsed payload types. |
 
 ## See also
 

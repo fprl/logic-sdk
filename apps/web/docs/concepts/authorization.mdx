@@ -39,17 +39,14 @@ export const memberId = query({
 - **Timing.** The policy runs on every call, including nested calls, before input validation or a new transaction.
 - **Access (1).** Return exactly `true` to allow the call to proceed. A type guard narrows `ctx.scope` in the handler.
 - **Denial (2).** Every other return value gives `forbidden`, including a Promise. Policies are synchronous and read only the scope.
-- **Session.** On a session-only mount, reject an invalid session at the entry with `unauthenticated()`. On a mixed mount, use a signed-out scope.
 
 ## Publishing
 
-`toORPCProcedure(fn)` and `toAITool(caller, fn)` require `authorize` at type check and at runtime. To allow anyone, use a policy that returns `true`.
-
-In a hand-written route or Server Action, run only functions with a policy. `caller.run` can also run registered functions without a policy. Set an [output schema](/docs/concepts/output) on each published function.
+Set `authorize` on every published function, including functions reachable from routes or Server Actions. AI and oRPC check it at build time and runtime. To allow anyone, use a policy that returns `true`. Set an [output schema](/docs/concepts/output).
 
 ## Internal functions
 
-Internal functions stay off the public API. Other functions and trusted server code can run them. If you set a policy, it still applies. Listeners can run internal functions whose policies allow their scope.
+Keep [internal functions](/docs/concepts/functions#private-functions) off the public API. Their policies still apply.
 
 ### Callbacks from other libraries
 

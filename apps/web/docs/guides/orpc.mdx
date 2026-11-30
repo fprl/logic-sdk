@@ -18,8 +18,7 @@ export const router = {
 };
 ```
 
-- **Policy.** Each function needs `authorize`, even if everyone can run it.
-- **Schemas.** The registry validates input and output. Without an output schema, the handler's return value and type reach the client.
+- **Policies and schemas.** See [Publishing](/docs/concepts/authorization#publishing).
 - **Procedure.** Add oRPC middleware with `.use()` and metadata with `.meta()`.
 
 </Step>
@@ -61,16 +60,7 @@ The client gets the confirmed booking with the function's output type.
 
 ## Error codes
 
-The integration maps an app error to an `ORPCError` with its message and `data: { kind, code, details }`. The map is `orpcCodeOf` in `packages/logic-sdk/src/integrations/orpc.ts`.
-
-| Kind | oRPC code |
-|---|---|
-| `invalid` | `BAD_REQUEST` |
-| `unauthenticated` | `UNAUTHORIZED` |
-| `forbidden` | `FORBIDDEN` |
-| `not_found` | `NOT_FOUND` |
-| `conflict` | `CONFLICT` |
-| `rejected` | `UNPROCESSABLE_CONTENT` |
+See [oRPC codes and response shape](/docs/reference/errors#kinds-and-statuses).
 
 ## See also
 

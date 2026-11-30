@@ -13,7 +13,7 @@ Check the provider's signature or the auth library's token before accepting its 
 </Step>
 <Step title="Use a signed-out caller">
 
-Run an internal function with your app's signed-out scope. Keep the identity in the input. Reserve system scopes for trusted app code.
+Run an internal function with your app's signed-out scope. Reserve system scopes for trusted app code.
 
 ```ts
 // The auth library supplies the verified identity and signed reset link.
@@ -29,7 +29,7 @@ Emit an event from the mutation. Send the email in a listener. Use a worker, que
 </Step>
 </Steps>
 
-The verified callback queues the reset email. The response excludes the time it takes to send the email. Use the same response for known and unknown addresses.
+Return the same response for known and unknown addresses.
 
 ## See also
 

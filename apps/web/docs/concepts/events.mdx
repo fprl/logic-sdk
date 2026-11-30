@@ -42,31 +42,28 @@ export const sendConfirmation = listener({
 });
 ```
 
-- **Emit (1).** Pass plain data that matches the schema's input. `ctx.emit` takes a snapshot, and the registry validates it before commit.
-- **Prepare (2).** The registry prepares one job per matching listener. A synchronous `when(payload)` can skip a job. It reads the parsed payload. If it throws, the mutation rolls back.
-- **Deliver (3).** A rollback leaves no deliveries. After commit, the listener receives the schema's output and runs as the emitter by default.
-- **Registration.** Export the event and listener from their module indexes. Use `event: () => confirmed` to defer the reference until the modules load.
-- **Independent work.** A listener runs like an action. Each mutation it runs has its own transaction.
-- **Repeat delivery.** Make each listener idempotent. Record processed `ctx.event.id` values per listener because listeners of one event share the ID.
-- **Failures.** A listener failure goes to `onError` without failing the production caller. In tests, an inline listener failure makes the call throw.
+- **Emit (1).** Pass plain JSON. `ctx.emit` takes a snapshot that the registry validates before commit.
+- **Prepare (2).** The registry makes a job per matching listener. See [`when`](/docs/concepts/jobs#listener-options).
+- **Deliver (3).** After commit, the listener gets the parsed payload. Each mutation it runs has its own transaction.
+- **Registration.** Export both definitions. Use `event: () => confirmed` to defer the reference.
+- **Idempotency.** Record processed `ctx.event.id` values per listener. All listeners of one event share its ID.
+- **Failures.** Production reports listener failures to `onError`. The call still succeeds. Inline tests make it throw.
 
 ## Event records
 
-`ctx.emit` returns `{ id, name, payload, occurredAt }`. Save its ID in the mutation when a listener needs to find a record from the same commit.
+`ctx.emit` returns `{ id, name, payload, occurredAt }`. Save the ID in the mutation to match a row to the event.
 
-`EventOf<typeof registry>` matches the stored `name` and `payload` by event name. It uses the schema's input type. To validate a stored row, reuse the event's `payload` schema. The app must upgrade old rows when their payloads change.
-
-Set an explicit `id` to the old local name before you rename an event or listener with outstanding jobs.
+`EventOf<typeof registry>` uses unparsed payload types. Reuse the event's `payload` schema to check stored rows. Upgrade old payloads in your app.
 
 ## Serverless
 
-Set `waitUntil` at the entry to let delivery continue after the response. With `inProcess()`, the caller waits for listeners unless you provide it. See [Frameworks](/docs/guides/frameworks) or [Cloudflare](/docs/guides/cloudflare).
+Set `waitUntil` on the registry to continue delivery after the response. See [Frameworks](/docs/guides/frameworks).
 
 ## Durability and loops
 
-Use a durable jobs adapter if a crash between commit and delivery must leave the jobs available.
+Use a [durable adapter](/docs/reference/adapters) to keep jobs if the process crashes after commit.
 
-The default limit is eight hops (`jobs.maxEventDepth`). Events and calls scheduled for now count toward it. A delayed call starts a new chain. The registry reports work past the limit to `onError` and skips it.
+`jobs.maxEventDepth` defaults to eight hops. Events and due-now calls count. Delayed calls start a new chain. The registry reports and skips work past the limit.
 
 ## See also
 

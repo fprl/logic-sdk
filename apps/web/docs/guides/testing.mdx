@@ -29,7 +29,7 @@ afterEach(() => t.rollback());
 
 - **Transactions.** Each top-level mutation uses a savepoint. A failed mutation rolls back its own writes. Use one test at a time per `t`.
 - **Services.** Pass each service the test touches. A missing service throws with its name.
-- **Config.** Pass `config` to override settings by section.
+- **Config.** Pass `config` to [override settings](/docs/concepts/config).
 - **Integrations.** Use `t.registry.as(scope)` when the integration builds the caller. It uses the same transaction.
 
 </Step>
@@ -47,7 +47,7 @@ test("confirming a booking sends one email", async () => {
 });
 ```
 
-Here, `requestBooking` arranges a pending booking through your app's functions. The test records the event and sends one email through the test mailer. The tests in `examples/bookings/test/jobs.test.ts` show how to arrange a booking. Read rows through `t.db`. Use `t.stub(fn, impl)` to simulate one function's failure.
+Read rows through `t.db`. Use `t.stub(fn, impl)` to simulate a function failure.
 
 </Step>
 <Step title="Inspect waiting jobs">
@@ -62,7 +62,7 @@ await t.jobs.drain({ until: "2026-07-09T09:00:00Z" });
 - **Drain.** `drain()` runs jobs due by the test clock and their follow-ups. With `until`, each waiting job sees its due time in `ctx.now()`.
 - **One listener.** Use `t.jobs.perform(tasks.prepareStay, payload, { scope })`. Omit the options for a listener with its own scope. `perform` skips `when` and resolves `"discarded"` if the loader returns `null`.
 - **Failures.** A failing listener makes `run`, `drain`, or `perform` throw after the mutation commits. A listener failure after a `t.registry` call surfaces in `rollback`.
-- **Crons.** Use `t.jobs.tick(at)` in either mode.
+- **Crons.** [Tick crons](/docs/concepts/crons#manual-runs-and-tests) in either mode.
 
 </Step>
 </Steps>

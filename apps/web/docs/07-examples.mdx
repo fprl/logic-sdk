@@ -7,7 +7,7 @@ The repository contains two apps that use Logic SDK and Postgres.
 
 ## 1. Run the shop
 
-From the repository root, run these commands. The first command that starts the database needs Docker.
+From the repository root, run these commands. Starting the database needs Docker.
 
 ```bash
 bun install
@@ -21,7 +21,7 @@ Open `http://localhost:3000/products`. The response lists the catalog.
 
 - **Transactions.** `orders.place` runs `catalog.reserve` for stock and prices. If any item is short, the order rolls back.
 - **Record rules.** `canCancel` guards `orders.cancel` and sets `can.cancel` in `orders.mine` for the UI.
-- **Config.** Each entry reads its environment and passes settings to the registry. Modules read `ctx.config`.
+- **Config.** Each entry builds `ctx.config` from its environment.
 - **Platforms.** Node and Workers share the Hono API. Next.js uses Server Actions and gives two functions to an AI assistant.
 
 | Command | Result |

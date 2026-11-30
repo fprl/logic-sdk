@@ -18,19 +18,7 @@ const caller = registry.as({ actor, accountId, locale });
 await caller.run(bookings.confirm, { bookingId });
 ```
 
-| Definition | Use it to | Can run |
-|---|---|---|
-| `query` | Read data | Queries |
-| `mutation` | Change data in a transaction | Queries and mutations |
-| `action` | Use services such as payments or AI | Any function |
-| `listener` | React to an event after commit | Any function |
-| `cron` | Run work on a schedule | Any function |
-
-- **Transactions.** Nested mutations share one transaction, even across modules.
-- **Events.** Listeners run after commit. Use a durable jobs adapter when a job must survive a crash.
-- **Authorization.** The registry checks any policy on every call, including nested calls.
-- **Publishing.** Choose which functions reach clients. The AI and oRPC integrations require a policy.
-- **Tests.** Use the same functions, with a test transaction and test services.
+Start with [Functions](/docs/concepts/functions) to choose a query, mutation, or action. Use [Events](/docs/concepts/events) for work after commit and [Crons](/docs/concepts/crons) for work on a schedule.
 
 ## See also
 

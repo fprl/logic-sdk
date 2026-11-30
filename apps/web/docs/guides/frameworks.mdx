@@ -13,7 +13,7 @@ Resolve the actor and account from trusted request data. Use the app's signed-ou
 </Step>
 <Step title="Bind the caller and run the function">
 
-Use `registry.as(scope)` once per request. Pass the request's input to `caller.run`. Give every function reachable from the web an `authorize` policy.
+Bind `registry.as(scope)` once per request. Run only functions with an `authorize` policy.
 
 ```ts
 const scope = await scopeFrom(request);
@@ -64,7 +64,7 @@ export async function confirmBooking(bookingId: string) {
 }
 ```
 
-A Server Action is reachable over HTTP, so its function needs an `authorize` policy. To deliver jobs after the response, set `waitUntil: (p) => after(() => p)` on the registry.
+To deliver jobs after the response, set `waitUntil: (p) => after(() => p)` on the registry.
 
 </Step>
 </Steps>

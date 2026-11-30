@@ -30,15 +30,14 @@ const result = await generateText({
 });
 ```
 
-- **Policy.** The tool uses `caller.run`. The same policies, transaction rules, and events apply.
 - **Description.** Use `meta.ai.description` for a default. Include `AIMeta` in the `init` meta type. The tool option overrides it.
 - **Tool options.** Spread the result to add AI SDK options such as `toModelOutput`. Use AI SDK's `toolApproval` when a person must approve a tool call.
-- **Schemas.** The model sees JSON Schema. The integration checks input and passes the raw value to `run` so transforms get the expected input.
+- **Schemas.** The model sees JSON Schema. The tool checks input and passes the raw value to `run`, which applies transforms.
 
 </Step>
 </Steps>
 
-The model can use `confirmBooking` when the caller's policy permits it.
+The model can use `confirmBooking` when policy allows it.
 
 ## Running as an agent
 
@@ -46,11 +45,7 @@ Use `toAITool(ctx, fn)` inside an action, listener, or cron. A helper can take `
 
 ## Tool errors
 
-| Failure | What the model gets |
-|---|---|
-| Invalid input | `invalidInput` and a list of issues |
-| App error | Code, message, and details |
-| Unexpected error from the call | `internal_error`. The integration reports the error through its `onError`, which defaults to `console.error`. |
+See [tool error results](/docs/reference/errors#kinds-and-statuses). Unexpected exceptions reach the tool's `onError`, which defaults to `console.error`.
 
 ## See also
 

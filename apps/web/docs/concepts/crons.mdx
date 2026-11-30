@@ -1,9 +1,9 @@
 ---
 title: Crons
-description: How crons match the clock and run across servers.
+description: Crons match the clock and run across servers.
 ---
 
-A cron is a listener for the clock.
+A cron defines work on a schedule.
 
 <Diagram caption="The jobs table queues one run per due cron and minute across servers.">
   <Flow>
@@ -32,23 +32,23 @@ export const sendTaskDigest = cron({
 });
 ```
 
-- **Match (1).** `registry.jobs.tick(at)` selects crons due in that minute. Without `at`, it uses the registry clock. Missed minutes do not run later.
-- **Queue (2).** Each due cron gets a job with ID `<cron id>@<minute>`. Export the cron from its module.
-- **Scope.** Declare the app's system scope in `scope`. Each `ctx.run` checks policy. The cron reads its own scope from code on each try. Hooks and plugins see `kind: "cron"` and the cron's `meta`. Jobs it queues use `jobs.scope`.
-- **Context.** Read the cron ID, scheduled minute, and attempt in `ctx.cron`. The scheduled minute stays the same on retries.
-- **Failure.** `attempts` defaults to one. A retry repeats the handler. Use one mutation for changes that must commit together. The cron's `failed(ctx, error)` receives `ctx.cron`. The registry reports failures to `onError` with the cron ID.
+- **Match (1).** `registry.jobs.tick(at)` selects crons due that minute. It defaults to the registry clock. Missed minutes stay missed.
+- **Queue (2).** Export each cron. The tick queues job ID `<cron id>@<minute>`.
+- **Scope.** Declare a system scope. Each `ctx.run` checks policy. The cron reads its scope from code. Follow-up jobs use `jobs.scope`.
+- **Context.** `ctx.cron` contains the ID, scheduled minute, and attempt. Retries keep the minute. Hooks see `kind: "cron"` and `meta`.
+- **Failure.** A retry repeats the handler. Make it idempotent. Put changes that must commit together in one mutation. The `failed` handler receives `ctx.cron`.
 
 ## Ticks and duplicate runs
 
-Use [Node workers](/docs/guides/node) to tick on each minute. Use [Cloudflare Workers](/docs/guides/cloudflare) to tick at the trigger's scheduled time and sweep afterward. On other hosts, run `tick(at)` from your scheduler and sweep regularly if the adapter keeps jobs.
+Use [Node](/docs/guides/node) or [Cloudflare](/docs/guides/cloudflare). On other hosts, schedule `tick(at)` each minute and sweep stored jobs.
 
-The jobs table records the minute in `cronRunsTable`. Add it to the migrations next to `jobsTable`. The table prunes records after one day. `inProcess()` and a standalone Cloudflare queue enqueue again if two ticks cover the same minute. A later minute can overlap an earlier run.
+Migrate `cronRunsTable` alongside `jobsTable`. The table keeps tick records for one day to deduplicate runs. Without it, duplicate ticks queue duplicate runs. Runs from different minutes can overlap.
 
 ## Schedule syntax
 
-Use five fields in order. Write the minute, hour, day of month, month, and day of week. Use lists, ranges, steps, and names like `JAN` and `MON`. Sunday is `0` or `7`. If both day fields are restricted, either can match. The parser rejects seconds, aliases like `@daily`, and `L`, `W`, and `#`.
+Use minute, hour, day of month, month, and day of week. Use lists, ranges, steps, and names like `JAN` and `MON`. Sunday is `0` or `7`. If both day fields are restricted, either can match. The parser rejects seconds, aliases, `L`, `W`, and `#`.
 
-Set an IANA `timezone` or use the default, UTC. A local minute skipped when clocks move forward never matches. A local minute repeated when clocks move back matches twice.
+Use an IANA `timezone`. The default is UTC. A skipped local minute never matches. A repeated local minute matches twice.
 
 ## Manual runs and tests
 
@@ -57,9 +57,9 @@ await registry.jobs.invoke(tasks.sendTaskDigest);
 await t.jobs.tick("2026-12-01T07:00:00Z");
 ```
 
-- **Manual run.** Give `invoke` a registered cron or its ID. Pass `{ at }` to set its scheduled minute. It gets a distinct job ID and leaves the normal tick in place. A handoff error that the adapter throws reaches the caller.
-- **Tick test.** `t.jobs.tick(at)` runs due crons inline and throws on failure. It uses the test clock if you omit `at`.
-- **One cron.** Use `t.jobs.perform(tasks.sendTaskDigest, { at })` to run it with its own scope regardless of schedule.
+- **Manual run.** Pass a registered cron or ID to `invoke` and use `{ at }` to pick a minute. The normal tick stays in place. Handoff errors reach the caller.
+- **Tick test.** `t.jobs.tick(at)` runs due crons inline and throws on failure. Omit `at` to use the test clock.
+- **One cron.** `t.jobs.perform(tasks.sendTaskDigest, { at })` runs it regardless of schedule.
 
 ## See also
 

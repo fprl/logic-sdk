@@ -41,9 +41,9 @@ createRegistry({
 });
 ```
 
-- **Shape.** Declare `meta` in `init` before setting it on a function, listener, or cron. Add types such as `AIMeta` for the integrations you use.
+- **Shape.** Declare the `meta` shape in `init`. Include the types your integrations read, such as `AIMeta`.
 - **Tracing (1).** `wrap` receives typed `call.meta`, even when validation or policy blocks the call. A job's own call gets `call.job` with its ID and attempt. Nested calls omit it.
-- **Integrations (2).** Use one key per integration. `toAITool` reads `fn.meta.ai.description`. Keep JSDoc for readers and the CLI.
+- **Integrations (2).** Use one key per integration. Use JSDoc for readers and the CLI.
 
 ## See also
 

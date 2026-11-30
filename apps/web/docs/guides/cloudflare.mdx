@@ -8,7 +8,7 @@ description: Run jobs with Cloudflare Queues and recover missed work with a Cron
 <Steps>
 <Step title="Keep jobs in the transaction">
 
-Add the jobs and cron runs tables to your migrations. Use a Postgres database with interactive transactions, such as Postgres through Hyperdrive. Build the registry for each invocation.
+Migrate the jobs and cron runs tables. Use interactive Postgres transactions, for example through Hyperdrive. Build the registry per invocation.
 
 ```ts
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -31,7 +31,7 @@ function makeRegistry(env: Env, ctx: ExecutionContext) {
 }
 ```
 
-Use the same registry setup in your app's `fetch` handler. Expose `HYPERDRIVE` in the Worker's bindings. The outbox writes each job into the mutation's transaction. The queue carries a signal after commit.
+Use the same registry setup in `fetch`. Bind `HYPERDRIVE`. The outbox stores jobs in the mutation's transaction and signals after commit.
 
 </Step>
 <Step title="Connect both host functions">
@@ -51,9 +51,9 @@ export default {
 } satisfies ExportedHandler<Env, Job>;
 ```
 
-`handleQueue` acknowledges each message when it finishes. If the run throws, it requests exponential backoff and overrides `retry_delay`. An outbox signal can name a row that already finished. The host acknowledges that signal too.
+`handleQueue` acknowledges completed messages and signals for missing rows. On a throw, exponential backoff overrides `retry_delay`.
 
-`handleScheduled` ticks at `controller.scheduledTime`, then sweeps. The sweep takes rows at least 30 seconds past due. It recovers lost signals, long delays, and expired claims.
+`handleScheduled` ticks at `controller.scheduledTime`, then sweeps. The outbox sweep takes rows at least 30 seconds past due.
 
 </Step>
 <Step title="Configure Wrangler and check delivery">
@@ -68,24 +68,24 @@ export default {
 }
 ```
 
-- **Batch.** `handleQueue` runs messages in sequence. Use one message per invocation so each gets the 15-minute wall time limit.
-- **Trigger.** Use a minute trigger for sweeps and crons in any time zone. Cloudflare schedules use UTC. Use weekday names such as `MON` in both schedules if you list triggers separately.
-- **Bindings.** For named queues, pass a binding map, such as `cloudflareQueue({ default: env.JOBS, reports: env.REPORTS })`. Attach a consumer to each queue. A standalone queue with only one binding refuses extra queue names.
+- **Batch.** Use one message per invocation for a 15-minute wall time limit per message.
+- **Trigger.** Use a minute trigger for sweeps and crons. Cloudflare schedules use UTC. Use weekday names in separate platform triggers and matching crons.
+- **Bindings.** For named queues, pass a binding map including `default`. Attach a consumer to each queue.
 
-Run a mutation that queues a job. The consumer runs the job from the table. The next eligible sweep can run it if the signal goes missing.
+Run a mutation that queues a job. Check that the consumer runs it or an eligible sweep recovers it.
 
 </Step>
 </Steps>
 
 ## Database queue on Workers
 
-To use only the table, set `databaseQueue()` and keep `handleScheduled`. After an HTTP response, `waitUntil` has 30 seconds. Add a positive `delay` for a longer listener so a sweep runs it. The scheduled invocation has a 15-minute wall time limit.
+Set `databaseQueue()` and keep `handleScheduled`. HTTP `waitUntil` gets 30 seconds after the response. Give longer listeners a positive `delay` so they run in a sweep. Scheduled invocations get 15 minutes.
 
 ## Standalone queue
 
-- **Tradeoff.** Use `cloudflareQueue(env.JOBS)` alone if the app can lose a job between commit and send. Use `jobs.failed: failedJobs()` from the database subpath to keep terminal failures.
-- **Attempts.** Set Cloudflare's `max_retries` to at least your largest `attempts`. A crash can spend a delivery attempt. A dead-letter queue can keep messages Cloudflare gives up on. With an outbox, the table counts attempts.
-- **Limits.** The adapter sends batches of up to 100 messages and 256 KB. It rejects a job over 128 KB. Keep input to IDs. The standalone queue holds delays up to 24 hours and cannot honor `key`, `unique`, or replacement.
+- **Loss.** A crash between commit and send can lose jobs. Use `jobs.failed: failedJobs()` to keep terminal failures.
+- **Attempts.** Set `max_retries` to at least your largest `attempts`. A crash can spend an attempt. A dead-letter queue can keep exhausted messages. An outbox counts attempts in the table.
+- **Limits.** The adapter sends batches of up to 100 messages and 256 KB. Keep job payloads to IDs. Each message allows 128 KB, including overhead. See [delay and ordering limits](/docs/reference/adapters).
 
 ## See also
 

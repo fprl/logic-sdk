@@ -8,7 +8,7 @@ description: Run a function from a route and return app errors as HTTP responses
 <Steps>
 <Step title="Bind the scope and run the function">
 
-Use a route with a function that declares `authorize`. Build a caller from the request. Pass the parsed request body as input.
+Build a caller from the request. Run a function with `authorize`, using the parsed request body as input.
 
 ```ts
 import { toResponse } from "logic-sdk/fetch";
@@ -27,27 +27,18 @@ export async function POST(request: Request) {
 </Step>
 <Step title="Choose the response for failures">
 
-- **App errors.** The response body contains `{ error: { kind, code, message, details } }`. Use the same mapping in your framework's error handler if several routes need it.
+- **App errors.** Share the mapping in your framework's error handler.
 - **Unexpected errors.** `toResponse` throws them again. Configure your framework to log them and return a generic 500.
 - **Signed out.** Use the signed-out scope on a public route. A function policy can reject it with 403. On a session-only route, throw `unauthenticated()` from `logic-sdk` before you bind the caller.
 
 </Step>
 </Steps>
 
-A staff request with a valid booking ID returns the confirmed booking. A policy failure returns a JSON 403.
+A staff request with a valid booking ID returns the confirmed booking.
 
 ## Status codes
 
-The map is `statusOf` in `packages/logic-sdk/src/integrations/fetch.ts`.
-
-| Kind | Status |
-|---|---:|
-| `invalid` | 400 |
-| `unauthenticated` | 401 |
-| `forbidden` | 403 |
-| `not_found` | 404 |
-| `conflict` | 409 |
-| `rejected` | 422 |
+See [HTTP statuses and response shape](/docs/reference/errors#kinds-and-statuses).
 
 ## See also
 
