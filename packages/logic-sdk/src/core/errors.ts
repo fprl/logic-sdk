@@ -7,6 +7,16 @@ import type { Caller, ErrorDef, Fn } from "./types.ts";
 
 export type ErrorKind = "invalid" | "unauthenticated" | "forbidden" | "not_found" | "conflict" | "rejected";
 
+/** What an error says when nobody wrote a message: a sentence for people, by kind, never the code. */
+export const defaultMessage: Record<ErrorKind, string> = {
+  invalid: "Invalid input",
+  unauthenticated: "Not signed in",
+  forbidden: "You can't do that",
+  not_found: "Not found",
+  conflict: "Conflict",
+  rejected: "Not possible",
+};
+
 /**
  * An expected failure: a `kind` (a small fixed set), a namespaced `code` and its `details`. No HTTP here; integrations map
  * kinds to statuses. Anything else thrown (including invalid output or event payloads, which are bugs) is unexpected:
@@ -21,7 +31,7 @@ export class AppError<C extends string = string, D = unknown> extends Error {
   /** Where it was raised: the call path, outermost first (`["bookings.confirm", "availability.hold"]`). */
   readonly trail: readonly string[];
   constructor(kind: ErrorKind, code: C, details?: D, options: { message?: string; definition?: ErrorDef<any, any, any>; trail?: readonly string[] } = {}) {
-    super(options.message ?? code);
+    super(options.message ?? defaultMessage[kind]);
     this.name = "AppError";
     this.kind = kind;
     this.code = code;
@@ -35,9 +45,9 @@ export class AppError<C extends string = string, D = unknown> extends Error {
 export const isAppError = (e: unknown): e is AppError => e instanceof AppError;
 
 /** An error's message from its definition: `"Stay at least $min nights"` takes `details.min`. */
-export const messageOf = (message: string | ((details: any) => string) | undefined, details: unknown, code: string): string => {
+export const messageOf = (message: string | ((details: any) => string) | undefined, details: unknown, kind: ErrorKind): string => {
   if (typeof message === "function") return message(details);
-  if (message === undefined) return code;
+  if (message === undefined) return defaultMessage[kind];
   const values = (details ?? {}) as Record<string, unknown>;
   return message.replace(/\$([A-Za-z_][A-Za-z0-9_]*)/g, (whole, key: string) => (key in values ? String(values[key]) : whole));
 };

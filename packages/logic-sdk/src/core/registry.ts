@@ -5,7 +5,7 @@ import { assertTimeZone, parseSchedule } from "./schedule.ts";
 import { BRAND, INTERNAL } from "./types.ts";
 import type {
   ActionCtx,
-  AppErrorOf,
+  ErrorsOf,
   Call,
   CallJob,
   Config,
@@ -96,7 +96,7 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
   return {
     /** Create the registry once at startup: `createRegistry({ modules, database, services })`. */
     createRegistry: <const Mods extends Record<string, object>, T = ScopeOf<C>>(options: TypedOptions<C, Mods, T>) =>
-      build<ScopeOf<C>, Mods, ConfigOf<C>, ServicesOf<C>, AppErrorOf<Mods>>(options as RegistryOptions<Mods>, {}), // meta in wrap is typed by MetaOf<C>; the values come from typed defs
+      build<ScopeOf<C>, Mods, ConfigOf<C>, ServicesOf<C>, ErrorsOf<Mods>>(options as RegistryOptions<Mods>, {}), // meta in wrap is typed by MetaOf<C>; the values come from typed defs
     /** Reads data. Can run other queries. No writes, no events, no services. */
     query: make("query") as Constructor<C, "query">,
     /** Changes data inside one transaction. Can run queries and mutations (same transaction) and emit events. */
@@ -104,14 +104,14 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
     /** Talks to the outside world (payments, email, AI). No transaction; each mutation it runs commits on its own. */
     action: make("action") as Constructor<C, "action">,
     /** Something that happened. Emitted by mutations, delivered after commit. */
-    event: <S extends Schema>(def: {
+    event: <S extends Schema, const Id extends string | undefined = undefined>(def: {
       /**
        * Stable id, local to its module: in a `notifications` module, `id: "send"` is `notifications.send`. Jobs store it,
        * so set it before you rename the export and queued jobs keep finding this code. Defaults to the export name.
        */
-      id?: string;
+      id?: Id;
       payload: S;
-    }): EventDef<In<S>, Out<S>> =>
+    }): EventDef<In<S>, Out<S>, Id> =>
       Object.freeze({ [BRAND]: "event" as const, kind: "event" as const, ...def }),
     /**
      * An expected failure of this module: `export const minNights = error({ details: z.object({ min: z.number() }) })`,
@@ -539,7 +539,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
       if (moduleOf(code) !== module)
         throw new Error(`[logic-sdk] ${id} raised ${code}, another module's error. A module raises its own: ctx.run that module's function, and let it refuse.`);
       const kept = def.details ? detailsOf(def.details, details, code) : details;
-      return new AppError(def.errorKind, code, kept, { message: messageOf(def.message, kept, code), definition: def, trail });
+      return new AppError(def.errorKind, code, kept, { message: messageOf(def.message, kept, def.errorKind), definition: def, trail });
     };
     return Object.assign(raise, {
       notFound: () => new AppError("not_found", `${module}.notFound`, undefined, { trail }),

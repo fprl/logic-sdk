@@ -24,7 +24,7 @@ throw ctx.error.deny();                             // "bookings.confirm.forbidd
 
 - **The code is the module and the export name.** Export errors from the module's index, like events. To keep a code when you rename the export, give it an `id`: `error({ id: "datesTaken", … })`. `notFound`, `forbidden` and `invalidInput` are the library's own, so `createRegistry` refuses an error with one of those names.
 - **`details` is a schema,** checked where the error is raised. Only what it keeps leaves your server. Bad details are a bug in your code, not the caller's refusal.
-- **`message`** is what people and logs read: `$name` takes that detail. Without one, it's the code.
+- **`message`** is what people and logs read: `$name` takes that detail. Without one, it's a plain sentence for its kind, never the code (below). The built-ins have one too, so `ctx.error.notFound()` reads "Not found". For "Contact not found", define an error with `kind: "not_found"` and that message.
 - **A module raises its own errors.** To refuse with another module's, `ctx.run` its function and let it refuse.
 - **Throw what `ctx.error` returns.** TypeScript narrows after `throw`: below `if (!booking) throw ctx.error.notFound()`, `booking` is defined.
 
@@ -32,28 +32,28 @@ Every expected failure is an `AppError`, with a `kind`, a `code`, its `details`,
 
 ## Kinds
 
-| Kind | Means | Raised by |
-|---|---|---|
-| `invalid` | The input doesn't match the schema | The library: `<function>.invalidInput` |
-| `unauthenticated` | There's no valid session | Your entry: `unauthenticated()` from `logic-sdk` |
-| `forbidden` | The caller may not do this | The library when `authorize` fails, `ctx.error.deny()` (both `<function>.forbidden`), or an error with `kind: "forbidden"` |
-| `not_found` | It doesn't exist here | `ctx.error.notFound()` (`<module>.notFound`), or an error with `kind: "not_found"` |
-| `conflict` | Someone got there first | An error with `kind: "conflict"` |
-| `rejected` | A rule said no | An error with no `kind` (the default) |
+| Kind | Means | Raised by | Message when none is given |
+|---|---|---|---|
+| `invalid` | The input doesn't match the schema | The library: `<function>.invalidInput` | Invalid input |
+| `unauthenticated` | There's no valid session | Your entry: `unauthenticated()` from `logic-sdk` | Not signed in |
+| `forbidden` | The caller may not do this | The library when `authorize` fails, `ctx.error.deny()` (both `<function>.forbidden`), or an error with `kind: "forbidden"` | You can't do that |
+| `not_found` | It doesn't exist here | `ctx.error.notFound()` (`<module>.notFound`), or an error with `kind: "not_found"` | Not found |
+| `conflict` | Someone got there first | An error with `kind: "conflict"` | Conflict |
+| `rejected` | A rule said no | An error with no `kind` (the default) | Not possible |
 
 Kinds are plain words, not status codes. Each integration maps them: see [HTTP](/docs/integrations/fetch#statuses) and [oRPC](/docs/integrations/orpc#errors). A job retries a `conflict` and fails any other kind at once; a listener or cron can say otherwise with [`retry`](/docs/concepts/jobs#which-failures-retry-retry).
 
 ## Handling one at the edge: `caller.try`
 
 ```ts
-// a SvelteKit form: invalid() and error() are SvelteKit's
+// a form handler: what it returns is the form's to show
 const r = await caller.try(agents.update, { ...attrs, agentId });
 if (!r.ok) {
   switch (r.error.code) {
     case "agents.triggerTaken":
-      invalid(`${r.error.details.by.name} already runs on this. Turn it off first, or change it here.`);
-    case "agents.update.forbidden":
-      error(403, "Only owners and admins can change agents");
+      return { field: "trigger", message: `${r.error.details.by.name} already runs on this. Turn it off first.` };
+    case "agents.update.invalidInput":
+      return { issues: r.error.details.issues }; // { message, path }[], one per field
     default:
       throw r.error;
   }
@@ -61,7 +61,8 @@ if (!r.ok) {
 ```
 
 - **`{ ok: true, value }` or `{ ok: false, error }`.** Only expected failures come back; a bug still throws.
-- **Typed by code.** Each `case` gets that error's `details`, and a misspelt code doesn't compile. The caller knows your registry's errors, so there's nothing to set up.
+- **Typed by code.** Each `case` gets that error's `details`, and a misspelt code doesn't compile, built-ins included: `agents.update.forbidden` is checked against your functions' names. The caller knows your registry's errors, so there's nothing to set up.
+- **A helper that switches takes `AppErrorOf<typeof registry>`,** the type `caller.try` gives back.
 - **End with `default: throw r.error`.** Without it, a refusal you didn't handle is lost, and the code after runs as if it worked.
 - **Handle only what needs a place of its own:** a form field, a redirect. Everything else goes to your error handler, which answers with the error's status and its `message`.
 - **Use `caller.run` when you handle nothing.** It throws, so nothing is lost.

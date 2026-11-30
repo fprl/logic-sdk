@@ -73,14 +73,14 @@ export const BRAND: unique symbol = Symbol.for("logic-sdk.brand");
 type FromInit<C extends Config> = { readonly [types]?: { init: (config: C) => void } };
 
 /** A query, mutation or action. Call it with `caller.run(fn, input)` or `ctx.run(fn, input)`. */
-export interface Fn<K extends Kind = Kind, I = unknown, O = unknown, A extends boolean = boolean, C extends Config = any, IS extends Schema | undefined = Schema | undefined> {
+export interface Fn<K extends Kind = Kind, I = unknown, O = unknown, A extends boolean = boolean, C extends Config = any, IS extends Schema | undefined = Schema | undefined, Id extends string | undefined = string | undefined> {
   readonly [BRAND]: K;
   readonly kind: K;
   /**
    * Stable id, local to the module: `id: "send"` in `notifications` is `notifications.send`. Defaults to the export name.
    * A private function (the index doesn't export it) is `notifications.(private)` without one.
    */
-  readonly id?: string;
+  readonly id?: Id;
   /** What callers pass, validated on every call, as you wrote it: `fn.input.pick({ name: true })` for a form. Undefined: the function takes nothing (`run(fn)`). */
   readonly input: IS;
   /** What callers get back, checked before it leaves. */
@@ -104,6 +104,10 @@ export type ScopeOfFn<F> = F extends Fn<Kind, unknown, unknown, true, infer C> ?
 export type FnIn<F> = F extends Fn<Kind, infer I, unknown> ? I : never;
 /** What a function returns. */
 export type FnOut<F> = F extends Fn<Kind, unknown, infer O> ? O : never;
+/** What goes in: what callers pass to a function (`Input<typeof contacts.update>`), or what a schema parses. */
+export type Input<T> = T extends Fn ? FnIn<T> : In<T>;
+/** What comes out: what a function returns (`Output<typeof approvals.list>[number]`), or what a schema produces. */
+export type Output<T> = T extends Fn ? FnOut<T> : Out<T>;
 
 /**
  * An expected failure a module defines with `error({...})`, raised with `throw ctx.error(def, details)`. Its code is
@@ -127,26 +131,46 @@ export interface ErrorDef<I = undefined, O = I, Id extends string | undefined = 
   readonly [types]?: { input: I; details: O };
 }
 
+/** `"<module>.<id or export>"` for every export of `Mods` that is a `T` with an `id` type argument. */
+type IdOf<M extends string, N extends string, Id> = `${M}.${Id extends string ? Id : N}`;
+/** Every exported function's id: `"bookings.confirm"`. */
+type FnIds<Mods> = {
+  [M in keyof Mods & string]: {
+    [N in keyof Mods[M] & string]: Mods[M][N] extends Fn<Kind, any, any, any, any, any, infer Id> ? IdOf<M, N, Id> : never;
+  }[keyof Mods[M] & string];
+}[keyof Mods & string];
 /** Every error a registry's modules define, as the `AppError` it raises, code included. */
 type DefinedErrors<Mods> = {
   [M in keyof Mods & string]: {
     [N in keyof Mods[M] & string]: Mods[M][N] extends ErrorDef<any, infer O, infer Id> ? AppError<`${M}.${Id extends string ? Id : N}`, O> : never;
   }[keyof Mods[M] & string];
 }[keyof Mods & string];
-/** The library's own: a refused policy and bad input name the function, not found names the module. */
-type BuiltinErrors =
-  | AppError<`${string}.forbidden`, undefined>
-  | AppError<`${string}.invalidInput`, { issues: { message: string; path?: PropertyKey[] }[] }>
-  | AppError<`${string}.notFound`, undefined>;
+/**
+ * The library's own, typed from the registered names: a refused policy and bad input name the function, not found
+ * names the module (and so does a refused private function). Loose when the modules aren't known.
+ */
+type BuiltinErrors<Mods> = string extends keyof Mods
+  ? BuiltinErrorsFor<string, string>
+  : BuiltinErrorsFor<keyof Mods & string, FnIds<Mods>>;
+type BuiltinErrorsFor<Module extends string, Function extends string> =
+  | AppError<`${Function | Module}.forbidden`, undefined>
+  | AppError<`${Function}.invalidInput`, { issues: { message: string; path?: PropertyKey[] }[] }>
+  | AppError<`${Module}.notFound`, undefined>;
 /** What a refused call gives back: one of the registry's errors (typed by its code), or a built-in. */
-export type AppErrorOf<Mods> = DefinedErrors<Mods> | BuiltinErrors;
+export type ErrorsOf<Mods> = DefinedErrors<Mods> | BuiltinErrors<Mods>;
+/** Every event a registry's modules export, as `emit` returns it and a row would store it: `{ name, payload }`, by name. */
+type EventsOf<Mods> = {
+  [M in keyof Mods & string]: {
+    [N in keyof Mods[M] & string]: Mods[M][N] extends EventDef<infer I, any, infer Id> ? { name: IdOf<M, N, Id>; payload: I } : never;
+  }[keyof Mods[M] & string];
+}[keyof Mods & string];
 
 /** `I`: what `emit` takes. `O`: what listeners receive (after the payload schema's transforms and defaults). */
-export interface EventDef<I = unknown, O = I> {
+export interface EventDef<I = unknown, O = I, Id extends string | undefined = string | undefined> {
   readonly [BRAND]: "event";
   readonly kind: "event";
   /** Stable id, local to the module: `id: "send"` in `notifications` is `notifications.send`. Defaults to the export name. */
-  readonly id?: string;
+  readonly id?: Id;
   /** The payload's schema, checked when emitted and again at delivery. */
   readonly payload: Schema;
   readonly [types]?: { input: I; payload: O };
@@ -443,12 +467,12 @@ type CtxOf<C extends Config, K extends Kind, S> = K extends "query"
 
 /** What a function without `input` gets: nothing. */
 type NoInput = StandardSchemaV1<undefined, undefined>;
-type Def<C extends Config, K extends Kind, IS, OS, R, P, A> = {
+type Def<C extends Config, K extends Kind, IS, OS, R, P, A, Id> = {
   /**
    * Stable id, local to its module: in a `notifications` module, `id: "send"` is `notifications.send`. Jobs store it,
    * so set it before you rename the export and queued jobs keep finding this code. Defaults to the export name.
    */
-  id?: string;
+  id?: Id;
   /** What callers pass, validated on every call. Leave it out when the function takes nothing. */
   input?: IS;
   /**
@@ -477,9 +501,10 @@ export type Constructor<C extends Config, K extends Kind> = <
   // `authorize`'s return type, inferred after an inline policy is typed: `never` when there's none. `P` can't tell,
   // since an inline policy takes its default.
   A extends boolean = never,
+  const Id extends string | undefined = undefined,
 >(
-  def: Def<C, K, IS, OS, R, P, A>,
-) => Fn<K, In<IS>, [OS] extends [Schema] ? Out<OS> : R, [A] extends [never] ? false : true, C, NoInput extends IS ? undefined : IS>;
+  def: Def<C, K, IS, OS, R, P, A, Id>,
+) => Fn<K, In<IS>, [OS] extends [Schema] ? Out<OS> : R, [A] extends [never] ? false : true, C, NoInput extends IS ? undefined : IS, Id>;
 
 type OtherInit = SetupError<"Defined with another init(), so it would run with this registry's scope, not its own. Define it with the init() this createRegistry came from">;
 /** `createRegistry`'s modules: a function, listener or cron defined with another `init` is an error, since it would run with this one's scope. Events have no `init`. */
@@ -935,6 +960,13 @@ export interface Jobs {
  * What `createRegistry` returns. `Cf` is your config's type, so tests can override parts of it; `Sv` your services',
  * so tests swap them by name.
  */
+/** A registry's error type, what `caller.try` gives back: `AppErrorOf<typeof registry>`, for a helper that switches on codes. */
+export type AppErrorOf<R> = R extends Registry<any, any, any, any, infer E> ? E : never;
+/** A registry's caller type, for code that passes one around: `CallerOf<typeof registry>`. */
+export type CallerOf<R> = R extends Registry<infer S, any, any, any, infer E> ? Caller<S, E> : never;
+/** Every event a registry knows, `{ name, payload }` by name, to type rows that store what `emit` returned: `EventOf<typeof registry>`. */
+export type EventOf<R> = R extends Registry<any, infer Mods, any, any, any> ? EventsOf<Mods> : never;
+
 export interface Registry<S extends object = object, Mods extends Record<string, object> = Record<string, object>, Cf = unknown, Sv = unknown, E = AppError> {
   /** Bind who is calling, once per request, job or test: `const caller = registry.as(scope)`. */
   as(scope: S): Caller<S, E>;

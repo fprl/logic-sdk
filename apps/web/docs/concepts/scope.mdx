@@ -18,7 +18,7 @@ export type Scope =
 
 Make it a union of signed in and signed out, so [policies](/docs/concepts/authorization#policies) can narrow it.
 
-- **Bind it once** per request, job or test with `registry.as(scope)`. Every nested call inherits it.
+- **Bind it once** per request, job or test with `registry.as(scope)`. Every nested call inherits it. Code that passes the caller around types it `CallerOf<typeof registry>`.
 - **Change it for one call** with `ctx.run(fn, input, { scope: { ...ctx.scope, locale: "es" } })`. Pass the whole scope: it isn't merged, so it's always one of your variants.
 - **Listeners get the scope** of the call that emitted the event, so a confirmation email goes out in the guest's locale. A listener for work that belongs to the account declares its own [`scope`](/docs/concepts/jobs#running-as-the-account-scope).
 - **Keep it JSON.** It travels with events, so it must be serializable. Policies are plain functions in `policies.ts`, like `member(scope)`, not methods.

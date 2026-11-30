@@ -15,7 +15,7 @@ test("no input: run(fn), and whatever an adapter sends is ignored", async () => 
 test("invalid input → AppError kind invalid, with issues", async () => {
   const { app } = setup();
   // @ts-expect-error wrong input type
-  await expect(app.run(items.add, { name: 1 })).rejects.toMatchObject({ kind: "invalid", code: "items.add.invalidInput" });
+  await expect(app.run(items.add, { name: 1 })).rejects.toMatchObject({ kind: "invalid", code: "items.add.invalidInput", message: "Invalid input" });
 });
 
 test("run options: { scope } changes who is calling for that call, and checks see it", async () => {
@@ -171,9 +171,9 @@ test("ctx.error raises its module's errors: code from the export, its kind, deta
   const rejected = await caught("reject");
   expect([rejected.kind, rejected.code, rejected.details, rejected.message, rejected.trail]).toEqual(["rejected", "bookings.notPending", { status: "done" }, "It's done, not pending", ["bookings.fails"]]);
   expect([notPending.is(rejected), slugTaken.is(rejected), isAppError(rejected)]).toEqual([true, false, true]);
-  expect([(await caught("conflict")).kind, (await caught("conflict")).code, (await caught("conflict")).message]).toEqual(["conflict", "bookings.slugTaken", "bookings.slugTaken"]); // no message: its code
-  expect([(await caught("notFound")).kind, (await caught("notFound")).code]).toEqual(["not_found", "bookings.notFound"]);
-  expect([(await caught("deny")).kind, (await caught("deny")).code]).toEqual(["forbidden", "bookings.fails.forbidden"]);
+  expect([(await caught("conflict")).kind, (await caught("conflict")).code, (await caught("conflict")).message]).toEqual(["conflict", "bookings.slugTaken", "Conflict"]); // no message: a sentence for its kind, never the code
+  expect([(await caught("notFound")).kind, (await caught("notFound")).code, (await caught("notFound")).message]).toEqual(["not_found", "bookings.notFound", "Not found"]);
+  expect([(await caught("deny")).kind, (await caught("deny")).code, (await caught("deny")).message]).toEqual(["forbidden", "bookings.fails.forbidden", "You can't do that"]);
   const bad = await caught("badDetails"); // a bug in the code that raised it, not the caller's refusal
   expect(isAppError(bad)).toBe(false);
   expect(bad).toHaveProperty("message", expect.stringContaining("bookings.notPending was raised with invalid details"));

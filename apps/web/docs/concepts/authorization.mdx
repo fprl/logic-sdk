@@ -76,6 +76,17 @@ Nothing is reachable until you list it.
 
 A function you don't publish is internal: other functions `run` it, and your own server code (jobs, webhooks, scripts) calls it with `caller.run`. `authorize` is optional there, and still runs if you set it. Internal is not the same as [private](/docs/concepts/functions#private-functions): a private function is one its module's index doesn't export.
 
+### Callbacks from other libraries
+
+An auth library's "send the reset email", a payment provider's webhook: nobody is signed in, and what proves the call is the library's token or the provider's signature. Check that proof where the callback arrives, then run an internal function with your signed-out scope and the identity as input:
+
+```ts
+// the auth library calls this with the user and a link it signed
+onResetPassword: ({ user, url }) => registry.as(signedOut).run(accounts.requestReset, { userId: user.id, url }),
+```
+
+The function owns the effect: it emits, and a listener sends the email after commit, so the response doesn't wait on it (or tell, by its timing, whether the address exists). Never a system scope: a request doesn't build one.
+
 ## Record rules: `can*`
 
 `authorize` can't see the booking, so "only its creator or an admin may cancel it" goes in `handler`, after loading the record. Two steps:

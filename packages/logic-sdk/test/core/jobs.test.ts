@@ -233,7 +233,7 @@ test("retry: a listener or cron names which of the app's errors heal on a retry;
   const r = createRegistry<Scope>({ modules: { x: { happened, react, locked, nope, busy, nightly } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: () => {} });
   const job = (kind: string) => ({ kind: "delivery" as const, id: `x.react@${kind}`, listener: "x.react", envelope: { id: kind, name: "x.happened", payload: { kind }, scope: { actor: "a", locale: "es" }, occurredAt: "", depth: 1 }, attempts: 3 });
 
-  await expect(r.jobs.run(job("locked"), { attempt: 1 })).rejects.toThrow("x.locked"); // named: retried
+  await expect(r.jobs.run(job("locked"), { attempt: 1 })).rejects.toMatchObject({ code: "x.locked" }); // named: retried
   expect(await r.jobs.run(job("nope"), { attempt: 1 })).toEqual("failed"); // not named: fails at once
   await expect(r.jobs.run(job("flaky"), { attempt: 1 })).rejects.toThrow("flaky"); // unexpected: always retried
   const tonight = { kind: "cron" as const, id: "x.nightly@20261124T0300Z", cron: "x.nightly", scheduledAt: "2026-11-24T03:00:00.000Z", attempts: 3 };

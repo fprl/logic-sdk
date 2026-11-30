@@ -28,6 +28,20 @@ export const priceStay = query({
 - **`action`** talks to the outside world: payments, email, AI. It has no transaction, so each mutation it runs commits on its own.
 - **`listener({ event: () => ev, handler(ctx, payload) })`** reacts to an event after commit. It behaves like an action.
 
+## The input at the edge
+
+`Input<typeof fn>` and `Output<typeof fn>` name what a function takes and returns: `Output<typeof approvals.list>[number]`. They work on a schema too.
+
+An edge that validates before calling can reuse the function's schema (`bookings.list.input`, or a `.pick` of it). `run` parses again, so pass it what the edge received, or the parsed value while it's still valid input. TypeScript refuses one a transform changed, like `'' → null` into a `string`.
+
+When the edge speaks differently from the function, give it its own schema and translate:
+
+```ts
+const filters = z.object({ status: z.enum(["all", "open", "closed"]).default("all") }); // the screen's words
+const { status } = filters.parse(query);
+await caller.run(bookings.list, { status: status === "all" ? undefined : status });   // the function's
+```
+
 The JSDoc above it is one sentence. Your editor shows it on hover wherever the function is used, and `logic-sdk list` and `show` print it. What an AI tool reads lives in [meta](/docs/concepts/meta), owned by the integration: `meta: { ai: { description } }`.
 
 A function that takes nothing leaves out `input` (`fn.input` is then `undefined`). Its handler gets only `ctx`, and callers write `run(fn)`:
