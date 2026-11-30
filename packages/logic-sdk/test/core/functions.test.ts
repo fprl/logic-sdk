@@ -1,7 +1,7 @@
 // Calls: input and output, kinds, scope, actions, ctx errors, private functions, nesting.
 import { z } from "zod";
 import { expect, test } from "bun:test";
-import { createRegistry, isDomainError, type DomainError } from "../../src/index.ts";
+import { createRegistry, isAppError, type AppError } from "../../src/index.ts";
 import { action, add, error, items, locale, log, mutation, query, setup, signedIn, type Scope } from "../support/app.ts";
 import { memoryDatabase } from "../support/memory-db.ts";
 
@@ -11,10 +11,10 @@ test("no input: run(fn), and whatever an adapter sends is ignored", async () => 
   expect(await app.run(items.locale, {} as never)).toBe("es"); // an AI tool sends {}
 });
 
-test("invalid input → DomainError kind invalid, with issues", async () => {
+test("invalid input → AppError kind invalid, with issues", async () => {
   const { app } = setup();
   // @ts-expect-error wrong input type
-  await expect(app.run(items.add, { name: 1 })).rejects.toMatchObject({ kind: "invalid", code: "items.add.invalid_input" });
+  await expect(app.run(items.add, { name: 1 })).rejects.toMatchObject({ kind: "invalid", code: "items.add.invalidInput" });
 });
 
 test("run options: { scope } changes who is calling for that call, and checks see it", async () => {
@@ -30,16 +30,16 @@ test("bad input on a nested run is a bug in your code (plain Error), not the cal
   const outer = mutation({ input: z.object({}), handler: async ({ run }) => run(add, { name: "" }) });
   const r = createRegistry<Scope>({ modules: { items, log, o: { outer } }, database: { adapter: memoryDatabase() }, services: { log: [] } });
   const err = await r.as({ actor: "a", locale: "es" }).run(outer, {}).catch((e: unknown) => e);
-  expect(isDomainError(err)).toBe(false);
+  expect(isAppError(err)).toBe(false);
   expect(err).toHaveProperty("message", expect.stringMatching(/items\.add was run with invalid input/));
 });
 
 test("output schema is enforced", async () => {
   const { app } = setup();
   expect(await app.run(items.typed, { n: 2 })).toEqual({ doubled: 4 });
-  // invalid output is a bug in our code, not a bad request: a plain Error (→ 500), never a DomainError (→ 400)
+  // invalid output is a bug in our code, not a bad request: a plain Error (→ 500), never a AppError (→ 400)
   const err = await app.run(items.typed, { n: 50 }).catch((e: unknown) => e);
-  expect(isDomainError(err)).toBe(false);
+  expect(isAppError(err)).toBe(false);
   expect(err).toHaveProperty("message", expect.stringMatching(/items\.typed output is invalid/));
 });
 
@@ -151,8 +151,8 @@ test("a private function (its index doesn't export it) runs through ctx.run as p
   await expect(createRegistry<Scope>({ modules: { x: { viaAction } } }).as({ actor: "ana", locale: "es" }).run(viaAction)).rejects.toThrow(/Mutations need a database/);
 });
 
-test("ctx.error raises its module's errors: code from the export, its kind, details its schema keeps, a message", async () => {
-  const notPending = error({ details: z.object({ status: z.string() }), message: (d) => `It's ${d.status}` });
+test("ctx.error raises its module's errors: code from the export, its kind, details its schema keeps, a message, where", async () => {
+  const notPending = error({ details: z.object({ status: z.string() }), message: "It's $status, not pending" });
   const slugTaken = error({ kind: "conflict" });
   const fails = query({
     input: z.object({ kind: z.enum(["reject", "conflict", "notFound", "deny", "badDetails"]) }),
@@ -166,15 +166,15 @@ test("ctx.error raises its module's errors: code from the export, its kind, deta
     },
   });
   const app = createRegistry<Scope>({ modules: { bookings: { fails, notPending, slugTaken } } }).as({ actor: "a", locale: "es" });
-  const caught = (kind: "reject" | "conflict" | "notFound" | "deny" | "badDetails") => app.run(fails, { kind }).catch((e: DomainError) => e);
+  const caught = (kind: "reject" | "conflict" | "notFound" | "deny" | "badDetails") => app.run(fails, { kind }).catch((e: AppError) => e);
   const rejected = await caught("reject");
-  expect([rejected.kind, rejected.code, rejected.details, rejected.message]).toEqual(["rejected", "bookings.notPending", { status: "done" }, `bookings.notPending: It's done {"status":"done"}`]);
-  expect([isDomainError(rejected, notPending), isDomainError(rejected, slugTaken), isDomainError(rejected, "bookings.*"), isDomainError(rejected, "slots.*")]).toEqual([true, false, true, false]);
-  expect([(await caught("conflict")).kind, (await caught("conflict")).code]).toEqual(["conflict", "bookings.slugTaken"]);
-  expect([(await caught("notFound")).kind, (await caught("notFound")).code]).toEqual(["not_found", "bookings.not_found"]);
+  expect([rejected.kind, rejected.code, rejected.details, rejected.message, rejected.trail]).toEqual(["rejected", "bookings.notPending", { status: "done" }, "It's done, not pending", ["bookings.fails"]]);
+  expect([notPending.is(rejected), slugTaken.is(rejected), isAppError(rejected)]).toEqual([true, false, true]);
+  expect([(await caught("conflict")).kind, (await caught("conflict")).code, (await caught("conflict")).message]).toEqual(["conflict", "bookings.slugTaken", "bookings.slugTaken"]); // no message: its code
+  expect([(await caught("notFound")).kind, (await caught("notFound")).code]).toEqual(["not_found", "bookings.notFound"]);
   expect([(await caught("deny")).kind, (await caught("deny")).code]).toEqual(["forbidden", "bookings.fails.forbidden"]);
   const bad = await caught("badDetails"); // a bug in the code that raised it, not the caller's refusal
-  expect(isDomainError(bad)).toBe(false);
+  expect(isAppError(bad)).toBe(false);
   expect(bad).toHaveProperty("message", expect.stringContaining("bookings.notPending was raised with invalid details"));
 });
 
@@ -194,11 +194,33 @@ test("another module's error passes through run unchanged, and an action can cat
   const tryTake = action({
     input: z.object({}),
     async handler({ run }) {
-      try { return await run(take, {}); } catch (e) { if (isDomainError(e, "slots.taken")) return "fallback"; throw e; }
+      try { return await run(take, {}); } catch (e) { if (taken.is(e)) return "fallback"; throw e; }
     },
   });
   const app = createRegistry<Scope>({ modules: { slots: { take, taken }, booking: { tryTake } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" });
   expect(await app.run(tryTake, {})).toEqual("fallback");
+});
+
+test("caller.try: the value, or an expected failure as a value with its code and details; anything else still throws", async () => {
+  const minNights = error({ id: "tooShort", details: z.object({ min: z.number() }), message: "Stay at least $min nights" });
+  const book = mutation({
+    input: z.object({ nights: z.number() }),
+    async handler(ctx, { nights }) {
+      if (nights === 0) throw new Error("db down");
+      if (nights < 3) throw ctx.error(minNights, { min: 3 });
+      return { nights };
+    },
+  });
+  const app = createRegistry<Scope>({ modules: { bookings: { book, minNights } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" });
+  expect(await app.try(book, { nights: 4 })).toEqual({ ok: true, value: { nights: 4 } });
+  const refused = await app.try(book, { nights: 1 });
+  expect(refused.ok).toBe(false);
+  if (!refused.ok) {
+    expect([refused.error.code, refused.error.message, refused.error.details]).toEqual(["bookings.tooShort", "Stay at least 3 nights", { min: 3 }]); // id keeps the code
+  }
+  const bad = await app.try(book, { nights: "x" } as unknown as { nights: number }); // bad input is expected too: the caller's mistake
+  expect(!bad.ok && [bad.error.kind, bad.error.code]).toEqual(["invalid", "bookings.book.invalidInput"]);
+  await expect(app.try(book, { nights: 0 })).rejects.toThrow("db down");
 });
 
 test("long-lived process: concurrent requests never see each other's scope", async () => {

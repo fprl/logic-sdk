@@ -1,7 +1,7 @@
 // The public types (re-exported from index.ts), the helper types the core shares, and the two symbols that brand
 // definitions and hide the registry's internals.
 import type { StandardSchemaV1 } from "@standard-schema/spec";
-import type { DomainError, ErrorKind } from "./errors.ts";
+import type { AppError, ErrorKind } from "./errors.ts";
 
 /* ────────────────────────────────────────────────────────────────────────────
  * Types
@@ -131,56 +131,43 @@ export type FnIn<F> = F extends Fn<Kind, infer I, unknown> ? I : never;
 /** What a function returns. */
 export type FnOut<F> = F extends Fn<Kind, unknown, infer O> ? O : never;
 
-/** `I`: what `emit` takes. `O`: what listeners receive (after the payload schema's transforms and defaults). */
-/** A refusal kind an app's error can have. `invalid` is the library's own: bad input. */
-export type RefusalKind = Exclude<ErrorKind, "invalid">;
-
 /**
- * An expected failure your module defines with `error(...)`, raised with `throw ctx.error(def, details)`. Its code
- * is `"<module>.<export>"`, given by the registry like an event's id.
+ * An expected failure a module defines with `error({...})`, raised with `throw ctx.error(def, details)`. Its code is
+ * `"<module>.<export>"`, or `"<module>.<id>"`, given by the registry like an event's id.
  */
-export interface ErrorDef<I = undefined, O = I> {
+export interface ErrorDef<I = undefined, O = I, Id extends string | undefined = undefined> {
   readonly [BRAND]: "error";
   readonly kind: "error";
-  /** An error's code is always its export name, so the types know it: no `id` to override. */
-  readonly id?: undefined;
+  /** Its local id when it isn't the export name: set it before you rename the export, so its code stays. */
+  readonly id?: Id;
   /** What it means to a caller (default `"rejected"`): integrations answer by it, and jobs retry a `"conflict"`. */
-  readonly errorKind: RefusalKind;
+  readonly errorKind: Exclude<ErrorKind, "invalid">;
   /** Its details' schema: checked when raised, and only what it keeps leaves. */
   readonly details?: Schema;
-  /** A default message, for logs and AI models: the app translates its own for people. */
+  /** Its message, from its details: `"Stay at least $min nights"`, or a function of them. Default: its code. */
   readonly message?: string | ((details: O) => string);
+  /** Yours, and integrations' (`meta.<name>`): anything about this error that isn't its contract. */
+  readonly meta?: Readonly<Record<string, unknown>>;
+  /** Whether `e` was raised from this error, with its details typed: `if (minNights.is(e)) e.details.min`. */
+  is(e: unknown): e is AppError<string, O>;
   readonly [types]?: { input: I; details: O };
 }
 
-/**
- * Register your registry once, so error codes are typed everywhere, client code included:
- * `declare module "logic-sdk" { interface Register { registry: typeof registry } }`.
- */
-export interface Register {}
-type RegisteredMods = Register extends { registry: Registry<any, infer M, any, any> } ? M : never;
-type ErrorEntries<Mods> = {
-  [M in keyof Mods & string]: { [N in keyof Mods[M] & string]: Mods[M][N] extends ErrorDef<any, infer O> ? [`${M}.${N}`, O] : never }[keyof Mods[M] & string];
+/** Every error a registry's modules define, as the `AppError` it raises, code included. */
+type DefinedErrors<Mods> = {
+  [M in keyof Mods & string]: {
+    [N in keyof Mods[M] & string]: Mods[M][N] extends ErrorDef<any, infer O, infer Id> ? AppError<`${M}.${Id extends string ? Id : N}`, O> : never;
+  }[keyof Mods[M] & string];
 }[keyof Mods & string];
-/** Each error a registry's modules define, code → details: `{ "bookings.minNights": { min: number } }`. */
-export type ErrorDetailsOf<R> = R extends Registry<any, infer Mods, any, any> ? { [E in ErrorEntries<Mods> as E[0]]: E[1] } : never;
-/** The code of each error a registry's modules define: `"bookings.minNights" | …`. */
-export type ErrorCode<R> = keyof ErrorDetailsOf<R> & string;
-/**
- * One message per error, checked complete: `const messages = { "bookings.minNights": (d) => … } satisfies
- * Messages<typeof registry>`. A new error without one is a type error. The built-in ones (`not_found`, `forbidden`,
- * bad input) are per function: map them by `kind`.
- */
-export type Messages<R, T = string> = { [C in ErrorCode<R>]: (details: ErrorDetailsOf<R>[C]) => T };
+/** The library's own: a refused policy and bad input name the function, not found names the module. */
+type BuiltinErrors =
+  | AppError<`${string}.forbidden`, undefined>
+  | AppError<`${string}.invalidInput`, { issues: { message: string; path?: PropertyKey[] }[] }>
+  | AppError<`${string}.notFound`, undefined>;
+/** What a refused call gives back: one of the registry's errors (typed by its code), or a built-in. */
+export type AppErrorOf<Mods> = DefinedErrors<Mods> | BuiltinErrors;
 
-type RegisteredDetails = { [E in ErrorEntries<RegisteredMods> as E[0]]: E[1] };
-type RegisteredCode = keyof RegisteredDetails & string;
-/** What `isDomainError` takes as a code: one (`"bookings.minNights"`) or a module's (`"bookings.*"`). Any string until you register. */
-export type CodePattern = [RegisteredMods] extends [never] ? string : RegisteredCode | `${RegisteredCode extends `${infer M}.${string}` ? M : never}.*`;
-type Matching<P> = P extends `${infer M}.*` ? Extract<RegisteredCode, `${M}.${string}`> : Extract<P, RegisteredCode>;
-/** The error a code or a module's codes stand for, with its details. */
-export type DomainErrorFor<P> = [RegisteredMods] extends [never] ? DomainError : { [C in Matching<P>]: DomainError<RegisteredDetails[C], C> }[Matching<P>];
-
+/** `I`: what `emit` takes. `O`: what listeners receive (after the payload schema's transforms and defaults). */
 export interface EventDef<I = unknown, O = I> {
   readonly [BRAND]: "event";
   readonly kind: "event";
@@ -293,8 +280,8 @@ export interface Cron<C extends Config = any> extends FromInit<C> {
   readonly meta?: Readonly<Record<string, unknown>>;
   readonly handler: (ctx: never) => Promise<unknown>;
   /** Runs once its last try has failed: `(ctx, error)`. */
-  /** Whether a failed try is tried again (while attempts are left). Default: `defaultRetry`. */
-  readonly retry?: (error: unknown) => boolean;
+  /** Which of the app's errors are worth another try (while attempts are left). Default: a `conflict`. */
+  readonly retry?: (error: AppError) => boolean;
   readonly failed?: (ctx: never, error: unknown) => Promise<unknown>;
 }
 
@@ -364,8 +351,8 @@ export interface Listener<O = unknown, C extends Config = any> extends FromInit<
   readonly meta?: Readonly<Record<string, unknown>>;
   readonly handler: (ctx: never, payload: O) => Promise<unknown>;
   /** Runs once its last try has failed: `(ctx, payload, error)`. */
-  /** Whether a failed try is tried again (while attempts are left). Default: `defaultRetry`. */
-  readonly retry?: (error: unknown) => boolean;
+  /** Which of the app's errors are worth another try (while attempts are left). Default: a `conflict`. */
+  readonly retry?: (error: AppError) => boolean;
   readonly failed?: (ctx: never, payload: O, error: unknown) => Promise<unknown>;
 }
 
@@ -395,11 +382,11 @@ type Run<Allowed extends Kind, S> = <F extends Fn<Allowed>>(fn: F, ...args: RunA
  */
 export interface RaiseError {
   /** One of this module's errors, with its details (checked against its schema). Code: `"<module>.<export>"`. */
-  <I, O>(error: ErrorDef<I, O>, ...details: [I] extends [undefined] ? [] : [details: NoInfer<I>]): DomainError<O>;
-  /** It doesn't exist, or isn't visible in this scope. Code: `"<module>.not_found"`. */
-  notFound(): DomainError;
+  <I, O, Id extends string | undefined>(error: ErrorDef<I, O, Id>, ...details: [I] extends [undefined] ? [] : [details: NoInfer<I>]): AppError<string, O>;
+  /** It doesn't exist, or isn't visible in this scope. Code: `"<module>.notFound"`. */
+  notFound(): AppError;
   /** The caller is known but may not do this. Code: `"<module>.<function>.forbidden"`, or `"<module>.forbidden"` in an unnamed private function. */
-  deny(): DomainError;
+  deny(): AppError;
 }
 interface BaseCtx<C extends Config, S> {
   scope: S;
@@ -868,10 +855,16 @@ export interface RegistryOptions<Mods extends Record<string, object>> {
 }
 
 /** A registry bound to who is calling: `const caller = registry.as(scope)`. */
-export interface Caller<S extends object = object> {
+export interface Caller<S extends object = object, E = AppError> {
   readonly scope: S;
   /** Run any function as this caller: `await caller.run(bookings.cancel, input, { signal: request.signal })`. */
   run<F extends Fn>(fn: F, ...args: RunArgs<F, S>): Promise<FnOut<F>>;
+  /**
+   * Run it, and get a refusal back instead of a throw: `{ ok: true, value }` or `{ ok: false, error }`, the error typed
+   * by its code (`switch (r.error.code)`). Only expected failures (`AppError`) come back; anything else still throws.
+   * Handle what you need, and end with `default: throw r.error`, or a refusal you didn't handle is lost.
+   */
+  try<F extends Fn>(fn: F, ...args: RunArgs<F, S>): Promise<{ ok: true; value: FnOut<F> } | { ok: false; error: E }>;
 }
 
 export interface Registered {
@@ -908,7 +901,7 @@ export interface RegisteredListener extends Registered {
   event: EventDef;
 }
 export interface RegisteredError extends Registered {
-  error: ErrorDef<any, any>;
+  error: ErrorDef<any, any, any>;
 }
 export interface RegisteredCron extends Registered {
   cron: Cron;
@@ -971,9 +964,9 @@ export interface Jobs {
  * What `createRegistry` returns. `Cf` is your config's type, so tests can override parts of it; `Sv` your services',
  * so tests swap them by name.
  */
-export interface Registry<S extends object = object, Mods extends Record<string, object> = Record<string, object>, Cf = unknown, Sv = unknown> {
+export interface Registry<S extends object = object, Mods extends Record<string, object> = Record<string, object>, Cf = unknown, Sv = unknown, E = AppError> {
   /** Bind who is calling, once per request, job or test: `const caller = registry.as(scope)`. */
-  as(scope: S): Caller<S>;
+  as(scope: S): Caller<S, E>;
   /** Everything you registered, with ids. Adapters and plugins read this. */
   readonly definitions: {
     readonly functions: readonly RegisteredFn[];
@@ -989,7 +982,7 @@ export interface Registry<S extends object = object, Mods extends Record<string,
   /** @internal used by `logic-sdk/testing` */
   readonly [INTERNAL]: {
     options: RegistryOptions<Mods>;
-    derive(more: Overrides): Registry<S, Mods, Cf, Sv>;
+    derive(more: Overrides): Registry<S, Mods, Cf, Sv, E>;
     /** Type only: the services, so `createTestRegistry` checks the ones a test swaps. */
     readonly services?: Sv;
     /**

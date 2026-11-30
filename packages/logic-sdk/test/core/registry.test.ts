@@ -1,7 +1,7 @@
 // The registry: ids, guards, wrap and meta.
 import { z } from "zod";
 import { expect, test } from "bun:test";
-import { createRegistry, init, type Call, type Delivery, type DomainError } from "../../src/index.ts";
+import { createRegistry, init, type Call, type Delivery, type AppError } from "../../src/index.ts";
 import { add, deliveriesIn, event, items, listener, mutation, query, regSetup, setup, type Scope } from "../support/app.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
@@ -31,7 +31,7 @@ test("guards: unregistered functions and missing database", async () => {
 
 test("wrap sees calls that fail validation or authorization (audit trails include denials)", async () => {
   const calls: string[] = [];
-  const { d } = regSetup({ wrap: async (c, next) => { try { return await next(); } catch (e) { calls.push(`${c.id}:${(e as DomainError).kind}`); throw e; } } });
+  const { d } = regSetup({ wrap: async (c, next) => { try { return await next(); } catch (e) { calls.push(`${c.id}:${(e as AppError).kind}`); throw e; } } });
   await expect(d.as({ actor: null, locale: "es" }).run(add, { name: "x" })).rejects.toThrow();
   // @ts-expect-error invalid on purpose
   await expect(d.as({ actor: "a", locale: "es" }).run(add, { name: 1 })).rejects.toThrow();

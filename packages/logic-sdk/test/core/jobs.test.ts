@@ -1,7 +1,7 @@
 // Jobs: what an adapter is handed, registry.jobs.run's tries, jobs.scope.
 import { z } from "zod";
 import { expect, test } from "bun:test";
-import { createRegistry, defaultRetry, init, inProcess, isDomainError, type Delivery, type FailedJobs, type FailureInfo, type Job, type JobsAdapter } from "../../src/index.ts";
+import { createRegistry, init, inProcess, type Delivery, type FailedJobs, type FailureInfo, type Job, type JobsAdapter } from "../../src/index.ts";
 import { cron, deliveriesIn, error, event, inline, items, listener, mutation, retrying, setup, system, type Scope } from "../support/app.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
@@ -215,25 +215,28 @@ test("jobs.scope: store without load throws; load returning undefined retries in
   await expect(r.jobs.run(job)).rejects.toThrow(/load returned undefined for x\.react@e\. Return the scope, or null to discard/);
 });
 
-test("retry: a listener or cron says which failures heal on a retry, over the default (the unexpected, and a conflict)", async () => {
-  const locked = error(); // rejected: the default fails it at once
+test("retry: a listener or cron names which of the app's errors heal on a retry; anything unexpected is always retried", async () => {
+  const locked = error(); // rejected: by default it fails the job at once
+  const nope = error();
+  const busy = error({ kind: "conflict" }); // a conflict: retried by default
   const happened = event({ payload: z.object({ kind: z.string() }) });
   const react = listener({
     event: () => happened,
     attempts: 3,
-    retry: (e) => isDomainError(e, locked) || (defaultRetry(e) && !(e instanceof Error && e.message === "permanent")),
+    retry: (e) => locked.is(e),
     async handler(ctx, { kind }) {
       if (kind === "locked") throw ctx.error(locked);
+      if (kind === "nope") throw ctx.error(nope);
       throw new Error(kind);
     },
   });
-  const nightly = cron({ schedule: "0 3 * * *", scope: system, attempts: 3, retry: () => false, async handler() { throw new Error("smtp down"); } });
-  const r = createRegistry<Scope>({ modules: { x: { happened, react, locked, nightly } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: () => {} });
+  const nightly = cron({ schedule: "0 3 * * *", scope: system, attempts: 3, retry: () => false, async handler(ctx) { throw ctx.error(busy); } });
+  const r = createRegistry<Scope>({ modules: { x: { happened, react, locked, nope, busy, nightly } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: () => {} });
   const job = (kind: string) => ({ kind: "delivery" as const, id: `x.react@${kind}`, listener: "x.react", envelope: { id: kind, name: "x.happened", payload: { kind }, scope: { actor: "a", locale: "es" }, occurredAt: "", depth: 1 }, attempts: 3 });
 
   await expect(r.jobs.run(job("locked"), { attempt: 1 })).rejects.toThrow("x.locked"); // named: retried
-  await expect(r.jobs.run(job("flaky"), { attempt: 1 })).rejects.toThrow("flaky"); // the default still applies
-  expect(await r.jobs.run(job("permanent"), { attempt: 1 })).toEqual("failed"); // excluded: fails at once
+  expect(await r.jobs.run(job("nope"), { attempt: 1 })).toEqual("failed"); // not named: fails at once
+  await expect(r.jobs.run(job("flaky"), { attempt: 1 })).rejects.toThrow("flaky"); // unexpected: always retried
   const tonight = { kind: "cron" as const, id: "x.nightly@20261124T0300Z", cron: "x.nightly", scheduledAt: "2026-11-24T03:00:00.000Z", attempts: 3 };
-  expect(await r.jobs.run(tonight, { attempt: 1 })).toEqual("failed"); // the cron's own rule
+  expect(await r.jobs.run(tonight, { attempt: 1 })).toEqual("failed"); // its own rule over the conflict default
 });

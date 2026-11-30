@@ -14,7 +14,7 @@ export async function findOrder(ctx: QueryCtx & { scope: SignedIn }, id: string)
     .select()
     .from(orders)
     .where(and(eq(orders.id, id), visibleTo(ctx.scope.user)));
-  if (!order) throw ctx.error.notFound(); // "orders.not_found"
+  if (!order) throw ctx.error.notFound(); // "orders.notFound"
   return order;
 }
 

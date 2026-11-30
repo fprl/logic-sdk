@@ -1,6 +1,6 @@
 import { ORPCError, os, type DecoratedProcedure } from "@orpc/server";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
-import { isDomainError, type ErrorKind } from "../core/errors.ts";
+import { isAppError, type ErrorKind } from "../core/errors.ts";
 import type { Caller, Fn, Kind, PublishableFn, ScopeOfFn } from "../core/types.ts";
 
 /** oRPC context a procedure expects: bind who is calling per request, in your handler or middleware. */
@@ -40,7 +40,7 @@ export function toORPCProcedure<F extends PublishableFn>(fn: F): ProcedureOf<F> 
     try {
       return await context.caller.run(fn, input, { signal });
     } catch (e) {
-      if (isDomainError(e)) throw new ORPCError(orpcCodeOf[e.kind], { message: e.code, data: { kind: e.kind, code: e.code, details: e.details } });
+      if (isAppError(e)) throw new ORPCError(orpcCodeOf[e.kind], { message: e.message, data: { kind: e.kind, code: e.code, details: e.details } });
       throw e;
     }
   }) as ProcedureOf<F>; // SAFETY: the same procedure, typed from the function: its input, output and init's scope

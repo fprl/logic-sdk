@@ -12,7 +12,7 @@ type Row = typeof bookings.$inferSelect;
 /** Every read goes through the account: another account's booking is "not found", never "forbidden". */
 export async function findBooking(ctx: QueryCtx, id: string) {
   const [b] = await ctx.db.select().from(bookings).where(and(eq(bookings.accountId, ctx.scope.accountId), eq(bookings.id, id)));
-  if (!b) throw ctx.error.notFound(); // "bookings.not_found"
+  if (!b) throw ctx.error.notFound(); // "bookings.notFound"
   return b;
 }
 

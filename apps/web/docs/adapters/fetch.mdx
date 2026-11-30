@@ -1,6 +1,6 @@
 ---
 title: HTTP routes
-description: Your own routes call your functions; toResponse turns a domain error into its status.
+description: Your own routes call your functions; toResponse turns an app error into its status.
 ---
 
 Write routes the way your framework does, and call the function from them. Your routes are your API surface: a function no route calls isn't reachable over HTTP.
@@ -18,9 +18,9 @@ app.post("/orders", async (c) => {
 });
 ```
 
-- **`toResponse(error)` handles domain errors:** `{ "error": { "kind", "code", "details" } }`, with the status from the table below.
+- **`toResponse(error)` handles app errors:** `{ "error": { "kind", "code", "message", "details" } }`, with the status from the table below.
 - **Anything else is thrown again,** so your framework makes the 500 and logs it, and the message never reaches the client. Hono's default handler answers a plain `Internal Server Error` and logs the error.
-- **Or once, for every route:** `app.onError((e, c) => (isDomainError(e) ? toResponse(e) : c.text("Internal Server Error", 500)))`.
+- **Or once, for every route:** `app.onError((e, c) => (isAppError(e) ? toResponse(e) : c.text("Internal Server Error", 500)))`.
 - **The caller is the request's:** build it in a middleware, `registry.as(await scopeFrom(c.req.raw))`, and keep the scope's policies doing the deciding. A function with `authorize` checks it on every call, from a route too.
 
 Elsewhere, check what your framework sends for an uncaught error before you rely on it. In a Next.js route handler, say it yourself:
@@ -32,7 +32,7 @@ export async function POST(request: Request) {
     const caller = registry.as(await scopeFrom(request));
     return Response.json(await caller.run(orders.place, await request.json()), { status: 201 });
   } catch (e) {
-    if (isDomainError(e)) return toResponse(e);
+    if (isAppError(e)) return toResponse(e);
     console.error(e);
     return Response.json({ error: { kind: "internal" } }, { status: 500 });
   }

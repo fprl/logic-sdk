@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
-import type { CodePattern, DomainErrorFor, ErrorDef } from "./types.ts";
+import type { ErrorDef } from "./types.ts";
 
 /* ────────────────────────────────────────────────────────────────────────────
  * Errors
@@ -8,47 +8,39 @@ import type { CodePattern, DomainErrorFor, ErrorDef } from "./types.ts";
 export type ErrorKind = "invalid" | "unauthenticated" | "forbidden" | "not_found" | "conflict" | "rejected";
 
 /**
- * An expected failure: a `kind` (a small fixed set), a namespaced `code` and optional `details`. No HTTP here;
- * adapters map kinds to statuses. Anything else thrown (including invalid output or event payloads, which are
- * bugs) is unexpected: adapters answer 500 and report it.
+ * An expected failure: a `kind` (a small fixed set), a namespaced `code` and its `details`. No HTTP here; adapters map
+ * kinds to statuses. Anything else thrown (including invalid output or event payloads, which are bugs) is unexpected:
+ * adapters answer 500 and report it.
  */
-export class DomainError<D = unknown, C extends string = string> extends Error {
+export class AppError<C extends string = string, D = unknown> extends Error {
   readonly kind: ErrorKind;
   readonly code: C;
   readonly details: D;
-  /** The `error(...)` it was raised from. Absent for the built-in ones: `notFound()`, `deny()`, bad input. */
-  readonly definition: ErrorDef<any, any> | undefined;
-  constructor(kind: ErrorKind, code: C, details?: D, options: { message?: string; definition?: ErrorDef<any, any> } = {}) {
-    // logs and AI tool errors show only the message: the code leads it, then the defined message, then the details
-    super(`${code}${options.message === undefined ? "" : `: ${options.message}`}${details === undefined ? "" : ` ${JSON.stringify(details)}`}`);
-    this.name = "DomainError";
+  /** The `error(...)` it was raised from: what `.is()` checks. Absent for the built-in ones (not found, forbidden, bad input). */
+  readonly definition: ErrorDef<any, any, any> | undefined;
+  /** Where it was raised: the call path, outermost first (`["bookings.confirm", "availability.hold"]`). */
+  readonly trail: readonly string[];
+  constructor(kind: ErrorKind, code: C, details?: D, options: { message?: string; definition?: ErrorDef<any, any, any>; trail?: readonly string[] } = {}) {
+    super(options.message ?? code);
+    this.name = "AppError";
     this.kind = kind;
     this.code = code;
     this.details = details as D;
     this.definition = options.definition;
+    this.trail = options.trail ?? [];
   }
 }
 
-/**
- * `isDomainError(e)`; with the error itself, `isDomainError(e, bookings.minNights)`; or with its code, a module's
- * (`"bookings.*"`) or one (`"bookings.minNights"`), typed once you register your registry. Each narrows `details`.
- */
-export function isDomainError(e: unknown): e is DomainError;
-export function isDomainError<I, O>(e: unknown, error: ErrorDef<I, O>): e is DomainError<O>;
-export function isDomainError<const P extends CodePattern>(e: unknown, code: P): e is DomainErrorFor<P>;
-export function isDomainError(e: unknown, match?: string | ErrorDef<any, any>): boolean {
-  if (!(e instanceof DomainError)) return false;
-  if (match === undefined) return true;
-  if (typeof match !== "string") return e.definition === match;
-  return match.endsWith(".*") ? e.code.startsWith(match.slice(0, -1)) : e.code === match;
-}
+/** Whether it's an expected failure (`AppError`) rather than a bug. To check for one in particular: `minNights.is(e)`. */
+export const isAppError = (e: unknown): e is AppError => e instanceof AppError;
 
-/**
- * Whether a job tries again after a failed try, unless its listener or cron says otherwise: anything unexpected yes,
- * a domain error only a `conflict` (someone got there first). Build on it in `retry`:
- * `retry: (e) => isDomainError(e, stock.locked) || defaultRetry(e)`.
- */
-export const defaultRetry = (error: unknown): boolean => !(error instanceof DomainError) || error.kind === "conflict";
+/** An error's message from its definition: `"Stay at least $min nights"` takes `details.min`. */
+export const messageOf = (message: string | ((details: any) => string) | undefined, details: unknown, code: string): string => {
+  if (typeof message === "function") return message(details);
+  if (message === undefined) return code;
+  const values = (details ?? {}) as Record<string, unknown>;
+  return message.replace(/\$([A-Za-z_][A-Za-z0-9_]*)/g, (whole, key: string) => (key in values ? String(values[key]) : whole));
+};
 
 /** The module part of an id: "bookings" for "bookings.confirm". */
 export const moduleOf = (id: string) => id.slice(0, id.indexOf("."));
@@ -77,7 +69,7 @@ export class CaughtNestedFailure extends Error {}
  * Throw where there's no valid session, outside your functions (a route, a middleware): `toResponse` makes it a 401.
  * Inside a function, a policy answers instead (a scope with no actor, then `forbidden`).
  */
-export const unauthenticated = (code = "unauthenticated", details?: unknown) => new DomainError("unauthenticated", code, details);
+export const unauthenticated = (code = "unauthenticated", details?: unknown) => new AppError("unauthenticated", code, details);
 
 /**
  * An error and the ones it wraps (`cause`), six deep at most: a driver's error usually arrives wrapped by the ORM,

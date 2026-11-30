@@ -1,4 +1,4 @@
-import { CaughtNestedFailure, describeIssues, DomainError, forbiddenOf, moduleOf, PRIVATE } from "./errors.ts";
+import { AppError, CaughtNestedFailure, describeIssues, forbiddenOf, messageOf, moduleOf, PRIVATE, type ErrorKind } from "./errors.ts";
 import { inProcess, runsNow } from "./in-process.ts";
 import { ADAPTERS, deliveryOf, isPlainObject, makeJobs, replaceKeyOf, workersOf } from "./jobs.ts";
 import { assertTimeZone, parseSchedule } from "./schedule.ts";
@@ -35,8 +35,8 @@ import type {
   Overrides,
   OwnModules,
   QueryCtx,
+  AppErrorOf,
   RaiseError,
-  RefusalKind,
   RegisteredCron,
   RegisteredError,
   RegisteredEvent,
@@ -65,6 +65,16 @@ type TypedOptions<C extends Config, Mods extends Record<string, object>, T> = Om
   ({} extends ConfigOf<C> ? { config?: ConfigOf<C> } : { config: ConfigOf<C> }) &
   ([DbOf<C>] extends [never] ? { database?: undefined } : { database: DatabaseOptions<DatabaseAdapter<unknown, DbOf<C>>> }) &
   { modules: OwnModules<C, Mods> };
+
+/** `caller.try`: the value, or the expected failure as a value. Anything unexpected still throws. */
+export async function tryRun<T>(run: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: AppError }> {
+  try {
+    return { ok: true, value: await run() };
+  } catch (error) {
+    if (error instanceof AppError) return { ok: false, error };
+    throw error;
+  }
+}
 
 /**
  * An error's details as its schema keeps them, checked where it's raised. Sync, since `throw ctx.error(...)` is: an
@@ -97,7 +107,7 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
   return {
     /** Create the registry once at startup: `createRegistry({ modules, database, services })`. */
     createRegistry: <const Mods extends Record<string, object>, T = ScopeOf<C>>(options: TypedOptions<C, Mods, T>) =>
-      build<ScopeOf<C>, Mods, ConfigOf<C>, ServicesOf<C>>(options as RegistryOptions<Mods>, {}), // meta in wrap is typed by CallMetaOf<C>; the values come from typed defs
+      build<ScopeOf<C>, Mods, ConfigOf<C>, ServicesOf<C>, AppErrorOf<Mods>>(options as RegistryOptions<Mods>, {}), // meta in wrap is typed by CallMetaOf<C>; the values come from typed defs
     /** Reads data. Can run other queries. No writes, no events, no services. */
     query: make("query") as Constructor<C, "query">,
     /** Changes data inside one transaction. Can run queries and mutations (same transaction) and emit events. */
@@ -119,17 +129,35 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
      * raised with `throw ctx.error(minNights, { min: 3 })`. Its code is `"<module>.<export>"`. Export it from the
      * module's index, like an event, so the registry knows it.
      */
-    error: <S extends Schema | undefined = undefined>(
+    error: <S extends Schema | undefined = undefined, const Id extends string | undefined = undefined>(
       def: {
+        /**
+         * Its local id, when it isn't the export name: `id: "taken"` in `agents` is `agents.taken`. Set it before you
+         * rename the export, so a code your callers depend on stays.
+         */
+        id?: Id;
         /** What it means to a caller. Default `"rejected"`: a rule said no, and trying again won't help. */
-        kind?: RefusalKind;
+        kind?: Exclude<ErrorKind, "invalid">;
         /** Its details' schema: checked when raised, and only what it keeps leaves your server. */
         details?: S;
-        /** A default message, in your logs and what an AI model reads. People get your app's translated one. */
+        /** Its message: `"Stay at least $min nights"` takes `details.min`, or a function of the details. Default: its code. */
         message?: string | ((details: S extends Schema ? Out<S> : undefined) => string);
+        /** Yours, and integrations' (`meta.<name>`). */
+        meta?: Readonly<Record<string, unknown>>;
       } = {},
-    ): ErrorDef<S extends Schema ? In<S> : undefined, S extends Schema ? Out<S> : undefined> =>
-      Object.freeze({ [BRAND]: "error" as const, kind: "error" as const, errorKind: def.kind ?? "rejected", details: def.details, message: def.message }) as never,
+    ): ErrorDef<S extends Schema ? In<S> : undefined, S extends Schema ? Out<S> : undefined, Id> => {
+      const definition: ErrorDef<any, any, any> = Object.freeze({
+        [BRAND]: "error" as const,
+        kind: "error" as const,
+        id: def.id,
+        errorKind: def.kind ?? "rejected",
+        details: def.details,
+        message: def.message,
+        meta: def.meta,
+        is: (e: unknown): e is AppError => e instanceof AppError && e.definition === definition,
+      });
+      return definition;
+    },
     /**
      * Work on a schedule, as `scope` (a cron has no caller): a handler, like a listener's, run when the clock says. Export
      * it from a module and call `registry.jobs.tick()` every minute (or from your platform's cron trigger). Must be
@@ -204,11 +232,10 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
       meta?: ListenerMetaOf<C>;
       handler: (ctx: ListenerCtx<C, O>, payload: O) => Promise<unknown>;
       /**
-       * Whether a failed try is tried again, while `attempts` are left: `(error) => boolean`. Default `defaultRetry`:
-       * anything unexpected, and a `conflict`. Name what else heals on retry, or what never does:
-       * `retry: (e) => isDomainError(e, stock.locked) || defaultRetry(e)`.
+       * Which of the app's errors are worth another try, while `attempts` are left: `retry: (e) => stock.locked.is(e)`.
+       * Default: a `conflict` (someone got there first). Anything unexpected is always tried again.
        */
-      retry?: (error: unknown) => boolean;
+      retry?: (error: AppError) => boolean;
       /**
        * Runs once its last try has failed, with the handler's ctx and payload, and the error: undo or flag what the
        * handler started (`await ctx.run(orders.flagReceipt, { orderId })`). Not in a transaction: run mutations. At most
@@ -251,8 +278,8 @@ type CronDef<C extends Config, Sc> = {
   meta?: ListenerMetaOf<C>;
   /** The work, like a listener's handler: an action's ctx, plus `ctx.cron` (`scheduledAt`, `attempt`). */
   handler: (ctx: CronCtx<C, Sc>) => Promise<unknown>;
-  /** Whether a failed try is tried again, like a listener's `retry`. Default `defaultRetry`. */
-  retry?: (error: unknown) => boolean;
+  /** Which of the app's errors are worth another try, like a listener's `retry`. Default: a `conflict`. */
+  retry?: (error: AppError) => boolean;
   /** Runs once its last try has failed, like a listener's `failed`: the handler's ctx, and the error. */
   failed?: (ctx: CronCtx<C, Sc>, error: unknown) => Promise<unknown>;
 };
@@ -412,10 +439,10 @@ export function describeModules(modules: Record<string, object>) {
   return { ids, functions, events, listeners, crons, errors };
 }
 
-function build<S extends object, Mods extends Record<string, object>, Cf = unknown, Sv = unknown>(
+function build<S extends object, Mods extends Record<string, object>, Cf = unknown, Sv = unknown, E = AppError>(
   options: RegistryOptions<Mods>,
   o: Overrides,
-): Registry<S, Mods, Cf, Sv> {
+): Registry<S, Mods, Cf, Sv, E> {
   const { ids, functions, events, listeners, crons, errors } = describeModules(options.modules);
 
   const database = o.database ?? options.database?.adapter;
@@ -483,7 +510,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     if (!r.issues) return r.value;
     const issues = describeIssues(r.issues);
     if (nested) throw new Error(`[logic-sdk] ${id} was run with invalid input: ${JSON.stringify(issues)}`);
-    throw new DomainError("invalid", `${id}.invalid_input`, { issues });
+    throw new AppError("invalid", `${id}.invalidInput`, { issues });
   }
   /** Output and event payloads are produced by our own code: invalid means a bug, not a bad request. */
   async function parseOwn(schema: Schema, value: unknown, what: string) {
@@ -508,26 +535,25 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
   });
 
   /** `ctx.error` for one function, listener or cron (`id` like "bookings.confirm"): it raises its own module's errors. */
-  const errorFor = (id: string): RaiseError => {
+  const errorFor = (id: string, trail: readonly string[]): RaiseError => {
     const module = moduleOf(id);
-    const raise = (def: ErrorDef<unknown, unknown>, details?: unknown) => {
+    const raise = (def: ErrorDef<unknown, unknown, string | undefined>, details?: unknown) => {
       const code = ids.get(def);
       if (!code) throw new Error(`[logic-sdk] ${id} raised an error the registry doesn't know. Export it from its module's index.ts, like an event.`);
       if (moduleOf(code) !== module)
         throw new Error(`[logic-sdk] ${id} raised ${code}, another module's error. A module raises its own: ctx.run that module's function, and let it refuse.`);
       const kept = def.details ? detailsOf(def.details, details, code) : details;
-      const message = typeof def.message === "function" ? def.message(kept) : def.message;
-      return new DomainError(def.errorKind, code, kept, { message, definition: def });
+      return new AppError(def.errorKind, code, kept, { message: messageOf(def.message, kept, code), definition: def, trail });
     };
     return Object.assign(raise, {
-      notFound: () => new DomainError("not_found", `${module}.not_found`),
-      deny: () => new DomainError("forbidden", forbiddenOf(id)),
+      notFound: () => new AppError("not_found", `${module}.notFound`, undefined, { trail }),
+      deny: () => new AppError("forbidden", forbiddenOf(id), undefined, { trail }),
     }) as RaiseError;
   };
 
   /** What every ctx has. `allowed`: the kinds its `run` may call. */
   const baseCtx = (frame: Frame, id: string, allowed: Kind[]) => ({
-    error: errorFor(id),
+    error: errorFor(id, frame.trail),
     scope: frame.scope,
     config: config as any, // Frozen<Cf> here; each app's ctx types it from its own Config
     now,
@@ -659,7 +685,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
       frame.stop?.throwIfAborted();
       if (fn.authorize) {
         // SAFETY: the registry erases each policy's scope type; the caller's scope is the app's Scope by construction
-        if (fn.authorize(frame.scope as never) !== true) throw new DomainError("forbidden", forbiddenOf(id));
+        if (fn.authorize(frame.scope as never) !== true) throw new AppError("forbidden", forbiddenOf(id), undefined, { trail: frame.trail });
       }
       // no `input`: the function takes nothing, whatever an adapter sends (AI tools send `{}`)
       return fn.input ? parseInput(fn.input, rawInput, id, depth > 0) : undefined;
@@ -769,17 +795,17 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
   }
 
   return {
-    as: (scope) => ({
-      scope,
-      run: (fn: Fn, input?: unknown, options?: RunOptions) =>
-        invoke(fn, input, enter({ scope, trail: [], eventDepth: 0 }, options), ["query", "mutation", "action"]),
-    }),
+    as: (scope) => {
+      const run = (fn: Fn, input?: unknown, options?: RunOptions) =>
+        invoke(fn, input, enter({ scope, trail: [], eventDepth: 0 }, options), ["query", "mutation", "action"]);
+      return { scope, run, try: (fn: Fn, input?: unknown, options?: RunOptions) => tryRun(() => run(fn, input, options)) as never };
+    },
     definitions: { functions, events, listeners, crons, errors },
     idOf,
     jobs,
     [INTERNAL]: {
       options,
-      derive: (more: Overrides) => build<S, Mods, Cf, Sv>(options, { ...o, ...more, config: mergeConfig(o.config, more.config) }),
+      derive: (more: Overrides) => build<S, Mods, Cf, Sv, E>(options, { ...o, ...more, config: mergeConfig(o.config, more.config) }),
       delivery(listener, payload, scope) {
         const own = listener.listener.scope?.(payload);
         if (own && scope) throw new Error(`[logic-sdk] t.jobs.perform(${listener.id}) got { scope }, but ${listener.id} declares its own: leave it out, its jobs run as that.`);

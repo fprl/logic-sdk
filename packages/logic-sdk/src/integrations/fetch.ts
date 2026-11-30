@@ -1,4 +1,4 @@
-import { isDomainError, type ErrorKind } from "../core/errors.ts";
+import { isAppError, type ErrorKind } from "../core/errors.ts";
 
 /** Error kind → HTTP status. The only place statuses exist: core errors know nothing about HTTP. */
 export const statusOf: Record<ErrorKind, number> = {
@@ -26,6 +26,6 @@ export const statusOf: Record<ErrorKind, number> = {
  * ```
  */
 export function toResponse(error: unknown): Response {
-  if (!isDomainError(error)) throw error;
-  return Response.json({ error: { kind: error.kind, code: error.code, details: error.details } }, { status: statusOf[error.kind] });
+  if (!isAppError(error)) throw error;
+  return Response.json({ error: { kind: error.kind, code: error.code, message: error.message, details: error.details } }, { status: statusOf[error.kind] });
 }

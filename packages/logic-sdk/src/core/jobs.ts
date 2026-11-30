@@ -1,4 +1,4 @@
-import { CaughtNestedFailure, defaultRetry, describeIssues, StalePayload } from "./errors.ts";
+import { AppError, CaughtNestedFailure, describeIssues, StalePayload } from "./errors.ts";
 import { isDue, parseSchedule } from "./schedule.ts";
 import type {
   ActionCtx,
@@ -347,8 +347,12 @@ export function makeJobs(deps: JobsDeps) {
     const { id, kind }: { id: string; kind: string } = job;
     /** Its definition's `failed`, once its last try failed: after it's kept, at most once. A throw is reported. */
     let afterFailed: ((error: unknown) => Promise<unknown>) | undefined;
-    /** Whether a failed try is tried again: its listener's or cron's `retry`, or the default. */
-    let retries = defaultRetry;
+    /**
+     * Whether a failed try is tried again. Anything unexpected is; of the app's errors, what the listener's or cron's
+     * `retry` says, or by default only a `conflict` (someone got there first).
+     */
+    let retryApp = (error: AppError) => error.kind === "conflict";
+    const retries = (error: unknown) => !(error instanceof AppError) || retryApp(error);
     const failed = async (error: unknown) => {
       report(error, { ...info, outcome: "failed" });
       await fail?.(error);
@@ -388,7 +392,7 @@ export function makeJobs(deps: JobsDeps) {
       const c = cronById.get(job.cron);
       if (!c) return missing("cron", job.cron);
       const run: CronRun = { id: c.id, scheduledAt: job.scheduledAt, attempt };
-      if (c.cron.retry) retries = c.cron.retry;
+      if (c.cron.retry) retryApp = c.cron.retry;
       const hook = c.cron.failed;
       if (hook) afterFailed = (error) => hook({ ...handlerCtx(c.cron.scope, 0, c.id, queued), cron: run } as never, error); // SAFETY: as below
       return attemptOnce(async () => {
@@ -416,7 +420,7 @@ export function makeJobs(deps: JobsDeps) {
     const { envelope } = job;
     const { timeout } = l.listener;
     const stop = timeout ? new AbortController() : undefined;
-    if (l.listener.retry) retries = l.listener.retry;
+    if (l.listener.retry) retryApp = l.listener.retry;
     const hook = l.listener.failed;
     // with today's scope and the parsed payload, as its handler would get them; a stale job or a scope that's gone has neither
     if (hook)

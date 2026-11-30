@@ -36,7 +36,7 @@ const post = (body: unknown, headers: Record<string, string> = {}) =>
 test("toResponse: a domain error is its status and a JSON body; 401 for unauthenticated(), 403 for a policy", async () => {
   const conflict = await post({ what: "taken" });
   expect(conflict.status).toBe(409);
-  expect(await conflict.json()).toEqual({ error: { kind: "conflict", code: "x.taken" } });
+  expect(await conflict.json()).toEqual({ error: { kind: "conflict", code: "x.taken", message: "x.taken" } });
   expect((await post({ what: "a" }, { "x-session": "expired" })).status).toBe(401);
   expect((await post({ what: "a" }, { "x-user": "" })).status).toBe(403);
   expect(await (await post({ what: "a" })).json()).toEqual("a");

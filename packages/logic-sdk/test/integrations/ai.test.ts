@@ -118,14 +118,14 @@ test("policies apply to agents too: a denied call reaches the model as an error"
   const model = agentCalling("items_add", { name: "lamp" });
   await generateText({ model, tools: toolsFor(registry.as({ actor: null })), prompt: "Add a lamp", stopWhen: isStepCount(3) });
   expect(db.store.rows.items).toBeUndefined();
-  expect(toolResultSeenBy(model)).toEqual({ type: "error-text", value: "DomainError: items.add.forbidden" });
+  expect(toolResultSeenBy(model)).toEqual({ type: "error-text", value: "Error: items.add.forbidden" });
 });
 
 test("rules the agent broke reach it with their details, so it can recover", async () => {
   const { registry } = setup();
   const model = agentCalling("items_add", { name: "tiny" });
   await generateText({ model, tools: toolsFor(registry.as({ actor: "ana" })), prompt: "Add tiny", stopWhen: isStepCount(3) });
-  expect(toolResultSeenBy(model)).toEqual({ type: "error-text", value: 'DomainError: items.tooShort: At least 5 characters {"min":5,"got":4}' });
+  expect(toolResultSeenBy(model)).toEqual({ type: "error-text", value: 'Error: items.tooShort: At least 5 characters {"min":5,"got":4}' });
 });
 
 test("unexpected errors never reach the model: it sees internal_error, onError gets the real one", async () => {

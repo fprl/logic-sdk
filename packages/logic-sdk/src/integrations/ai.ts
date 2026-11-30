@@ -1,5 +1,5 @@
 import { jsonSchema, tool, type Tool } from "ai";
-import { isDomainError } from "../core/errors.ts";
+import { isAppError } from "../core/errors.ts";
 import type { Caller, FnIn, FnOut, ForFunctions, PublishableFn, ScopeOfFn } from "../core/types.ts";
 
 /**
@@ -54,7 +54,11 @@ export function toAITool<F extends PublishableFn>(
       try {
         return await caller.run(fn, input, { signal: abortSignal });
       } catch (e) {
-        if (isDomainError(e)) throw e;
+        // the model gets the code, the message and the details, so it can recover (suggest other dates, ask again)
+        if (isAppError(e)) {
+          const message = e.message === e.code ? "" : `: ${e.message}`;
+          throw new Error(`${e.code}${message}${e.details === undefined ? "" : ` ${JSON.stringify(e.details)}`}`, { cause: e });
+        }
         onError(e);
         throw new Error("internal_error");
       }

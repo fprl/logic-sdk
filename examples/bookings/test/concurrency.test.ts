@@ -1,4 +1,4 @@
-import { isDomainError } from "logic-sdk";
+import { isAppError } from "logic-sdk";
 import { sqlState } from "logic-sdk/drizzle/pg";
 import { eq } from "drizzle-orm";
 import { expect, test } from "vitest";
@@ -26,7 +26,7 @@ test.skipIf(!process.env.DATABASE_URL)("agents confirming overlapping bookings a
     const agent = as("agent");
     const outcomes = await Promise.allSettled(reqs.map((b) => agent.run(bookings.confirm, { bookingId: b.id })));
     const results = outcomes.map((o) =>
-      o.status === "fulfilled" ? "won" : isDomainError(o.reason) ? o.reason.code : `raw ${sqlState(o.reason) ?? String(o.reason)}`,
+      o.status === "fulfilled" ? "won" : isAppError(o.reason) ? o.reason.code : `raw ${sqlState(o.reason) ?? String(o.reason)}`,
     );
     expect(results.sort()).toEqual(["availability.datesUnavailable", "availability.datesUnavailable", "won"]); // never a raw 23P01 or 40P01
     expect(await db.select().from(holds).where(eq(holds.propertyId, p.id))).toHaveLength(1);

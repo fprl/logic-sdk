@@ -6,7 +6,7 @@ import { Database } from "bun:sqlite";
 import { drizzle as bunSqlite } from "drizzle-orm/bun-sqlite";
 import type { PgliteDatabase } from "drizzle-orm/pglite";
 import { z } from "zod";
-import { defaultRetry, inProcess, init, isDomainError, type Fn, type ForListeners, type JobsAdapter, type ReadWrite, type SqlDatabase } from "../../src/index.ts";
+import { inProcess, init, type Fn, type ForListeners, type JobsAdapter, type ReadWrite, type SqlDatabase } from "../../src/index.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 type Scope = { actor: string | null; tenant: string };
@@ -110,7 +110,7 @@ query({ input: z.object({}), handler: async ({ scope }) => {
   scope.actor.length;
 } });
 const authorizedQ = query({ input: z.object({}), authorize: anyone, handler: async () => 1 });
-// errors are defined, raised with ctx.error, and return DomainError, so `throw` works everywhere
+// errors are defined, raised with ctx.error, and return AppError, so `throw` works everywhere
 const taken = error({ kind: "conflict", details: z.object({ id: z.number() }), message: (d) => `taken: ${d.id}` });
 const nope = error();
 query({ input: z.object({}), handler: async (ctx) => { throw ctx.error.notFound(); } });
@@ -126,8 +126,20 @@ action({ input: z.object({}), handler: async (ctx) => { throw ctx.error(nope, { 
 error({ kind: "invalid" });
 {
   const e: unknown = null;
-  if (isDomainError(e, taken)) { const id: number = e.details.id; void id; } // narrowed by the error itself
-  listener({ event: () => ev, retry: (err) => isDomainError(err, taken) || defaultRetry(err), handler: async () => {} });
+  if (taken.is(e)) { const id: number = e.details.id; void id; } // narrowed by the error itself
+  listener({ event: () => ev, retry: (err) => taken.is(err), handler: async () => {} });
+  // the caller's try: typed by code, from the registry, no global
+  void (async () => {
+    const r = await registry.as({ actor: "a", tenant: "t" }).try(getOne, { id: "1" });
+    if (!r.ok) {
+      switch (r.error.code) {
+        case "c.notFound": break;                                   // a built-in: <module>.notFound
+        // @ts-expect-error a code nobody defines
+        case "c.nope": break;
+        default: throw r.error;
+      }
+    }
+  })();
 }
 // publishable: it says who may call it (output is optional: without it, the handler's type)
 type IsPublishable<F> = F extends import("../../src/index.ts").PublishableFn ? true : false;

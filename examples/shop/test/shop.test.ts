@@ -74,7 +74,7 @@ test("only staff ship, and only orders still placed; a cancelled order stays can
 test("someone else's order doesn't exist for you", async () => {
   const { id: orderId } = await t.as(ana).run(orders.place, mug());
   const error = await t.as(leo).run(orders.cancel, { orderId }).catch((e) => e);
-  expect(error.code).toBe("orders.not_found");
+  expect(error.code).toBe("orders.notFound");
 });
 
 test("mine says what you may do with each order, by the same rule cancel checks", async () => {

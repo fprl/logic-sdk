@@ -160,6 +160,6 @@ test("tenancy: another account can't see the booking", async () => {
   const guest = t.as(scopeAs(null, "acc_1"));
   const p = await seedProperty(guest);
   const b = await guest.run(bookings.request, { propertyId: p.id, checkIn: "2026-07-01", checkOut: "2026-07-03", guestEmail: "g@x.com" });
-  await expect(t.as(scopeAs("agent", "acc_2")).run(bookings.confirm, { bookingId: b.id })).rejects.toMatchObject({ code: "bookings.not_found" });
+  await expect(t.as(scopeAs("agent", "acc_2")).run(bookings.confirm, { bookingId: b.id })).rejects.toMatchObject({ code: "bookings.notFound" });
 });
 

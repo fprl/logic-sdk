@@ -2,14 +2,13 @@
 
 import { anthropic } from "@ai-sdk/anthropic";
 import { generateText, isStepCount } from "ai";
-import { isDomainError } from "logic-sdk";
+import { isAppError } from "logic-sdk";
 import { toAITool } from "logic-sdk/ai";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import * as catalog from "../catalog";
 import * as orders from "../orders";
 import { caller } from "./caller";
-import { messageFor } from "./messages";
 
 /** Path 1: Server Actions, the way your UI calls the shop. */
 export async function buy(form: FormData) {
@@ -43,8 +42,8 @@ async function attempt(run: () => Promise<unknown>) {
   try {
     await run();
   } catch (error) {
-    if (!isDomainError(error)) throw error;
-    redirect(`/?error=${encodeURIComponent(messageFor(error))}`);
+    if (!isAppError(error)) throw error;
+    redirect(`/?error=${encodeURIComponent(error.message)}`); // each error's own message
   }
   redirect("/");
 }

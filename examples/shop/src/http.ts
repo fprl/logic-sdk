@@ -1,4 +1,4 @@
-import { isDomainError, type Caller } from "logic-sdk";
+import { isAppError, type Caller } from "logic-sdk";
 import { toResponse } from "logic-sdk/fetch";
 import { Hono, type Context } from "hono";
 import * as catalog from "./catalog";
@@ -37,7 +37,7 @@ export function createApi<Bindings extends object = object>(shopFor: (c: Context
 
   // A domain error is its status and code; anything else, a bare 500, logged here, never sent.
   app.onError((error, c) => {
-    if (isDomainError(error)) return toResponse(error);
+    if (isAppError(error)) return toResponse(error);
     console.error(error);
     return c.json({ error: { kind: "internal" } }, 500);
   });
