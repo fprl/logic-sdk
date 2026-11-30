@@ -1,0 +1,17 @@
+:root {
+  --blume-font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, "Segoe UI", Roboto, sans-serif;
+  --blume-font-display: var(--blume-font-body);
+  --blume-foreground: #171717;
+  --blume-muted: #f5f5f5;
+  --blume-muted-foreground: #626262;
+  --blume-border: #e5e5e5;
+  --blume-code-background: #f6f6f6;
+}
+
+:root[data-theme="dark"] {
+  --blume-foreground: #ededed;
+  --blume-muted: #171717;
+  --blume-muted-foreground: #a3a3a3;
+  --blume-border: #292929;
+  --blume-code-background: #111111;
+}

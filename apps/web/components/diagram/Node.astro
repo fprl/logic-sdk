@@ -1,0 +1,19 @@
+---
+interface Props {
+  title: string;
+  subtitle?: string;
+  icon?: string;
+  tone?: "default" | "accent" | "muted";
+}
+
+const { title, subtitle, icon, tone = "default" } = Astro.props;
+---
+
+<div class="sdk-diagram-node" data-tone={tone}>
+  <div class="sdk-diagram-node__heading">
+    {icon && <span class="sdk-diagram-node__icon" aria-hidden="true">{icon}</span>}
+    <strong>{title}</strong>
+  </div>
+  {subtitle && <div class="sdk-diagram-node__subtitle">{subtitle}</div>}
+  {Astro.slots.has("default") && <ul class="sdk-diagram-node__checks" role="list"><slot /></ul>}
+</div>

@@ -1,0 +1,16 @@
+---
+import "./diagram.css";
+
+interface Props {
+  caption?: string;
+}
+
+const { caption } = Astro.props;
+---
+
+<figure class="sdk-diagram not-prose">
+  <div class="sdk-diagram__scroller" role="region" aria-label={caption ?? "Diagram"} tabindex="0">
+    <div class="sdk-diagram__canvas"><slot /></div>
+  </div>
+  {caption && <figcaption class="sdk-diagram__caption">{caption}</figcaption>}
+</figure>
