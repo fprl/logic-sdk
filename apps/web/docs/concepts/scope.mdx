@@ -1,50 +1,45 @@
 ---
 title: Scope
-description: Who is calling and from where, bound once per request, job or test.
+description: The scope identifies who runs a function and where it runs.
 ---
 
-The scope answers "who and where": the actor, the account, the locale, a request id. It never holds "what": booking ids and form data are input.
+A scope is app-defined data such as the actor, account, and locale. Put booking IDs and form data in the input.
 
-It's your own type. The library defines no fields.
+<Diagram caption="Nested calls inherit the caller's scope, and listeners use the emitter's scope by default.">
+  <Flow>
+    <Node title="registry.as(scope)" subtitle="Binds the scope once" tone="accent" />
+    <Fan>
+      <Node slot="from" title="ctx.scope" subtitle="Available in each call" />
+      <Node title="ctx.run" subtitle="Inherits the current scope" />
+      <Node title="Listener" subtitle="Uses the emitter's scope" />
+    </Fan>
+  </Flow>
+</Diagram>
 
-```ts
-type Base = { accountId: string; locale: string };
+```ts twoslash
+import { init } from "logic-sdk";
 
-// Signed in or not
-export type Scope =
-  | (Base & { actor: null })
-  | (Base & { actor: { id: string; role: Role } });
+type Scope = { accountId: string; actor: string | null; locale: string };
+const { query, createRegistry } = init<{ scope: Scope }>();
+const getLocale = query({ handler: async (ctx) => ctx.scope.locale });
+const registry = createRegistry({ modules: { accounts: { getLocale } } });
+// ---cut---
+const caller = registry.as({ accountId: "a1", actor: null, locale: "es" });
+await caller.run(getLocale);
 ```
 
-Make it a union of signed in and signed out, so [policies](/docs/concepts/authorization#policies) can narrow it.
-
-- **Bind it once** per request, job or test with `registry.as(scope)`. Every nested call inherits it. Code that passes the caller around types it `CallerOf<typeof registry>`.
-- **Change it for one call** with `ctx.run(fn, input, { scope: { ...ctx.scope, locale: "es" } })`. Pass the whole scope: it isn't merged, so it's always one of your variants.
-- **Listeners get the scope** of the call that emitted the event, so a confirmation email goes out in the guest's locale. A listener for work that belongs to the account declares its own [`scope`](/docs/concepts/jobs#running-as-the-account-scope).
-- **Keep it JSON.** It travels with events, so it must be serializable. Policies are plain functions in `policies.ts`, like `member(scope)`, not methods.
-- **Jobs rebuild it.** With any adapter but `inProcess()`, `jobs.scope.load` rebuilds the scope when each job runs, with today's roles: see [Jobs](/docs/concepts/jobs#who-a-job-runs-as). On `inProcess()` without `jobs.scope`, a listener sees the scope as it was at emit, flags included. See [Feature flags](/docs/concepts/feature-flags).
+- **Binding.** Bind once per request, script, or test. Use `CallerOf<typeof registry>` for helpers that take the caller.
+- **Inheritance (1).** Pass `{ scope }` as the third argument to `ctx.run` to replace the entire scope for that call and its descendants.
+- **Listeners (2).** A listener can declare its own `scope` from the payload. Take the account ID for that payload from `ctx.scope`.
+- **Storage.** Keep stored scope data JSON-compatible. Use `jobs.scope.store` to save IDs and `jobs.scope.load` to rebuild roles or discard a job with `null`.
+- **Loading.** An adapter that keeps jobs for later requires `load`. Without a scope loader, `inProcess()` uses the scope captured at emit.
 
 ## The system
 
-Work nobody asked for in a request, like a [cron](/docs/concepts/crons), still runs as a scope. Make it a variant of your type, not a fake user:
+Use distinct scope variants for signed-out actors, signed-in actors, and system work. A system scope can carry `kind: "system"`, a `job` name, `actor: null`, and an account ID when needed.
 
-```ts
-// job names what's acting: "orders.sendDigest". accountId when it acts for one account.
-export type SystemScope = { kind: "system"; job: string; actor: null; accountId?: string };
-export type Scope = (Base & { actor: null }) | (Base & { actor: Actor }) | SystemScope;
-```
+Create system scopes in crons or trusted scripts. Grant system access explicitly in policies. Preserve the variant when you store and load scope for jobs that a cron queues.
 
-```ts
-// policies.ts: what the system may do, spelled out
-export const system = (s: Scope): s is SystemScope => "kind" in s && s.kind === "system";
-export const staffOrSystem = (s: Scope) => staff(s) || system(s);
-```
+## See also
 
-```ts
-// orders/crons.ts: written inline where it's used
-scope: { kind: "system", job: "orders.sendDigest", actor: null },
-```
-
-- **It has `actor: null`,** so `member` and `staff` still say no. Every grant to the system is explicit.
-- **A request never builds it.** Only your crons and scripts do.
-- **With `jobs.scope`, keep the system variant.** What a cron emits or schedules is stored like any scope, so `store` and `load` must keep its `kind` and `job`.
+[Authorization](/docs/concepts/authorization), [Jobs](/docs/concepts/jobs), [Crons](/docs/concepts/crons)

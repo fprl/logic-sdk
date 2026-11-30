@@ -1,59 +1,50 @@
 ---
 title: Meta
-description: Your own typed data about each function, read by wrap, integrations and adapters.
+description: Meta supplies typed data about a definition to wrap and integrations.
 ---
 
-Meta is your own typed data about a function: tags, rate limits, AI descriptions. Declare its shape once in `Config`, and set values per function. The library reserves no key. An integration exports its part of the shape (`AIMeta`) for you to add.
+Meta is app-defined data about a definition, such as a tag or an AI tool description.
 
-```ts
-// logic.ts
-type Config = {
-  scope: Scope;
-  db: DrizzleDb<Db>;
-  meta: AIMeta & { tags?: string[] };  // AIMeta from logic-sdk/ai: { ai?: { description? } }
-};
-```
+<Diagram caption="The same meta can give wrap a tag and give an AI tool a description.">
+  <Fan>
+    <Node slot="from" title="meta" subtitle="Data on the function" tone="accent" />
+    <Node title="wrap" subtitle="Reads the call metadata" />
+    <Node title="toAITool" subtitle="Reads the tool description" />
+  </Fan>
+</Diagram>
 
-- **One shape, on functions, listeners and crons:** yours, plus what your integrations read (`AIMeta`). Each reads only where it applies: `toAITool` reads `meta.ai` on the function it publishes.
-- **Each `init` has only what its own config adds.**
+```ts twoslash
+import { init } from "logic-sdk";
+import type { AIMeta } from "logic-sdk/ai";
 
-```ts
-// a module
-/** Cancel a booking */
-export const cancel = mutation({
-  meta: { tags: ["bookings"], ai: { description: "Use when the guest asks to cancel" } },
-  ...
+// ---cut---
+const { query, createRegistry } = init<{
+  scope: { accountId: string };
+  meta: AIMeta & { tags?: string[] };
+}>();
+
+/** List the guest's bookings. */
+const list = query({
+  authorize: () => true,
+  meta: { tags: ["bookings"], ai: { description: "Use when asked to list bookings" } },
+  async handler() {
+    return [];
+  },
 });
-```
 
-`wrap` receives it, typed:
-
-```ts
 createRegistry({
-  modules,
-  database: { adapter: database },
+  modules: { bookings: { list } },
   wrap: async (call, next) => {
-    log(call.id, call.meta?.tags);
+    console.log(call.id, call.meta?.tags);
     return next();
   },
 });
 ```
 
-A job's own run (a listener's, a cron's, a scheduled call's) also says which job and which try, so tracing can tell attempt 1 from attempt 3:
+- **Shape.** Declare `meta` in `init` before setting it on a function, listener, or cron. Add types such as `AIMeta` for the integrations you use.
+- **Tracing (1).** `wrap` receives typed `call.meta`, even when validation or policy blocks the call. A job's own call gets `call.job` with its ID and attempt. Nested calls omit it.
+- **Integrations (2).** Use one key per integration. `toAITool` reads `fn.meta.ai.description`. Keep JSDoc for readers and the CLI.
 
-```ts
-wrap: async (call, next) => {
-  if (call.job) metrics.count(call.id, call.job.attempt); // call.job: { id, attempt }
-  return next();
-},
-```
+## See also
 
-What the job runs (`ctx.run` inside it) has no `call.job`: it's set on the job's own call only.
-
-An integration of your own exports its part as a plain type, under its own key:
-
-```ts
-export type RateLimitMeta = { rateLimit?: { max: number } };
-```
-
-Each reads it from the function (`fn.meta`), under its own key. A function can't set `meta` unless your config declares its shape.
+[Functions](/docs/concepts/functions), [AI](/docs/guides/ai), [API reference](/docs/reference/api)

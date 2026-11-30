@@ -1,161 +1,75 @@
 ---
-title: Functions and ctx
-description: Queries, mutations, actions and listeners, and what each one gets in ctx.
+title: Functions
+description: The function kind controls what its handler can read, write, and run.
 ---
 
-Every function is a plain object with an `input` schema and a `handler(ctx, input)`, with a JSDoc comment above it. The kind decides what `handler` may touch.
+A function is a query, mutation, or action with a `handler` that receives `ctx` first.
 
-```ts
-/** Price a stay: nights × rate + cleaning fee */
-export const priceStay = query({
-  input: z.object({
-    propertyId: z.uuid(),
-    from: z.iso.date(),
-    to: z.iso.date(),
-  }),
+<Diagram caption="The function kind limits what its handler can run and which effects it can perform.">
+  <div style="display: flex; gap: 1rem; align-items: stretch;">
+    <Node title="query" subtitle="Reads the database">
+      <Check>Runs queries</Check>
+    </Node>
+    <Node title="mutation" subtitle="Writes in a transaction" tone="accent">
+      <Check>Runs queries and mutations</Check>
+      <Check>Emits events and schedules calls</Check>
+    </Node>
+    <Node title="action" subtitle="Uses external services">
+      <Check>Runs any function</Check>
+      <Check>Gets services</Check>
+    </Node>
+  </div>
+</Diagram>
 
-  async handler(ctx, input) {
-    const { propertyId, from, to } = input;
-    const property = await ctx.run(properties.get, { propertyId });
-    const nights = nightsBetween(from, to);
-    return { nights, total: nights * property.nightlyRate };
+```ts twoslash
+import { init } from "logic-sdk";
+import { z } from "zod";
+
+const { query } = init<{ scope: { accountId: string } }>();
+// ---cut---
+/** Quote the base price of a stay. */
+export const quote = query({
+  input: z.object({ nights: z.number().int().positive() }),
+  async handler(_ctx, { nights }) {
+    return { total: nights * 120 };
   },
 });
 ```
 
-- **`query`** reads. It can run other queries.
-- **`mutation`** writes, inside one transaction. It can run queries and mutations, and emit events.
-- **`action`** talks to the outside world: payments, email, AI. It has no transaction, so each mutation it runs commits on its own.
-- **`listener({ event: () => ev, handler(ctx, payload) })`** reacts to an event after commit. It behaves like an action.
+- **Shared context.** Every function gets `ctx.scope`, `ctx.config`, and `ctx.error`.
+- **Time.** Read `ctx.now()` so tests can set the clock.
+- **Database.** Use `DrizzleDb<Db>` for a read-only query type. A mutation reads and writes through its transaction. An action has no `ctx.db`.
+- **Action context.** Listeners and crons also get services and can run any function. They add `ctx.event` and `ctx.cron`, respectively.
+- **Cancellation.** The registry checks a signal passed to `run` before the call starts. Pass `ctx.signal` to external work in an action. A listener gets a signal when it sets a `timeout`.
 
-## The input at the edge
+## Input
 
-`Input<typeof fn>` and `Output<typeof fn>` name what a function takes and returns: `Output<typeof approvals.list>[number]`. They work on a schema too.
+Omit `input` for a function that takes nothing. Its `input` property is `undefined`, and callers use `run(fn)`.
 
-An edge that validates before calling can reuse the function's schema (`bookings.list.input`, or a `.pick` of it). `run` parses again, so pass it what the edge received, or the parsed value while it's still valid input. TypeScript refuses one a transform changed, like `'' → null` into a `string`.
-
-When the edge speaks differently from the function, give it its own schema and translate:
-
-```ts
-const filters = z.object({ status: z.enum(["all", "open", "closed"]).default("all") }); // the screen's words
-const { status } = filters.parse(query);
-await caller.run(bookings.list, { status: status === "all" ? undefined : status });   // the function's
-```
-
-The JSDoc above it is one sentence. Your editor shows it on hover wherever the function is used, and `logic-sdk list` and `show` print it. What an AI tool reads lives in [meta](/docs/concepts/meta), owned by the integration: `meta: { ai: { description } }`.
-
-A function that takes nothing leaves out `input` (`fn.input` is then `undefined`). Its handler gets only `ctx`, and callers write `run(fn)`:
-
-```ts
-/** Everything for sale */
-export const list = query({
-  handler: (ctx) => ctx.db.select().from(products),
-});
-
-await caller.run(catalog.list);
-```
-
-A function keeps its schema as you wrote it, so a form can take its fields from the function it calls instead of a schema you export:
+Use `Input<typeof fn>` and `Output<typeof fn>` for a function or its schema. Derive form fields from the function when the shapes match.
 
 ```ts
 const fields = properties.update.input.pick({ name: true, city: true });
 ```
 
-`ctx` comes first everywhere: in handlers, in listeners (`handler(ctx, payload)`) and in your own helpers.
+`run` parses the input again. If the entry changes its type when it parses, pass the original input. If the entry accepts different values, such as a filter's `"all"`, use a separate schema and translate.
 
-## ctx
+## Helpers and nested calls
 
-The first argument of `handler`:
+Use plain helpers that take `ctx` first inside a module. A helper typed with `QueryCtx` can also read through a mutation's `ctx`. Use `ctx.run` when you need the function's policy, validation, or tracing.
 
-| | query | mutation | action, listener, cron |
-|---|---|---|---|
-| `scope` | ✓ | ✓ | ✓ |
-| `db` | read-only | the transaction | |
-| `run(fn, input, { scope?, signal? })` | queries | queries and mutations | anything |
-| `emit(event, payload)` | | ✓ | |
-| `schedule(fn, input, { at } \| { delay })` | | ✓ | |
-| `services` | | | ✓ |
-| `now()`: never `new Date()`, so tests can freeze it | ✓ | ✓ | ✓ |
-| `errors` (`reject`, `conflict`, `notFound`, `deny`) | ✓ | ✓ | ✓ |
-| `config` | ✓ | ✓ | ✓ |
-| `signal` | | | ✓ (in a listener: only with a `timeout`) |
-| `event` | | | listeners only |
-| `cron` | | | crons only |
-
-## Helpers take ctx
-
-Shared logic lives in plain functions that take the whole `ctx`. They read `ctx.db` and `ctx.scope`, so tenancy filters can't be forgotten.
-
-```ts
-export async function findBooking(ctx: QueryCtx, id: string) {
-  const [booking] = await ctx.db
-    .select()
-    .from(bookings)
-    .where(
-      and(
-        eq(bookings.accountId, ctx.scope.accountId),
-        eq(bookings.id, id),
-      ),
-    );
-
-  if (!booking) throw ctx.error.notFound();
-  return booking;
-}
-```
-
-A mutation's `ctx` works wherever a `QueryCtx` is expected, so one read helper serves both.
-
-## Helper or `run`?
-
-Inside a module, you can call your own functions two ways. They aren't the same:
-
-| | `ctx.run(fn, input)` | A helper in `data.ts` |
-|---|---|---|
-| The callee's `authorize` | Runs (a fast, sync check on the scope, no database) | No |
-| Input validation, output parsing | Yes | No |
-| Traced by `wrap` | Yes | No |
-| What it is | A call through the registry | Plain TypeScript |
-
-**Within a module, prefer helpers.** Use `run` on your own module's function when you want its policy and validation, for example to reuse a mutation whose rules you'd otherwise copy.
-
-**Across modules, always `run`**, through the other module's index. Never import its `data.ts` or `schema.ts`.
-
-**Reads go both ways, writes go one way.** A properties page can `run` a bookings query while creating a booking `run`s a properties query: a query can't write, emit or schedule, so that's not a cycle. Don't have modules run each other's mutations or actions in a circle: make one direction an event.
-
-**`ctx.run` nests at most 64 calls deep.** Past that it throws a plain error with the path (`… → a.ping → b.pong → a.ping`), because a function that runs itself, directly or through other modules, never returns. Recurse in a helper that takes `ctx` instead, or make each step separate work: an event, or `ctx.schedule`.
+Across modules, import from the module's index and use `ctx.run`. Use events to break cycles between writes. Calls can nest 64 levels before the registry throws with the call path.
 
 ## Private functions
 
-Two words, two things. An **internal** function is one you don't publish (see [Authorization](/docs/concepts/authorization#internal-functions)). A **private** function is one its module's index doesn't export: only that module's own code can reach it, and `ctx.run` runs it as part of the module that runs it.
+A private function stays out of the module's index. Run it with `ctx.run` from its own module. Keep a mutation private when requests must go through its action's checks.
 
-You need one when an action writes. An action has no `db`, so the write is a mutation. If you export that mutation, any module, route or agent can call it and skip the action's checks.
+For a private function shared across files, use `data.ts` and keep that file out of the index.
 
-```ts
-// files/actions.ts
-/** Record a stored file */
-const record = mutation({            // no export: nothing outside this file can reach it
-  input: fileInsertSchema.pick({ key: true, contentType: true, byteSize: true }),
-  authorize: member,
-  async handler(ctx, input) { /* insert */ },
-});
+A private function runs under the calling module's name, such as `bookings.(private)` or `bookings.<id>`. Scheduling and direct runs with `registry.as(scope)` or a test caller require registration. Test a private function through the definition that runs it.
 
-/** Record an upload once its first bytes show the type the browser claimed */
-export const upload = action({
-  // ...
-  async handler(ctx, input) {
-    const head = await ctx.services.storage.download(input.key, { range: { start: 0, end: 511 } });
-    if (detectContentType(new Uint8Array(await head.arrayBuffer())) !== input.contentType) throw ctx.error(typeMismatch); // error() in files/errors.ts
-    return ctx.run(record, input);
-  },
-});
-```
+An internal function is a registered function you keep off your public API.
 
-| | Exported from the index | Private |
-|---|---|---|
-| `ctx.run` | Runs as its own module | Runs as the module that runs it: `files.(private)` in `wrap`, `files.<id>` if it sets `id` |
-| `ctx.schedule`, `registry.as(scope).run`, integrations, tests' `t.as(scope).run` | Yes | Refused: they find code by name, and a private one has none |
+## See also
 
-- **Two files need the same private function?** Put it in `data.ts`. The index never re-exports `data.ts`. Don't put it in `mutations.ts`: `export * from "./mutations"` would publish it.
-- **Test a private function** through the exported one that runs it, as with any unexported code.
-- **Keep imports to each module's index** with your linter: another module importing `files/data.ts` would run it as its own (`logic-sdk graph` shows the edge).
-
+[Authorization](/docs/concepts/authorization), [Transactions](/docs/concepts/transactions), [Output](/docs/concepts/output)
