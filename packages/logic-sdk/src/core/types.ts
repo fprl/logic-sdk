@@ -122,7 +122,7 @@ export interface ErrorDef<I = undefined, O = I, Id extends string | undefined = 
   readonly errorKind: Exclude<ErrorKind, "invalid">;
   /** Its details' schema: checked when raised, and only what it keeps leaves. */
   readonly details?: Schema;
-  /** Its message, from its details: `"Stay at least $min nights"`, or a function of them. Default: its code. */
+  /** Its message, from its details: `"Stay at least $min nights"`, or a function of them. Default: a sentence for its kind ("Not found"), never the code. */
   readonly message?: string | ((details: O) => string);
   /** Yours, and integrations' (`meta.<name>`): anything about this error that isn't its contract. */
   readonly meta?: Readonly<Record<string, unknown>>;
