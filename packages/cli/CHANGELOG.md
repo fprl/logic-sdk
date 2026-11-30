@@ -1,5 +1,13 @@
 # @logic-sdk/cli
 
+## 0.6.8
+
+### Patch Changes
+
+- Updated dependencies [70f709b]
+- Updated dependencies [70f709b]
+  - logic-sdk@0.8.0
+
 ## 0.6.7
 
 ### Patch Changes

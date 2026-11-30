@@ -1,5 +1,16 @@
 # logic-sdk
 
+## 0.8.0
+
+### Minor Changes
+
+- 70f709b: Type names for userland: `Input<typeof x>` / `Output<typeof x>` (a function or a schema) replace `In`, `Out`, `FnIn` and `FnOut`; `AppErrorOf<typeof registry>` (it took the modules map), `CallerOf<typeof registry>` and `EventOf<typeof registry>` are new. Built-in error codes are typed from your functions' and modules' names, so `case "agents.updte.forbidden"` no longer compiles. Docs: reusing a function's schema at the edge, and third-party callbacks with nobody signed in.
+
+### Patch Changes
+
+- 70f709b: An error without a message, built-in or defined, now says its kind in a plain sentence ("Not found", "You can't do that", "Invalid input") instead of its code. `toAITool` always sends the model `code: message`.
+- @logic-sdk/cli@0.6.8
+
 ## 0.7.8
 
 ### Patch Changes
