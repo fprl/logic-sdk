@@ -166,13 +166,13 @@ type EventsOf<Mods> = {
 }[keyof Mods & string];
 
 /** `I`: what `emit` takes. `O`: what listeners receive (after the payload schema's transforms and defaults). */
-export interface EventDef<I = unknown, O = I, Id extends string | undefined = string | undefined> {
+export interface EventDef<I = unknown, O = I, Id extends string | undefined = string | undefined, S extends Schema = Schema> {
   readonly [BRAND]: "event";
   readonly kind: "event";
   /** Stable id, local to the module: `id: "send"` in `notifications` is `notifications.send`. Defaults to the export name. */
   readonly id?: Id;
-  /** The payload's schema, checked when emitted and again at delivery. */
-  readonly payload: Schema;
+  /** The payload's schema as you wrote it, checked when emitted and again at delivery. Reuse it to check a stored row: `z.object({ name: z.literal("tasks.escalated"), data: escalated.payload })`. */
+  readonly payload: S;
   readonly [types]?: { input: I; payload: O };
 }
 
