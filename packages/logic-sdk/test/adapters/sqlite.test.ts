@@ -215,7 +215,8 @@ test("a new Drizzle database over one client is the same connection: refused", (
   expect(() => drizzleAdapter(() => nodeSqlite({ client }))).toThrow(/opens a new connection each time/);
 });
 
-describe("SQLite: waiting for the writer", () => {
+// concurrent: each test has its own file, and each waits seconds by design (sqlite.mdx), so together they take the longest one
+describe.concurrent("SQLite: waiting for the writer", () => {
   function setup() {
     const file = newFile();
     const open = () => nodeSqlite(file);

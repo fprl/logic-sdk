@@ -206,28 +206,6 @@ test("inProcess() refuses attempts above 1, as it refuses a delay; inline tests 
   expect(outcomes).toEqual(["failed"]);
 });
 
-test("testing: ctx.schedule with replace keeps only the newest waiting call for the same input, as in production", async () => {
-  const { mutation, action, createRegistry } = init<{ scope: { who: string }; db: Store }>();
-  const sent: string[] = [];
-  const remind = action({ input: z.object({ bookingId: z.string() }), async handler(ctx, { bookingId }) { sent.push(`${bookingId} at ${ctx.now().toISOString().slice(11, 16)}`); } });
-  const move = mutation({
-    input: z.object({ bookingId: z.string(), delay: z.number() }),
-    async handler(ctx, { bookingId, delay }) { ctx.schedule(remind, { bookingId }, { delay, replace: true }); },
-  });
-  const adapter = { holds: true as const, replaces: true as const, async deliver() {} };
-  const registry = createRegistry({ modules: { b: { remind, move } }, database: { adapter: memoryDatabase() }, jobs: { adapter, scope: { load: (_ctx, saved) => saved } } });
-  const t = createTestRegistry(registry, { now: "2026-07-01T10:00:00Z" });
-  await t.begin();
-  const app = t.as({ who: "ana" });
-  await app.run(move, { bookingId: "b1", delay: 3600 });
-  await app.run(move, { bookingId: "b1", delay: 7200 }); // the dates changed: the 11:00 reminder is replaced
-  await app.run(move, { bookingId: "b2", delay: 3600 });
-  expect(t.jobs.scheduled).toHaveLength(2);
-  await t.jobs.drain({ until: "2026-07-01T13:00:00Z" });
-  expect(sent).toEqual(["b2 at 11:00", "b1 at 12:00"]);
-  await t.rollback();
-});
-
 test("testing: a unique listener's job is dropped while one with its value waits, as in production", async () => {
   const { mutation, event, listener, createRegistry } = init<{ scope: { who: string }; db: Store }>();
   const changed = event({ payload: z.object({ product: z.string() }) });

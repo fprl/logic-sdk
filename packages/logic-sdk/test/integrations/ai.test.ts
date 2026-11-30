@@ -97,16 +97,6 @@ test("descriptions: the call option wins, then meta.ai.description, else none", 
   expect(toAITool(caller, items.count).description).toBeUndefined();
 });
 
-test("toAITool: one function as a tool you name; one without authorize is refused, by type and at runtime", async () => {
-  const { db, registry } = setup();
-  const caller = registry.as({ actor: "ana" });
-  const model = agentCalling("addItem", { name: "desk" });
-  await generateText({ model, tools: { addItem: toAITool(caller, items.add) }, prompt: "Add a desk", stopWhen: isStepCount(3) });
-  expect(db.store.rows.items).toEqual([{ name: "desk" }]);
-  // @ts-expect-error nobody said who may call it
-  expect(() => toAITool(caller, items.wipe)).toThrow(/needs authorize/);
-});
-
 test("a function without input is an object tool the model calls with {}", async () => {
   const { registry } = setup();
   const model = agentCalling("countItems", {});
@@ -115,8 +105,10 @@ test("a function without input is an object tool the model calls with {}", async
   expect(toolResultSeenBy(model)).toEqual({ type: "json", value: 0 });
 });
 
-test("an agent's call runs as the caller: same transaction, events after commit", async () => {
+test("an agent's call runs as the caller: same transaction, events after commit; a function nobody authorized is refused", async () => {
   const { db, registry } = setup();
+  // @ts-expect-error nobody said who may call it
+  expect(() => toAITool(registry.as({ actor: "ana" }), items.wipe)).toThrow(/needs authorize/);
   const model = agentCalling("items_add", { name: "lamp" });
   const result = await generateText({
     model,

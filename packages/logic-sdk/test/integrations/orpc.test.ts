@@ -57,7 +57,6 @@ test("toORPCProcedure: a function nobody authorized is refused, by type and at r
   expect(() => toORPCProcedure(purge)).toThrow(/needs authorize/);
 });
 
-test("the context is typed with the init's scope", () => {
-  // @ts-expect-error a caller for another scope
-  createRouterClient({ add: toORPCProcedure(add) }, { context: { caller: {} as ORPCContext<{ tenant: string }>["caller"] } });
-});
+// compile-only: the context is typed with the init's scope
+// @ts-expect-error a caller for another scope
+createRouterClient({ add: toORPCProcedure(add) }, { context: { caller: {} as ORPCContext<{ tenant: string }>["caller"] } });

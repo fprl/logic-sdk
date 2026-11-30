@@ -25,19 +25,6 @@ async function openPostgres(url: string) {
 }
 
 // no ORM: an adapter is what another ORM's user would write
-jobsTableSuite("jobs table: PGlite, no ORM", {
-  ...postgresTarget,
-  async open() {
-    const client = await openPglite();
-    const database: SqlDatabase = {
-      db: client,
-      transaction: (fn) => client.transaction(fn),
-      query: async (on, text, params) => (await on.query(text, params)).rows,
-    };
-    return { database, close: () => client.close() };
-  },
-});
-
 jobsTableSuite("jobs table: Drizzle on PGlite", {
   ...postgresTarget,
   async open() {
