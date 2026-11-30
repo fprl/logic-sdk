@@ -22,7 +22,7 @@ throw ctx.error.notFound();                         // "bookings.notFound"
 throw ctx.error.deny();                             // "bookings.confirm.forbidden"
 ```
 
-- **The code is the module and the export name.** Export errors from the module's index, like events. To keep a code when you rename the export, give it an `id`: `error({ id: "datesTaken", … })`.
+- **The code is the module and the export name.** Export errors from the module's index, like events. To keep a code when you rename the export, give it an `id`: `error({ id: "datesTaken", … })`. `notFound`, `forbidden` and `invalidInput` are the library's own, so `createRegistry` refuses an error with one of those names.
 - **`details` is a schema,** checked where the error is raised. Only what it keeps leaves your server. Bad details are a bug in your code, not the caller's refusal.
 - **`message`** is what people and logs read: `$name` takes that detail. Without one, it's the code.
 - **A module raises its own errors.** To refuse with another module's, `ctx.run` its function and let it refuse.
@@ -41,7 +41,7 @@ Every expected failure is an `AppError`, with a `kind`, a `code`, its `details`,
 | `conflict` | Someone got there first | An error with `kind: "conflict"` |
 | `rejected` | A rule said no | An error with no `kind` (the default) |
 
-Kinds are plain words, not status codes. Each integration maps them: see [HTTP](/docs/adapters/fetch#statuses) and [oRPC](/docs/adapters/orpc#errors). A job retries a `conflict` and fails any other kind at once; a listener or cron can say otherwise with [`retry`](/docs/concepts/jobs#which-failures-retry-retry).
+Kinds are plain words, not status codes. Each integration maps them: see [HTTP](/docs/integrations/fetch#statuses) and [oRPC](/docs/integrations/orpc#errors). A job retries a `conflict` and fails any other kind at once; a listener or cron can say otherwise with [`retry`](/docs/concepts/jobs#which-failures-retry-retry).
 
 ## Handling one at the edge: `caller.try`
 

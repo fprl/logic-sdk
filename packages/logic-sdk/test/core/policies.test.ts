@@ -1,7 +1,7 @@
 // Policies: `authorize` on every call, before validation, before a transaction opens.
 import { z } from "zod";
 import { expect, test } from "bun:test";
-import { createRegistry } from "../../src/index.ts";
+import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
 import { action, add, items, log, mutation, query, regSetup, setup, signedIn, type Scope } from "../support/app.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 

@@ -3,12 +3,12 @@ import { MockLanguageModelV4 } from "ai/test";
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import { toAITool, type AIToolOptions, type AIMeta } from "../../src/ai.ts";
-import type { Caller } from "../../src/index.ts";
+import type { CallerLike } from "../../src/index.ts";
 import { init } from "../../src/index.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 type Scope = { actor: string | null };
-const { query, mutation, event, listener, error, createRegistry } = init<{
+const { query, mutation, action, event, listener, error, createRegistry } = init<{
   scope: Scope;
   db: Store;
   services: { log: string[] };
@@ -40,6 +40,23 @@ const items = {
     handler: async ({ db }) => (db.rows.items ?? []).length,
   }),
   wipe: mutation({ input: z.object({}), handler: async () => {} }),
+  onDay: query({
+    input: z.object({ day: z.string().transform((s) => new Date(s)) }),
+    authorize: anyone,
+    handler: async (_ctx, { day }) => day.toISOString(),
+  }),
+};
+/** An agent inside an action: its ctx is the caller. Returns what the model was told about its tool call. */
+const assistant = {
+  ask: action({
+    input: z.object({ day: z.unknown() }),
+    authorize: anyone,
+    async handler(ctx, { day }) {
+      const model = agentCalling("onDay", { day });
+      await generateText({ model, tools: { onDay: toAITool(ctx, items.onDay) }, prompt: "Which day?", stopWhen: isStepCount(3) });
+      return toolResultSeenBy(model);
+    },
+  }),
 };
 const services = { log: [] as string[] };
 const audit = { onAdded: listener({ event: () => added, handler: async ({ services }, { name }) => { services.log.push(name); } }) };
@@ -47,11 +64,11 @@ const audit = { onAdded: listener({ event: () => added, handler: async ({ servic
 function setup() {
   const db = memoryDatabase();
   services.log.length = 0;
-  return { db, registry: createRegistry({ modules: { items, audit }, database: { adapter: db }, services }) };
+  return { db, registry: createRegistry({ modules: { items, audit, assistant }, database: { adapter: db }, services }) };
 }
 
 /** The agent's tools: you pick and name them. */
-const toolsFor = (caller: Caller<Scope>, options?: AIToolOptions) => ({ items_add: toAITool(caller, items.add, options) });
+const toolsFor = (caller: CallerLike<Scope>, options?: AIToolOptions) => ({ items_add: toAITool(caller, items.add, options) });
 
 /** A scripted model: calls one tool, then answers. */
 function agentCalling(toolName: string, input: unknown) {
@@ -138,3 +155,20 @@ test("unexpected errors never reach the model: it sees internal_error, onError g
   expect(reported).toEqual(["connection refused at 10.0.0.3:5432"]);
 });
 
+
+test("the model's input is parsed once, by the function's schema: transforms work", async () => {
+  const { registry } = setup();
+  const caller = registry.as({ actor: "ana" });
+  const model = agentCalling("onDay", { day: "2026-01-01" });
+  await generateText({ model, tools: { onDay: toAITool(caller, items.onDay) }, prompt: "Which day?", stopWhen: isStepCount(3) });
+  expect(toolResultSeenBy(model)).toEqual({ type: "text", value: "2026-01-01T00:00:00.000Z" });
+  expect(await caller.run(assistant.ask, { day: "2026-01-01" })).toEqual({ type: "text", value: "2026-01-01T00:00:00.000Z" });
+});
+
+test("in an action, the ctx is the caller, and bad input from the model reaches it as invalidInput, so it can retry", async () => {
+  const { registry } = setup();
+  const seen = (await registry.as({ actor: "ana" }).run(assistant.ask, { day: 3 })) as { type: string; value: string };
+  expect(seen.type).toEqual("error-text");
+  expect(seen.value).toStartWith('Error: invalidInput {"issues":[{"message":');
+  expect(seen.value).toContain('"path":["day"]');
+});

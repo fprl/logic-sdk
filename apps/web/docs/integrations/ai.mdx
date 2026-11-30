@@ -68,6 +68,8 @@ export const respond = action({
 });
 ```
 
+The ctx works as the caller in an action, a listener or a cron: each can run any function. A helper that builds tools from either takes a `CallerLike<Scope>` (`const toolsFor = (caller: CallerLike<Scope>) => ({ ... })`). A mutation's or a query's ctx can't, since it can't run actions.
+
 Inside the action, something that runs as someone else gets the scope it needs, as any call does: `ctx.run(runs.record, step, { scope: { kind: "system", job: "agents.respond", actor: null, accountId: ctx.scope.accountId } })`.
 
 ## Other AI SDK options
@@ -100,10 +102,11 @@ The tool runs only after the person approves, and then it goes through `authoriz
 
 | Failure | The model gets |
 |---|---|
+| Input that doesn't match the function's schema | `invalidInput` and the issues, e.g. `invalidInput {"issues":[{"message":"Expected string","path":["day"]}]}` |
 | An app error (`ctx.error(...)`, a failed policy...) | Its code, its message and details, e.g. `pricing.minNights: Stay at least 2 nights {"minNights":2,"nights":1}` |
 | Anything unexpected | `internal_error` only |
 
-App errors reach the model on purpose, so it can recover: suggest other dates, ask for a longer stay. Unexpected errors are reported to `onError` (default: `console.error`) and never reach the model's context, so database messages and stack traces stay private.
+The function's schema parses the model's input once, as on any call, so a `.transform()` gets the raw value; the model only sees its JSON Schema. App errors reach the model on purpose, so it can recover: suggest other dates, ask for a longer stay. Unexpected errors are reported to `onError` (default: `console.error`) and never reach the model's context, so database messages and stack traces stay private.
 
 ## Requirements
 

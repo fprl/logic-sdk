@@ -5,6 +5,7 @@ export type {
   Call,
   CallJob,
   Caller,
+  CallerLike,
   Config,
   Constructor,
   Cron,
@@ -30,11 +31,8 @@ export type {
   Fn,
   FnIn,
   FnOut,
-  ForFunctions,
-  ForListeners,
   Frozen,
   In,
-  InProcess,
   Job,
   JobOutcome,
   JobsAdapter,
@@ -77,4 +75,4 @@ export type {
 export { AppError, isAppError, unauthenticated, type ErrorKind } from "./core/errors.ts";
 export { inProcess } from "./core/in-process.ts";
 export { defaultBackoff, storedUniqueKey } from "./core/jobs.ts";
-export { createRegistry, describeModules, init } from "./core/registry.ts";
+export { describeModules, init } from "./core/registry.ts";

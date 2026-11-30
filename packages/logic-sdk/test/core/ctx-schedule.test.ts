@@ -1,7 +1,8 @@
 // ctx.schedule: a call committed with the mutation, held by the adapter, run as its stored scope.
 import { z } from "zod";
 import { expect, test } from "bun:test";
-import { createRegistry, type Call, type Job } from "../../src/index.ts";
+import { type Call, type Job } from "../../src/index.ts";
+import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
 import { createTestRegistry } from "../../src/testing.ts";
 import { action, event, listener, mutation, scheduleSetup, type Scope } from "../support/app.ts";
 import { memoryDatabase } from "../support/memory-db.ts";

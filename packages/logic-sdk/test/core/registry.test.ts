@@ -1,8 +1,9 @@
 // The registry: ids, guards, wrap and meta.
 import { z } from "zod";
 import { expect, test } from "bun:test";
-import { createRegistry, init, type Call, type Delivery, type AppError } from "../../src/index.ts";
-import { add, deliveriesIn, event, items, listener, mutation, query, regSetup, setup, type Scope } from "../support/app.ts";
+import { init, type Call, type Delivery, type AppError } from "../../src/index.ts";
+import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
+import { add, deliveriesIn, error, event, items, listener, mutation, query, regSetup, setup, type Scope } from "../support/app.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 test("registry: ids come from module keys", () => {
@@ -87,4 +88,13 @@ test("ids: a duplicate or a dotted id throws at createRegistry", () => {
   expect(() => createRegistry({ modules: { m: { a, b } } })).toThrow("m.a and m.b both have the id m.a. Ids must be unique");
   const dotted = query({ id: "other.a", handler: async () => 1 });
   expect(() => createRegistry({ modules: { m: { dotted } } })).toThrow(/m\.dotted has id "other\.a"\. Give the local name/);
+});
+
+test("errors: an error can't take a code the library raises itself (notFound, forbidden, invalidInput)", () => {
+  const notFound = error();
+  expect(() => createRegistry({ modules: { m: { notFound } } })).toThrow(/m\.notFound would be m\.notFound, a code the library raises itself/);
+  const gone = error({ id: "forbidden" });
+  expect(() => createRegistry({ modules: { m: { gone } } })).toThrow(/m\.gone would be m\.forbidden/);
+  const missing = error({ kind: "not_found" });
+  expect(createRegistry({ modules: { m: { missing } } }).definitions.errors.map((e) => e.id)).toEqual(["m.missing"]);
 });

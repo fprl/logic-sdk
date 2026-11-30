@@ -199,7 +199,7 @@ export function makeJobs(deps: JobsDeps) {
 
   // ── queues ───────────────────────────────────────────────────────────────
   for (const q of queues)
-    if (typeof q !== "string" || !q || q === "default") throw new Error(`[logic-sdk] jobs.queues takes names besides "default" (got ${JSON.stringify(q)}).`);
+    if (!q || q === "default") throw new Error(`[logic-sdk] jobs.queues takes names besides "default" (got ${JSON.stringify(q)}).`);
   if (new Set(queues).size !== queues.length) throw new Error(`[logic-sdk] jobs.queues lists a queue twice: ${queues.join(", ")}.`);
   const queueNames = ["default", ...queues];
   if (queues.length && !jobsAdapter.queues)
@@ -417,6 +417,13 @@ export function makeJobs(deps: JobsDeps) {
     const { timeout } = l.listener;
     const stop = timeout ? new AbortController() : undefined;
     if (l.listener.retry) retryApp = l.listener.retry;
+    /** The payload as the listener reads it today, or why this job no longer fits it. */
+    const current = async (): Promise<{ payload: unknown } | { stale: string }> => {
+      // its listener's event now: one renamed without an `id`, or a listener moved to another event, leaves stale jobs
+      if (idOf(l.event) !== envelope.name) return { stale: `[logic-sdk] ${l.id} now listens to ${idOf(l.event)}, and this job is for ${envelope.name}.` };
+      const r = await l.event.payload["~standard"].validate(envelope.payload);
+      return r.issues ? { stale: `[logic-sdk] ${envelope.name} payload no longer matches its schema: ${JSON.stringify(describeIssues(r.issues))}` } : { payload: r.value };
+    };
     const hook = l.listener.failed;
     // with today's scope and the parsed payload, as its handler would get them; a stale job or a scope that's gone has neither
     if (hook)
@@ -424,21 +431,18 @@ export function makeJobs(deps: JobsDeps) {
         if (error instanceof StalePayload) return;
         const stored = job.scope ?? envelope.scope;
         const scope = jobScope?.load ? await jobScope.load(loadCtx(), stored) : stored;
-        const r = await l.event.payload["~standard"].validate(envelope.payload);
-        if (!scope || r.issues || idOf(l.event) !== envelope.name) return;
-        const ctxEvent: ListenerEvent = { id: envelope.id, name: envelope.name, payload: r.value, occurredAt: envelope.occurredAt, attempt };
-        return hook({ ...handlerCtx(scope, envelope.depth, l.id, queued), event: ctxEvent } as never, r.value, error); // SAFETY: as the handler's
+        const today = await current();
+        if (!scope || "stale" in today) return;
+        const ctxEvent: ListenerEvent = { id: envelope.id, name: envelope.name, payload: today.payload, occurredAt: envelope.occurredAt, attempt };
+        return hook({ ...handlerCtx(scope, envelope.depth, l.id, queued), event: ctxEvent } as never, today.payload, error); // SAFETY: as the handler's
       };
     return attemptOnce(async () => {
       const scope = await scopeOf(job, job.scope ?? envelope.scope, attempt);
       if (!scope) return "discarded";
       const handled = wrap({ id: l.id, kind: "listener", job: { id: job.id, attempt }, meta: l.listener.meta, input: envelope.payload, scope, depth: 0 }, async () => {
-        // its listener's event now: one renamed without an `id`, or a listener moved to another event, leaves stale jobs
-        if (idOf(l.event) !== envelope.name)
-          throw new StalePayload(`[logic-sdk] ${l.id} now listens to ${idOf(l.event)}, and this job is for ${envelope.name}.`);
-        const r = await l.event.payload["~standard"].validate(envelope.payload);
-        if (r.issues) throw new StalePayload(`[logic-sdk] ${envelope.name} payload no longer matches its schema: ${JSON.stringify(describeIssues(r.issues))}`);
-        const payload = r.value;
+        const today = await current();
+        if ("stale" in today) throw new StalePayload(today.stale);
+        const { payload } = today;
         const ctxEvent: ListenerEvent = { id: envelope.id, name: envelope.name, payload, occurredAt: envelope.occurredAt, attempt };
         return l.listener.handler({ ...handlerCtx(scope, envelope.depth, l.id, queued, stop?.signal), event: ctxEvent } as never, payload); // SAFETY: as in registry.ts's invoke: the ctx was built for a listener
       });
@@ -472,9 +476,10 @@ export function makeJobs(deps: JobsDeps) {
    */
   function due(at: Date, only?: string): CronJob[] {
     const { minute, stamp } = minuteOf(at, "tick");
-    return scheduled
-      .filter((c) => (only === undefined ? isDue(c.schedule, minute, c.cron.timezone) : c.id === only))
-      .map((c) => ({ kind: "cron", id: `${c.id}@${stamp}`, cron: c.id, scheduledAt: minute.toISOString(), attempts: c.cron.attempts ?? 1, ...(c.cron.queue ? { queue: c.cron.queue } : {}) }));
+    return scheduled.filter((c) => (only === undefined ? isDue(c.schedule, minute, c.cron.timezone) : c.id === only)).map((c) => cronJob(c, minute, `${c.id}@${stamp}`));
+  }
+  function cronJob(c: RegisteredCron, minute: Date, id: string): CronJob {
+    return { kind: "cron", id, cron: c.id, scheduledAt: minute.toISOString(), attempts: c.cron.attempts ?? 1, ...(c.cron.queue ? { queue: c.cron.queue } : {}) };
   }
 
   const jobs: Jobs = {
@@ -564,7 +569,7 @@ export function makeJobs(deps: JobsDeps) {
             : "[logic-sdk] jobs.invoke got a cron that isn't registered: export it from its module.",
         );
       const { minute, stamp } = minuteOf(options.at ?? now(), "jobs.invoke({ at })");
-      const job: CronJob = { kind: "cron", id: `${c.id}@${stamp}-${crypto.randomUUID()}`, cron: c.id, scheduledAt: minute.toISOString(), attempts: c.cron.attempts ?? 1, ...(c.cron.queue ? { queue: c.cron.queue } : {}) };
+      const job = cronJob(c, minute, `${c.id}@${stamp}-${crypto.randomUUID()}`);
       await enqueueAlone([job]);
       const queued: Job[] = [];
       await jobsAdapter.deliver([job], runnerInto(queued)); // unlike a tick, a hand-off that fails throws: whoever invoked it needs to know

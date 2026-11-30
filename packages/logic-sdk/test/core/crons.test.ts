@@ -1,7 +1,8 @@
 // Crons: tick, a run as a job, invoke.
 import { z } from "zod";
 import { expect, test } from "bun:test";
-import { createRegistry, init, type Call, type FailureInfo, type Job } from "../../src/index.ts";
+import { init, type Call, type FailureInfo, type Job } from "../../src/index.ts";
+import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
 import { action, cron, cronSetup, event, inline, listener, mutation, signedIn, system, type Scope } from "../support/app.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 

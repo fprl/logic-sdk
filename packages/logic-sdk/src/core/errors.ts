@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
-import type { ErrorDef } from "./types.ts";
+import type { Caller, ErrorDef, Fn } from "./types.ts";
 
 /* ────────────────────────────────────────────────────────────────────────────
  * Errors
@@ -8,9 +8,9 @@ import type { ErrorDef } from "./types.ts";
 export type ErrorKind = "invalid" | "unauthenticated" | "forbidden" | "not_found" | "conflict" | "rejected";
 
 /**
- * An expected failure: a `kind` (a small fixed set), a namespaced `code` and its `details`. No HTTP here; adapters map
+ * An expected failure: a `kind` (a small fixed set), a namespaced `code` and its `details`. No HTTP here; integrations map
  * kinds to statuses. Anything else thrown (including invalid output or event payloads, which are bugs) is unexpected:
- * adapters answer 500 and report it.
+ * integrations answer 500 and report it.
  */
 export class AppError<C extends string = string, D = unknown> extends Error {
   readonly kind: ErrorKind;
@@ -42,14 +42,18 @@ export const messageOf = (message: string | ((details: any) => string) | undefin
   return message.replace(/\$([A-Za-z_][A-Za-z0-9_]*)/g, (whole, key: string) => (key in values ? String(values[key]) : whole));
 };
 
-/** `caller.try`: the value, or the expected failure as a value. Anything unexpected still throws. */
-export async function tryRun<T>(run: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: AppError }> {
-  try {
-    return { ok: true, value: await run() };
-  } catch (error) {
-    if (error instanceof AppError) return { ok: false, error };
-    throw error;
-  }
+/** A `Caller` from a scope and how it runs: `try` gives the value, or the expected failure as a value. Anything unexpected still throws. */
+export function callerOf<S extends object, E>(scope: S, run: (fn: Fn, ...args: any[]) => Promise<unknown>): Caller<S, E> {
+  const attempt = async (fn: Fn, ...args: any[]) => {
+    try {
+      return { ok: true, value: await run(fn, ...args) };
+    } catch (error) {
+      if (error instanceof AppError) return { ok: false, error };
+      throw error;
+    }
+  };
+  // SAFETY: run and attempt take what Caller's typed signatures take; the error's code is typed by the registry
+  return { scope, run, try: attempt } as never;
 }
 
 /** The module part of an id: "bookings" for "bookings.confirm". */

@@ -1,6 +1,7 @@
 // A tiny two-module app (separate consts, like real module files), and the setups the core tests share.
 import { z } from "zod";
-import { createRegistry, init, type Delivery, type Job, type Runner } from "../../src/index.ts";
+import { init, type Delivery, type Job, type Runner } from "../../src/index.ts";
+import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
 import { memoryDatabase, type Store } from "./memory-db.ts";
 
 /** Like inProcess(), one try per run here, but it says it retries: for tests of what `attempts` do, which inProcess() refuses. */

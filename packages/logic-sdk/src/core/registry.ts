@@ -1,5 +1,5 @@
-import { AppError, CaughtNestedFailure, describeIssues, forbiddenOf, messageOf, moduleOf, PRIVATE, tryRun, type ErrorKind } from "./errors.ts";
-import { inProcess, runsNow } from "./in-process.ts";
+import { AppError, CaughtNestedFailure, describeIssues, forbiddenOf, messageOf, moduleOf, PRIVATE, callerOf, type ErrorKind } from "./errors.ts";
+import { inProcess } from "./in-process.ts";
 import { ADAPTERS, deliveryOf, isPlainObject, makeJobs, replaceKeyOf, workersOf } from "./jobs.ts";
 import { assertTimeZone, parseSchedule } from "./schedule.ts";
 import { BRAND, INTERNAL } from "./types.ts";
@@ -8,7 +8,6 @@ import type {
   AppErrorOf,
   Call,
   CallJob,
-  CallMetaOf,
   Config,
   ConfigOf,
   ReaderOf,
@@ -30,7 +29,7 @@ import type {
   Kind,
   Listener,
   ListenerCtx,
-  ListenerMetaOf,
+  MetaOf,
   MutationCtx,
   Out,
   Overrides,
@@ -59,7 +58,7 @@ type TypedOptions<C extends Config, Mods extends Record<string, object>, T> = Om
   /** Background work: `jobs: { adapter: databaseQueue(), scope: { store, load } }`. Default: in-process, scope as-is (nothing waits). */
   jobs?: JobsOptions<ScopeOf<C>, T, ReaderOf<C>, Frozen<ConfigOf<C>>>;
   /** Wraps every call, including ones that fail validation or authorization: logging, tracing, audit. */
-  wrap?: (call: Call<CallMetaOf<C>>, next: () => Promise<unknown>) => Promise<unknown>;
+  wrap?: (call: Call<MetaOf<C>>, next: () => Promise<unknown>) => Promise<unknown>;
 } &
   ({} extends ServicesOf<C> ? { services?: ServicesOf<C> } : { services: ServicesOf<C> }) &
   ({} extends ConfigOf<C> ? { config?: ConfigOf<C> } : { config: ConfigOf<C> }) &
@@ -97,7 +96,7 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
   return {
     /** Create the registry once at startup: `createRegistry({ modules, database, services })`. */
     createRegistry: <const Mods extends Record<string, object>, T = ScopeOf<C>>(options: TypedOptions<C, Mods, T>) =>
-      build<ScopeOf<C>, Mods, ConfigOf<C>, ServicesOf<C>, AppErrorOf<Mods>>(options as RegistryOptions<Mods>, {}), // meta in wrap is typed by CallMetaOf<C>; the values come from typed defs
+      build<ScopeOf<C>, Mods, ConfigOf<C>, ServicesOf<C>, AppErrorOf<Mods>>(options as RegistryOptions<Mods>, {}), // meta in wrap is typed by MetaOf<C>; the values come from typed defs
     /** Reads data. Can run other queries. No writes, no events, no services. */
     query: make("query") as Constructor<C, "query">,
     /** Changes data inside one transaction. Can run queries and mutations (same transaction) and emit events. */
@@ -159,7 +158,7 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
       parseSchedule(schedule);
       if (timezone !== undefined) assertTimeZone(timezone);
       checkAttempts("cron", attempts);
-      // meta is checked against ListenerMetaOf<C> above and stored loose, like a listener's, for wrap and adapters
+      // meta is checked against MetaOf<C> above and stored loose, like a listener's, for wrap and integrations
       return Object.freeze({ [BRAND]: "cron" as const, kind: "cron" as const, id, schedule, timezone, scope, attempts, queue, meta: meta as Cron["meta"], handler, retry, failed });
     },
     /**
@@ -219,7 +218,7 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
        * lists them: `work(registry, { queues: ["mail", "default"] })`.
        */
       queue?: string;
-      meta?: ListenerMetaOf<C>;
+      meta?: MetaOf<C>;
       handler: (ctx: ListenerCtx<C, O>, payload: O) => Promise<unknown>;
       /**
        * Which of the app's errors are worth another try, while `attempts` are left: `retry: (e) => stock.locked.is(e)`.
@@ -242,7 +241,7 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
         throw new Error(`[logic-sdk] listener timeout must be seconds, more than 0 (got ${timeout}).`);
       // two jobs of one key with different values would be inserted in `unique` order (the lock order), not emit order
       if (key && unique) throw new Error("[logic-sdk] a listener takes key or unique, not both: key runs every job in order, unique drops the ones waiting.");
-      // meta is checked against ListenerMetaOf<C> above and stored loose, like Fn.meta, for wrap and adapters
+      // meta is checked against MetaOf<C> above and stored loose, like Fn.meta, for wrap and integrations
       return Object.freeze({ [BRAND]: "listener" as const, kind: "listener" as const, id, event, attempts, delay, when, key, unique, scope, timeout, queue, meta: meta as Listener["meta"], handler, retry, failed });
     },
   };
@@ -265,7 +264,7 @@ type CronDef<C extends Config, Sc> = {
   attempts?: number;
   /** Its queue, one of `jobs.queues`, like a listener's. Default `"default"`. */
   queue?: string;
-  meta?: ListenerMetaOf<C>;
+  meta?: MetaOf<C>;
   /** The work, like a listener's handler: an action's ctx, plus `ctx.cron` (`scheduledAt`, `attempt`). */
   handler: (ctx: CronCtx<C, Sc>) => Promise<unknown>;
   /** Which of the app's errors are worth another try, like a listener's `retry`. Default: a `conflict`. */
@@ -336,7 +335,7 @@ function caughtNestedFailure(id: string, tx: TxState): CaughtNestedFailure {
   );
 }
 
-/** Create the registry once at startup. Prefer the `createRegistry` returned by `init()`: it's typed with your config. */
+/** An untyped registry, for the library's own tests. Apps use the `createRegistry` that `init()` returns: it's typed with their config. */
 export function createRegistry<S extends object = object, const Mods extends Record<string, object> = Record<string, object>>(
   options: RegistryOptions<Mods>,
 ) {
@@ -398,6 +397,9 @@ const isBranded = (v: unknown): v is Fn | EventDef | Listener | Cron | ErrorDef<
  * What `createRegistry` finds in your modules, without a database or services: every function, event, listener and
  * cron with its id. For tools (the CLI, docs generators) that inspect an app without running it.
  */
+/** What `ctx.error.notFound()`, a refused policy and bad input raise: an error of the app's can't take these names. */
+const BUILT_IN_CODES = ["notFound", "forbidden", "invalidInput"];
+
 export function describeModules(modules: Record<string, object>) {
   const ids = new Map<object, string>();
   const functions: RegisteredFn[] = [];
@@ -420,7 +422,11 @@ export function describeModules(modules: Record<string, object>) {
       taken.set(id, name);
       ids.set(value, id);
       if (value.kind === "event") events.push({ id, module, name, event: value });
-      else if (value.kind === "error") errors.push({ id, module, name, error: value });
+      else if (value.kind === "error") {
+        if (BUILT_IN_CODES.includes(local))
+          throw new Error(`[logic-sdk] ${module}.${name} would be ${id}, a code the library raises itself (${BUILT_IN_CODES.join(", ")}). Name it for what went wrong, or give it an id.`);
+        errors.push({ id, module, name, error: value });
+      }
       else if (value.kind === "listener") listeners.push({ id, module, name, listener: value, event: value.event() });
       else if (value.kind === "cron") crons.push({ id, module, name, cron: value });
       else functions.push({ id, module, name, kind: value.kind, fn: value });
@@ -444,7 +450,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
   // a job any adapter but inProcess() keeps runs as a scope saved earlier: rebuild it, or its roles are the ones from
   // back then (AshOban's actor_persister). The app's adapter, so a test registry agrees with the app it wraps.
   const appAdapter = options.jobs?.adapter;
-  if (appAdapter && !runsNow(appAdapter) && !jobScope?.load)
+  if (appAdapter && !appAdapter.runsNow && !jobScope?.load)
     throw new Error(
       "[logic-sdk] Your jobs adapter keeps jobs to run later, so set jobs.scope.load: it rebuilds the scope when a job runs, with today's " +
         "roles (null discards the job). Add `store` to save only ids. To keep the scope as it was, `load: (_ctx, saved) => saved`.",
@@ -677,7 +683,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         // SAFETY: the registry erases each policy's scope type; the caller's scope is the app's Scope by construction
         if (fn.authorize(frame.scope as never) !== true) throw new AppError("forbidden", forbiddenOf(id), undefined, { trail: frame.trail });
       }
-      // no `input`: the function takes nothing, whatever an adapter sends (AI tools send `{}`)
+      // no `input`: the function takes nothing, whatever an integration sends (AI tools send `{}`)
       return fn.input ? parseInput(fn.input, rawInput, id, depth > 0) : undefined;
     };
     const execute = async (input: unknown, ctx: unknown) => {
@@ -788,7 +794,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     as: (scope) => {
       const run = (fn: Fn, input?: unknown, options?: RunOptions) =>
         invoke(fn, input, enter({ scope, trail: [], eventDepth: 0 }, options), ["query", "mutation", "action"]);
-      return { scope, run, try: (fn: Fn, input?: unknown, options?: RunOptions) => tryRun(() => run(fn, input, options)) as never };
+      return callerOf(scope, run);
     },
     definitions: { functions, events, listeners, crons, errors },
     idOf,
