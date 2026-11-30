@@ -14,7 +14,7 @@ A job is one listener delivery, scheduled call, or cron run.
       <Node title="Done" subtitle="Runner removes the job" />
       <Node title="Retry" subtitle="Backoff then claim again" />
       <Node title="Failed" subtitle="Adapter keeps the job">
-        <Check>Then runs the `failed` handler</Check>
+        <Check>Runs `failed`, if the listener has one</Check>
       </Node>
     </Fan>
   </Flow>
