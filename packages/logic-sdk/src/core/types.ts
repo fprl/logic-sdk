@@ -139,31 +139,32 @@ type FnIds<Mods> = {
     [N in keyof Mods[M] & string]: Mods[M][N] extends Fn<Kind, any, any, any, any, any, infer Id> ? IdOf<M, N, Id> : never;
   }[keyof Mods[M] & string];
 }[keyof Mods & string];
-/** Every error a registry's modules define, as the `AppError` it raises, code included. */
-type DefinedErrors<Mods> = {
-  [M in keyof Mods & string]: {
-    [N in keyof Mods[M] & string]: Mods[M][N] extends ErrorDef<any, infer O, infer Id> ? AppError<`${M}.${Id extends string ? Id : N}`, O> : never;
-  }[keyof Mods[M] & string];
-}[keyof Mods & string];
+type Issues = { issues: { message: string; path?: PropertyKey[] }[] };
 /**
- * The library's own, typed from the registered names: a refused policy and bad input name the function, not found
- * names the module (and so does a refused private function). Loose when the modules aren't known.
+ * What a refused call gives back: every error the modules define (code `"<module>.<export or id>"`), and the library's
+ * own, typed from the registered names: a refused policy and bad input name the function, not found names the module
+ * (and so does a refused private function); loose when the modules aren't known. Read as `ErrorsOf<Mods>["errors"]`:
+ * a property read has no alias, so editors print the union as its `AppError` members, not as the types that built it.
  */
-type BuiltinErrors<Mods> = string extends keyof Mods
-  ? BuiltinErrorsFor<string, string>
-  : BuiltinErrorsFor<keyof Mods & string, FnIds<Mods>>;
-type BuiltinErrorsFor<Module extends string, Function extends string> =
-  | AppError<`${Function | Module}.forbidden`, undefined>
-  | AppError<`${Function}.invalidInput`, { issues: { message: string; path?: PropertyKey[] }[] }>
-  | AppError<`${Module}.notFound`, undefined>;
-/** What a refused call gives back: one of the registry's errors (typed by its code), or a built-in. */
-export type ErrorsOf<Mods> = DefinedErrors<Mods> | BuiltinErrors<Mods>;
-/** Every event a registry's modules export, as `emit` returns it and a row would store it: `{ name, payload }`, by name. */
-type EventsOf<Mods> = {
-  [M in keyof Mods & string]: {
-    [N in keyof Mods[M] & string]: Mods[M][N] extends EventDef<infer I, any, infer Id> ? { name: IdOf<M, N, Id>; payload: I } : never;
-  }[keyof Mods[M] & string];
-}[keyof Mods & string];
+export interface ErrorsOf<Mods> {
+  errors:
+    | {
+        [M in keyof Mods & string]: {
+          [N in keyof Mods[M] & string]: Mods[M][N] extends ErrorDef<any, infer O, infer Id> ? AppError<`${M}.${Id extends string ? Id : N}`, O> : never;
+        }[keyof Mods[M] & string];
+      }[keyof Mods & string]
+    | AppError<`${string extends keyof Mods ? string : FnIds<Mods> | (keyof Mods & string)}.forbidden`, undefined>
+    | AppError<`${string extends keyof Mods ? string : FnIds<Mods>}.invalidInput`, Issues>
+    | AppError<`${string extends keyof Mods ? string : keyof Mods & string}.notFound`, undefined>;
+}
+/** Every event a registry's modules export, as `emit` returns it and a row would store it: `{ name, payload }`, by name. Read as `EventsOf<Mods>["events"]`, like `ErrorsOf`, so editors print its members. */
+interface EventsOf<Mods> {
+  events: {
+    [M in keyof Mods & string]: {
+      [N in keyof Mods[M] & string]: Mods[M][N] extends EventDef<infer I, any, infer Id> ? { name: IdOf<M, N, Id>; payload: I } : never;
+    }[keyof Mods[M] & string];
+  }[keyof Mods & string];
+}
 
 /** `I`: what `emit` takes. `O`: what listeners receive (after the payload schema's transforms and defaults). */
 export interface EventDef<I = unknown, O = I, Id extends string | undefined = string | undefined, S extends Schema = Schema> {
@@ -965,7 +966,7 @@ export type AppErrorOf<R> = R extends Registry<any, any, any, any, infer E> ? E 
 /** A registry's caller type, for code that passes one around: `CallerOf<typeof registry>`. */
 export type CallerOf<R> = R extends Registry<infer S, any, any, any, infer E> ? Caller<S, E> : never;
 /** Every event a registry knows, `{ name, payload }` by name, to type rows that store what `emit` returned: `EventOf<typeof registry>`. */
-export type EventOf<R> = R extends Registry<any, infer Mods, any, any, any> ? EventsOf<Mods> : never;
+export type EventOf<R> = R extends Registry<any, infer Mods, any, any, any> ? EventsOf<Mods>["events"] : never;
 
 export interface Registry<S extends object = object, Mods extends Record<string, object> = Record<string, object>, Cf = unknown, Sv = unknown, E = AppError> {
   /** Bind who is calling, once per request, job or test: `const caller = registry.as(scope)`. */

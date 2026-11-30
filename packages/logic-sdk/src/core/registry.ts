@@ -96,7 +96,7 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
   return {
     /** Create the registry once at startup: `createRegistry({ modules, database, services })`. */
     createRegistry: <const Mods extends Record<string, object>, T = ScopeOf<C>>(options: TypedOptions<C, Mods, T>) =>
-      build<ScopeOf<C>, Mods, ConfigOf<C>, ServicesOf<C>, ErrorsOf<Mods>>(options as RegistryOptions<Mods>, {}), // meta in wrap is typed by MetaOf<C>; the values come from typed defs
+      build<ScopeOf<C>, Mods, ConfigOf<C>, ServicesOf<C>, ErrorsOf<Mods>["errors"]>(options as RegistryOptions<Mods>, {}), // meta in wrap is typed by MetaOf<C>; the values come from typed defs
     /** Reads data. Can run other queries. No writes, no events, no services. */
     query: make("query") as Constructor<C, "query">,
     /** Changes data inside one transaction. Can run queries and mutations (same transaction) and emit events. */
