@@ -245,11 +245,12 @@
   position: relative;
   display: grid;
   flex: none;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: auto;
   grid-template-rows: 1fr 1.25rem 1fr;
   place-items: center;
   row-gap: 0.125rem;
-  inline-size: var(--diagram-flow-gap);
+  inline-size: max-content;
+  min-inline-size: var(--diagram-flow-gap);
 }
 
 .sdk-diagram-arrow > .sdk-diagram-badge {
@@ -290,7 +291,8 @@
   font-size: 0.6875rem;
   line-height: 1.2;
   text-align: center;
-  overflow-wrap: anywhere;
+  white-space: nowrap; /* a label is a word or two: never split it */
+  padding-inline: 0.25rem;
 }
 
 .sdk-diagram-fan {
