@@ -1,31 +1,20 @@
 ---
 import PageLayout from "blume/components/layout/PageLayout.astro";
 import data from "blume:data";
+import Check from "../components/diagram/Check.astro";
+import Diagram from "../components/diagram/Diagram.astro";
+import Fan from "../components/diagram/Fan.astro";
+import Flow from "../components/diagram/Flow.astro";
+import Group from "../components/diagram/Group.astro";
+import Node from "../components/diagram/Node.astro";
 
 const { config } = data;
 
-const example = `/** Confirm a pending booking */
-export const confirm = mutation({
-  input: z.object({ bookingId: z.uuid() }),
-  output: Booking,
-  authorize: staff,                                  // on every call, nested ones too
-  async handler(ctx, input) {
-    const b = await findBooking(ctx, input.bookingId); // other accounts' bookings: 404
-    if (b.status !== "pending") throw ctx.error(notPending);       // a defined error: "bookings.notPending"
-    await ctx.run(availability.hold, rangeOf(b));      // same transaction
-    ctx.emit(confirmed, { bookingId: b.id });          // delivered after commit
-    return setStatus(ctx, b.id, "confirmed");
-  },
-});
-
-const caller = registry.as({ actor, accountId, locale }); // HTTP, a job, a script, a test
-await caller.run(bookings.confirm, { bookingId });`;
-
 const points = [
-  { title: "One transaction", body: "A mutation and every mutation it runs commit together, across modules. A nested failure rolls back everything." },
-  { title: "Side effects after commit", body: "Mutations emit events. Listeners send the email once the data is safe, never from a transaction that might roll back." },
-  { title: "Authorization on every call", body: "Bind who is calling once. Each function's policy runs on every call, from HTTP, an agent, a job or another function, and narrows the scope's type." },
-  { title: "Tests without mocks", body: "Each test is a real transaction on a real database, always rolled back. Swap services for memory ones, freeze time." },
+  { title: "One transaction", code: "ctx.run(availability.hold, input)" },
+  { title: "Events after commit", code: "ctx.emit(confirmed, { bookingId })" },
+  { title: "Policies on every call", code: "authorize: staff" },
+  { title: "Tests with a real database", code: "createTestRegistry(registry)" },
 ];
 ---
 
@@ -39,37 +28,149 @@ const points = [
   logo={config.logo}
   navigation={data.navigation}
   ogEnabled={config.og.enabled}
-  page={{ title: "Logic SDK: business logic for TypeScript apps", description: config.description }}
+  page={{ title: "Logic SDK | Business logic for TypeScript", description: config.description }}
   searchEnabled={config.search.enabled}
   site={{ title: config.title, description: config.description }}
   siteUrl={config.site}
   themeMode={config.theme.mode}
   ui={data.ui}
 >
-  <main class="mx-auto flex max-w-5xl flex-col gap-16 px-6 py-20">
-    <section class="flex flex-col gap-6">
-      <h1 class="text-4xl font-semibold tracking-tight sm:text-5xl">Write your business logic once.</h1>
-      <p class="text-muted-foreground max-w-2xl text-lg">
-        Queries, mutations, actions and events as plain declarations. Call them from HTTP, a queue, a script or a test,
-        on Node, Bun or Cloudflare Workers.
-      </p>
-      <div class="flex flex-wrap items-center gap-3">
-        <a class="bg-foreground text-background rounded-md px-4 py-2 text-sm font-medium" href="/docs">Read the docs</a>
-        <code class="border-border rounded-md border px-3 py-2 text-sm">npm i logic-sdk</code>
+  <main class="home">
+    <header class="hero">
+      <h1>Write your business logic once.</h1>
+      <p>Run the same TypeScript functions from a route, an AI agent, a job, or a test.</p>
+      <div class="actions">
+        <a class="primary" href="/docs/quickstart">Quickstart</a>
+        <a href="/docs">Introduction</a>
       </div>
-    </section>
+    </header>
 
-    <pre class="border-border overflow-x-auto rounded-lg border p-5 text-sm leading-relaxed"><code>{example}</code></pre>
+    <Diagram caption="The database (1) commits changes before listeners (2) receive events.">
+      <Flow>
+        <Node title="Caller" subtitle="Runs as a scope" tone="muted">
+          <Check>Route</Check>
+          <Check>AI agent</Check>
+          <Check>Job</Check>
+          <Check>Test</Check>
+        </Node>
+        <Fan>
+          <Group slot="from" label="Registry">
+            <Node title="query" subtitle="Reads from the database" tone="accent" />
+            <Node title="mutation" subtitle="Changes data in a transaction" tone="accent" />
+            <Node title="action" subtitle="Uses services for side effects" tone="accent" />
+          </Group>
+          <Node title="Database" subtitle="Reads and saves data" />
+          <Node title="Listener" subtitle="Receives events after commit" />
+        </Fan>
+      </Flow>
+    </Diagram>
 
-    <section class="grid gap-6 sm:grid-cols-2">
-      {
-        points.map((p) => (
-          <div class="border-border rounded-lg border p-5">
-            <h2 class="mb-2 font-medium">{p.title}</h2>
-            <p class="text-muted-foreground text-sm">{p.body}</p>
-          </div>
-        ))
-      }
-    </section>
+    <ul class="points" aria-label="What you get">
+      {points.map(({ title, code }) => (
+        <li>
+          <strong>{title}</strong>
+          <code>{code}</code>
+        </li>
+      ))}
+    </ul>
   </main>
 </PageLayout>
+
+<style>
+  .home {
+    max-width: 67rem;
+    margin-inline: auto;
+    padding: clamp(2.75rem, 7vh, 5rem) 1.5rem 2.5rem;
+  }
+
+  .hero {
+    text-align: center;
+  }
+
+  h1 {
+    font-size: clamp(2.4rem, 6vw, 4.25rem);
+    font-weight: 650;
+    letter-spacing: -0.06em;
+    line-height: 1.05;
+    text-wrap: balance;
+  }
+
+  .hero p {
+    max-width: 35rem;
+    margin: 1rem auto 0;
+    color: var(--blume-muted-foreground);
+    font-size: clamp(1rem, 2vw, 1.2rem);
+    text-wrap: balance;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.75rem;
+    margin-block: 1.5rem 2rem;
+  }
+
+  .actions a {
+    padding: 0.65rem 1rem;
+    border: 1px solid var(--blume-border);
+    border-radius: 999px;
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+
+  .actions a:hover {
+    background: var(--blume-muted);
+  }
+
+  .actions .primary {
+    border-color: transparent;
+    background: var(--blume-foreground);
+    color: var(--blume-background);
+  }
+
+  .actions .primary:hover {
+    opacity: 0.85;
+  }
+
+  .home :global(.sdk-diagram) {
+    max-width: 53rem;
+    margin-inline: auto;
+  }
+
+  .home :global(.sdk-diagram-group > .sdk-diagram-node) {
+    width: 100%;
+    padding-block: 0.5rem;
+  }
+
+  .points {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1rem;
+    margin: 1.75rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  @media (max-width: 48rem) {
+    .points {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .points li {
+    display: grid;
+    align-content: start;
+    gap: 0.35rem;
+    padding-block-start: 0.85rem;
+    border-block-start: 1px solid var(--blume-border);
+    font-size: 0.875rem;
+  }
+
+  .points code {
+    color: var(--blume-muted-foreground);
+    font-family: var(--blume-font-mono);
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+  }
+</style>
