@@ -35,7 +35,7 @@ export function createApi<Bindings extends object = object>(shopFor: (c: Context
     return c.json(await c.var.caller.run(orders.ship, { orderId: c.req.param("id") }));
   });
 
-  // A domain error is its status and code; anything else, a bare 500, logged here, never sent.
+  // An app error is its status and code; anything else, a bare 500, logged here, never sent.
   app.onError((error, c) => {
     if (isAppError(error)) return toResponse(error);
     console.error(error);

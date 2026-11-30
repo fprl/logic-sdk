@@ -115,7 +115,7 @@ ctx.schedule(remindGuest, { bookingId }, { at: dayBefore(booking.checkIn) });
 | `logic-sdk/sqlite` | `databaseQueue`, `outbox` and `failedJobs` on SQLite with any ORM |
 | `logic-sdk/cloudflare` | Cloudflare Queues and Cron Triggers |
 | `logic-sdk/node` | `work(registry)`: a worker for jobs and crons in a long-running process |
-| `logic-sdk/fetch` | `toResponse`: a domain error as an HTTP response, for your own routes |
+| `logic-sdk/fetch` | `toResponse`: an app error as an HTTP response, for your own routes |
 | `logic-sdk/orpc` | `toORPCProcedure`: a function as an oRPC v2 procedure, for your router |
 | `logic-sdk/ai` | AI SDK tools: agents run your functions with the same rules |
 | `logic-sdk/testing` | Rolled-back test transactions, stubs, frozen time |

@@ -21,7 +21,7 @@ const take = mutation({
 });
 const registry = createRegistry({ modules: { x: { take, taken } }, database: { adapter: memoryDatabase() } });
 
-/** A route, as you'd write one in Hono or Next: run the function, map a domain error. */
+/** A route, as you'd write one in Hono or Next: run the function, map an app error. */
 async function route(request: Request) {
   try {
     if (request.headers.get("x-session") === "expired") throw unauthenticated();
@@ -33,7 +33,7 @@ async function route(request: Request) {
 const post = (body: unknown, headers: Record<string, string> = {}) =>
   route(new Request("http://x/take", { method: "POST", body: JSON.stringify(body), headers: { "x-user": "ana", ...headers } }));
 
-test("toResponse: a domain error is its status and a JSON body; 401 for unauthenticated(), 403 for a policy", async () => {
+test("toResponse: an app error is its status and a JSON body; 401 for unauthenticated(), 403 for a policy", async () => {
   const conflict = await post({ what: "taken" });
   expect(conflict.status).toBe(409);
   expect(await conflict.json()).toEqual({ error: { kind: "conflict", code: "x.taken", message: "x.taken" } });

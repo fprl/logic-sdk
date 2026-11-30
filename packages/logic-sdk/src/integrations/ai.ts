@@ -36,7 +36,7 @@ const noInput = jsonSchema({ type: "object", properties: {}, additionalPropertie
  * await generateText({ model, prompt, tools: { confirmBooking: toAITool(caller, bookings.confirm) } });
  * ```
  *
- * Domain errors reach the model (it sees the code and can react). Anything unexpected is reported
+ * App errors reach the model (it sees the code, the message and the details, and can react). Anything unexpected is reported
  * to `onError` and the model gets "internal_error", so internals never land in its context.
  */
 export function toAITool<F extends PublishableFn>(

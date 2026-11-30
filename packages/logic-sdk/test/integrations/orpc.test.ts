@@ -47,7 +47,7 @@ test("toORPCProcedure: a procedure for your own router; composes with your middl
   expect(seen).toEqual(["items.add"]);
 });
 
-test("toORPCProcedure: domain errors keep their kind and code", async () => {
+test("toORPCProcedure: app errors keep their kind and code", async () => {
   await expect(clientAs(null).items.add({ name: "x" })).rejects.toMatchObject({ code: "FORBIDDEN", data: { code: "items.add.forbidden" } });
   await expect(clientAs("ana").items.add({ name: "taken" })).rejects.toMatchObject({ code: "CONFLICT", data: { kind: "conflict", code: "items.taken" } });
 });

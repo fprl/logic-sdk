@@ -125,7 +125,7 @@ test("a consumer's job that fails for good is kept by jobs.failed", async () => 
   expect(kept).toEqual(["log.onAdded@e: listener exploded"]);
 });
 
-test("a job whose mutation swallowed a nested `reject` fails at once, as the `reject` would", async () => {
+test("a job whose mutation swallowed a nested refusal fails at once, as the refusal would", async () => {
   const happened = event({ payload: z.object({}) });
   const no = error();
   const refuses = mutation({ input: z.object({}), async handler({ error }) { throw error(no); } });

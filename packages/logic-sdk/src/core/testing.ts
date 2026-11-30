@@ -15,9 +15,8 @@ import {
   type Listener,
   type Registry,
 } from "./types.ts";
-import type { AppError } from "./errors.ts";
+import { tryRun, type AppError } from "./errors.ts";
 import { inProcess } from "./in-process.ts";
-import { tryRun } from "./registry.ts";
 import { replaceKeyOf } from "./jobs.ts";
 import { INTERNAL } from "./types.ts";
 

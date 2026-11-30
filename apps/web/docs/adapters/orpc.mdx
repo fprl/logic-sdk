@@ -48,7 +48,7 @@ await client.bookings.confirm({ bookingId });
 
 ## Errors
 
-Domain errors become `ORPCError`s with `data: { kind, code, details }`:
+App errors become `ORPCError`s with their `message`, and `data: { kind, code, details }`:
 
 | Kind | oRPC code |
 |---|---|

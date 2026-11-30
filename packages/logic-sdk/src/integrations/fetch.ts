@@ -11,7 +11,7 @@ export const statusOf: Record<ErrorKind, number> = {
 };
 
 /**
- * A domain error as a JSON response, `{ error: { kind, code, details } }` with its status, for your own routes
+ * An app error as a JSON response, `{ error: { kind, code, message, details } }` with its status, for your own routes
  * (Hono, Next route handlers, anything web-standard). Anything else is thrown again, so your framework makes the 500
  * and logs it, and its message never reaches the client.
  *

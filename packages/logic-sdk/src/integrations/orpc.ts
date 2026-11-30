@@ -12,7 +12,7 @@ export type ProcedureOf<F> =
     ? DecoratedProcedure<ORPCContext<ScopeOfFn<F>>, object, StandardSchemaV1<I, I>, StandardSchemaV1<O, O>, {}>
     : never;
 
-/** Domain error kind → oRPC error code (and so HTTP status through oRPC's handlers). */
+/** App error kind → oRPC error code (and so HTTP status through oRPC's handlers). */
 export const orpcCodeOf: Record<ErrorKind, string> = {
   invalid: "BAD_REQUEST",
   unauthenticated: "UNAUTHORIZED",

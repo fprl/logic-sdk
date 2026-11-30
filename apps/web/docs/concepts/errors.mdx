@@ -41,11 +41,12 @@ Every expected failure is an `AppError`, with a `kind`, a `code`, its `details`,
 | `conflict` | Someone got there first | An error with `kind: "conflict"` |
 | `rejected` | A rule said no | An error with no `kind` (the default) |
 
-Kinds are domain words, not status codes. Each integration maps them: see [HTTP](/docs/adapters/fetch#statuses) and [oRPC](/docs/adapters/orpc#errors). A job retries a `conflict` and fails any other kind at once; a listener or cron can say otherwise with [`retry`](/docs/concepts/jobs#which-failures-retry-retry).
+Kinds are plain words, not status codes. Each integration maps them: see [HTTP](/docs/adapters/fetch#statuses) and [oRPC](/docs/adapters/orpc#errors). A job retries a `conflict` and fails any other kind at once; a listener or cron can say otherwise with [`retry`](/docs/concepts/jobs#which-failures-retry-retry).
 
 ## Handling one at the edge: `caller.try`
 
 ```ts
+// a SvelteKit form: invalid() and error() are SvelteKit's
 const r = await caller.try(agents.update, { ...attrs, agentId });
 if (!r.ok) {
   switch (r.error.code) {
@@ -80,7 +81,18 @@ try {
 ```
 
 - **In an action, catch to compensate, fall back, or carry on with the rest of a batch.** Each mutation it ran committed (or rolled back) on its own.
-- **In a mutation, catch only to translate:** a nested mutation shares your transaction, and its failure has already doomed it. Catch a named error and throw your own (`if (!availability.datesTaken.is(e)) throw e; throw ctx.error(cannotConfirm)`), never a catch-all, which would turn a bug into a refusal.
+- **In a mutation, catch only to translate.** A nested mutation shares your transaction, so its failure has already doomed it: you can't carry on. Catch the error you expect, throw your own, and rethrow anything else. A catch-all would turn a bug into a refusal.
+
+```ts
+// in a mutation
+try {
+  await ctx.run(availability.hold, range);
+} catch (e) {
+  if (availability.datesTaken.is(e)) throw ctx.error(cannotConfirm);
+  throw e;
+}
+```
+
 - **To check before writing,** run a query: a nested query that refuses doesn't doom the transaction.
 - **To try again later,** don't catch: a job's [`retry`](/docs/concepts/jobs#which-failures-retry-retry) decides.
 

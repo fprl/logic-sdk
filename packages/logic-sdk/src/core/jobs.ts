@@ -347,12 +347,8 @@ export function makeJobs(deps: JobsDeps) {
     const { id, kind }: { id: string; kind: string } = job;
     /** Its definition's `failed`, once its last try failed: after it's kept, at most once. A throw is reported. */
     let afterFailed: ((error: unknown) => Promise<unknown>) | undefined;
-    /**
-     * Whether a failed try is tried again. Anything unexpected is; of the app's errors, what the listener's or cron's
-     * `retry` says, or by default only a `conflict` (someone got there first).
-     */
+    /** Which app errors get another try: the listener's or cron's `retry`, or only a `conflict` (someone got there first). */
     let retryApp = (error: AppError) => error.kind === "conflict";
-    const retries = (error: unknown) => !(error instanceof AppError) || retryApp(error);
     const failed = async (error: unknown) => {
       report(error, { ...info, outcome: "failed" });
       await fail?.(error);
@@ -371,9 +367,9 @@ export function makeJobs(deps: JobsDeps) {
       try {
         return await work();
       } catch (error) {
-        // a caught nested failure is retried as its cause would be: a swallowed `reject` still fails at once
+        // a caught nested failure is retried as its cause would be; anything unexpected always gets another try
         const decisive = error instanceof CaughtNestedFailure ? error.cause : error;
-        const retrying = attempt < attempts && !(decisive instanceof StalePayload) && retries(decisive);
+        const retrying = attempt < attempts && !(decisive instanceof StalePayload) && (!(decisive instanceof AppError) || retryApp(decisive));
         if (!retrying) return failed(error);
         report(error, { ...info, outcome: "retry" });
         throw error;

@@ -1,10 +1,11 @@
-import { AppError, CaughtNestedFailure, describeIssues, forbiddenOf, messageOf, moduleOf, PRIVATE, type ErrorKind } from "./errors.ts";
+import { AppError, CaughtNestedFailure, describeIssues, forbiddenOf, messageOf, moduleOf, PRIVATE, tryRun, type ErrorKind } from "./errors.ts";
 import { inProcess, runsNow } from "./in-process.ts";
 import { ADAPTERS, deliveryOf, isPlainObject, makeJobs, replaceKeyOf, workersOf } from "./jobs.ts";
 import { assertTimeZone, parseSchedule } from "./schedule.ts";
 import { BRAND, INTERNAL } from "./types.ts";
 import type {
   ActionCtx,
+  AppErrorOf,
   Call,
   CallJob,
   CallMetaOf,
@@ -35,7 +36,6 @@ import type {
   Overrides,
   OwnModules,
   QueryCtx,
-  AppErrorOf,
   RaiseError,
   RegisteredCron,
   RegisteredError,
@@ -65,16 +65,6 @@ type TypedOptions<C extends Config, Mods extends Record<string, object>, T> = Om
   ({} extends ConfigOf<C> ? { config?: ConfigOf<C> } : { config: ConfigOf<C> }) &
   ([DbOf<C>] extends [never] ? { database?: undefined } : { database: DatabaseOptions<DatabaseAdapter<unknown, DbOf<C>>> }) &
   { modules: OwnModules<C, Mods> };
-
-/** `caller.try`: the value, or the expected failure as a value. Anything unexpected still throws. */
-export async function tryRun<T>(run: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: AppError }> {
-  try {
-    return { ok: true, value: await run() };
-  } catch (error) {
-    if (error instanceof AppError) return { ok: false, error };
-    throw error;
-  }
-}
 
 /**
  * An error's details as its schema keeps them, checked where it's raised. Sync, since `throw ctx.error(...)` is: an

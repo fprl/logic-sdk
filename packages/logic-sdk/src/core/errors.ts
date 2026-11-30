@@ -42,6 +42,16 @@ export const messageOf = (message: string | ((details: any) => string) | undefin
   return message.replace(/\$([A-Za-z_][A-Za-z0-9_]*)/g, (whole, key: string) => (key in values ? String(values[key]) : whole));
 };
 
+/** `caller.try`: the value, or the expected failure as a value. Anything unexpected still throws. */
+export async function tryRun<T>(run: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: AppError }> {
+  try {
+    return { ok: true, value: await run() };
+  } catch (error) {
+    if (error instanceof AppError) return { ok: false, error };
+    throw error;
+  }
+}
+
 /** The module part of an id: "bookings" for "bookings.confirm". */
 export const moduleOf = (id: string) => id.slice(0, id.indexOf("."));
 
@@ -50,7 +60,6 @@ export const PRIVATE = "(private)";
 
 /** What a call its policy refused throws: "bookings.cancel.forbidden", and "files.forbidden" for an unnamed private function. */
 export const forbiddenOf = (id: string) => `${id === `${moduleOf(id)}.${PRIVATE}` ? moduleOf(id) : id}.forbidden`;
-
 
 /** What a schema said, as JSON: `[{ message, path }]`. */
 export const describeIssues = (issues: readonly StandardSchemaV1.Issue[]) =>
