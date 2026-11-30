@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "bun:test";
 
@@ -251,4 +251,74 @@ test("crons: list shows the schedule; show what its handler runs; the function l
   expect(cli(shop, "show", "orders.toShip", "--json").json().calledBy).toContain("orders.sendDigest");
   expect(cli(shop, "graph").out).toMatch(/sendDigest\s+cron\s+at 0 8 \* \* 1-5/);
   expect(cli(shop, "graph", "--format", "json").json().edges).toContainEqual({ from: "orders.sendDigest", to: "orders.toShip", type: "runs" });
+});
+
+// ── env files ────────────────────────────────────────────────────────────────
+
+const envApp = fixture("env"); // its index throws without ORDERS_API_URL, like an app's env.ts
+/** `.env*` is gitignored, so the test writes the app's own env files. */
+function writeEnvFiles() {
+  writeFileSync(`${envApp}/.env`, "ORDERS_API_URL=from-env\nREGION=env\nMODE=env\n");
+  writeFileSync(`${envApp}/.env.local`, "REGION=local\n");
+}
+/** The env the app loaded with, from its function's meta. */
+const envSeen = (r: ReturnType<typeof cli>) => r.json().meta;
+
+test("env files: .env and .env.local load before the app, .env.local winning, never over a variable already set", () => {
+  writeEnvFiles();
+  expect(envSeen(cli(envApp, "show", "orders.settings", "--json"))).toEqual({ url: "from-env", region: "local", mode: "env" });
+  const shell = spawnSync("node", [bin, "show", "orders.settings", "--json"], { cwd: envApp, encoding: "utf8", env: { ...process.env, REGION: "shell" } });
+  expect(JSON.parse(shell.stdout).meta.region).toBe("shell");
+});
+
+test("--env-file loads another file after them, on every command, the last one winning", () => {
+  writeEnvFiles();
+  expect(envSeen(cli(envApp, "show", "orders.settings", "--json", "--env-file", "extra.env"))).toMatchObject({ mode: "extra", region: "local" });
+  expect(envSeen(cli(envApp, "show", "orders.settings", "--json", "--env-file", "extra.env", "--env-file", "later.env"))).toMatchObject({ mode: "later" });
+  expect(cli(envApp, "list", "--env-file", "extra.env").code).toBe(0);
+  expect(cli(envApp, "graph", "--env-file", "extra.env").code).toBe(0);
+});
+
+test("a missing --env-file is a usage error", () => {
+  // run with Bun: Node checks a missing --env-file anywhere in argv itself, before the CLI starts
+  const r = spawnSync(process.execPath, [bin, "list", "--env-file", "nope.env", "--json"], { cwd: envApp, encoding: "utf8" });
+  expect(r.status).toBe(2);
+  expect(JSON.parse(r.stdout).error).toMatchObject({ code: "env-file-not-found" });
+});
+
+test("when loading still fails, the fix names the env files it loaded, or that there were none, and --env-file", () => {
+  const loaded = cli(fixture("crash"), "list", "--env-file", "../env/extra.env");
+  expect(loaded.err).toContain("It loaded ../env/extra.env");
+  expect(loaded.err).toContain("pass --env-file <path>");
+  expect(cli(fixture("crash-string"), "list").err).toContain("It found no .env or .env.local here");
+});
+
+// ── every error a function can fail with ─────────────────────────────────────
+
+const errorsApp = fixture("errors");
+const failsWith = (id: string) => cli(errorsApp, "show", id, "--json").json().failsWith;
+
+test("show: its own errors, then what the functions it runs raise (transitively, via the one raising it), then its built-ins", () => {
+  expect(failsWith("orders.place")).toEqual([
+    { code: "orders.empty", via: null, builtIn: false },
+    { code: "stock.outOfStock", via: "stock.reserve", builtIn: false },
+    { code: "orders.forbidden", via: "orders.(private) audit", builtIn: true }, // an unnamed private function's policy
+    { code: "stock.recount.forbidden", via: "stock.recount", builtIn: true }, // two runs deep
+    { code: "stock.notFound", via: "stock.recount", builtIn: true },
+    { code: "orders.place.forbidden", via: null, builtIn: true },
+    { code: "orders.place.invalidInput", via: null, builtIn: true },
+    { code: "orders.notFound", via: null, builtIn: true }, // ctx.error.notFound() in a helper
+  ]);
+  expect(cli(errorsApp, "show", "orders.place", "--json").json().fails).toEqual(["orders.empty"]); // unchanged: its own
+  const text = cli(errorsApp, "show", "orders.place").out;
+  expect(text).toMatch(/fails with\s+orders\.empty\n\s+stock\.outOfStock {2}via stock\.reserve\n/);
+  expect(text).toContain("orders.place.forbidden, orders.place.invalidInput, orders.notFound");
+});
+
+test("show: a nested call's bad input isn't listed, nor the policy of a function without one; a cycle ends", () => {
+  const codes = (id: string) => failsWith(id).map((x: { code: string }) => x.code);
+  expect(codes("orders.place")).not.toContain("stock.reserve.invalidInput");
+  expect(codes("orders.place")).not.toContain("stock.reserve.forbidden");
+  expect(codes("stock.reserve")).toEqual(["stock.outOfStock", "stock.recount.forbidden", "stock.notFound", "stock.reserve.invalidInput"]); // recount runs it back
+  expect(codes("orders.refund")).toEqual(["orders.refund.forbidden"]); // a deny, no policy, no input
 });

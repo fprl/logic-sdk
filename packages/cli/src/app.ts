@@ -9,6 +9,16 @@ export interface Context extends CommandContext {
 }
 
 const json = { kind: "boolean", brief: "Print JSON (for scripts and agents)", optional: true } as const;
+const envFile = {
+  kind: "parsed",
+  parse: String,
+  variadic: true,
+  optional: true,
+  placeholder: "path",
+  brief: "Load this env file too, after .env and .env.local (repeatable)",
+} as const;
+/** Codes for a mistake in the command itself: exit 2. */
+const USAGE = new Set(["unknown-name", "env-file-not-found"]);
 const out = (ctx: Context, text: string) => ctx.process.stdout.write(text + "\n");
 const print = (ctx: Context, value: unknown) => out(ctx, JSON.stringify(value, null, 2));
 
@@ -20,7 +30,7 @@ function guarded<F extends object, A extends unknown[]>(func: (this: Context, fl
     } catch (error) {
       const known = error instanceof CliError ? error : error instanceof ParseError ? new CliError("unreadable-registry", error.message) : null;
       if (!known) throw error;
-      this.process.exitCode = known.code === "unknown-name" ? 2 : 1;
+      this.process.exitCode = USAGE.has(known.code) ? 2 : 1;
       if ("json" in flags && flags.json) {
         print(this, { error: { code: known.code, message: known.message, fix: known.fix ?? null } });
         return;
@@ -52,10 +62,11 @@ const list = buildCommand({
       module: { kind: "parsed", parse: String, brief: "Only this module", optional: true },
       kind: { kind: "enum", values: ["query", "mutation", "action", "listener", "cron", "event", "error"], brief: "Only this kind", optional: true },
       json,
+      envFile,
     },
   },
-  func: guarded(async function (this: Context, flags: { module?: string; kind?: FnInfo["kind"] | "listener" | "cron" | "event" | "error"; json?: boolean }) {
-    const p = await loadProject(this.cwd);
+  func: guarded(async function (this: Context, flags: { module?: string; kind?: FnInfo["kind"] | "listener" | "cron" | "event" | "error"; json?: boolean; envFile?: string[] }) {
+    const p = await loadProject(this.cwd, { envFiles: flags.envFile });
     const rows = [
       ...p.functions.map((f) => plainFn(f)),
       ...p.listeners.map((l) => ({ id: l.id, module: l.module, kind: l.kind, authorize: null, description: l.description ?? `on ${l.event}`, event: l.event })),
@@ -75,14 +86,14 @@ const list = buildCommand({
 });
 
 // ── show ─────────────────────────────────────────────────────────────────────
-const show = buildCommand<{ json?: boolean }, [string], Context>({
+const show = buildCommand<{ json?: boolean; envFile?: string[] }, [string], Context>({
   docs: { brief: "Everything about one function, listener, cron, event or error" },
   parameters: {
     positional: { kind: "tuple", parameters: [{ brief: "e.g. bookings.confirm", parse: String, placeholder: "name" }] },
-    flags: { json },
+    flags: { json, envFile },
   },
-  func: guarded(async function (this: Context, flags: { json?: boolean }, name: string) {
-    const p = await loadProject(this.cwd);
+  func: guarded(async function (this: Context, flags: { json?: boolean; envFile?: string[] }, name: string) {
+    const p = await loadProject(this.cwd, { envFiles: flags.envFile });
     const fn = p.functions.find((f) => f.id === name);
     const listener = p.listeners.find((l) => l.id === name);
     const cron = p.crons.find((c) => c.id === name);
@@ -111,7 +122,15 @@ const show = buildCommand<{ json?: boolean }, [string], Context>({
       if (fn.runs.length) row("runs", fn.runs.map(runLabel).join(", "));
       for (const e of fn.emits) row("emits", `${e.to} ${dim("→")} ${listenersOf(p, e.to).join(", ") || dim("no listeners")}`);
       if (fn.schedules.length) row("schedules", fn.schedules.map((e) => e.to).join(", "));
-      if (fn.fails.length) row("fails with", fn.fails.map((e) => e.to).join(", "));
+      // its own errors, then what the functions it runs raise, one a line, then its built-ins
+      const own = fn.failsWith.filter((x) => !x.via && !x.builtIn).map((x) => x.code);
+      const builtIn = fn.failsWith.filter((x) => !x.via && x.builtIn).map((x) => x.code);
+      const fails = [
+        ...(own.length ? [own.join(", ")] : []),
+        ...fn.failsWith.filter((x) => x.via).map((x) => `${x.code}  ${dim("via")} ${x.via}`),
+        ...(builtIn.length ? [builtIn.join(", ")] : []),
+      ];
+      fails.forEach((line, i) => (i ? lines.push(" ".repeat(12) + line) : row("fails with", line)));
       row("called by", fn.calledBy.join(", ") || dim("nothing in this app (an entry point)"));
       if (fn.meta) row("meta", JSON.stringify(fn.meta));
     } else if (listener) {
@@ -142,16 +161,17 @@ type GraphEdge = { from: string; to: string; type: "runs" | "triggers" | "emits"
 /** What `--module` keeps: every edge touching the module, and whether an id is in it (everything without the flag). */
 type GraphView = { module?: string; touches: (id: string) => boolean; shown: GraphEdge[] };
 
-const graph = buildCommand<{ module?: string; format: GraphFormat }, [], Context>({
+const graph = buildCommand<{ module?: string; format: GraphFormat; envFile?: string[] }, [], Context>({
   docs: { brief: "Who runs and schedules whom, and who reacts to which event" },
   parameters: {
     flags: {
       module: { kind: "parsed", parse: String, brief: "Only this module and what it touches", optional: true },
       format: { kind: "enum", values: ["text", "mermaid", "json"], brief: "Output format", default: "text" },
+      envFile,
     },
   },
-  func: guarded(async function (this: Context, flags: { module?: string; format: GraphFormat }) {
-    const p = await loadProject(this.cwd);
+  func: guarded(async function (this: Context, flags: { module?: string; format: GraphFormat; envFile?: string[] }) {
+    const p = await loadProject(this.cwd, { envFiles: flags.envFile });
     const touches = (id: string) => !flags.module || id.startsWith(flags.module + ".");
     const view: GraphView = { module: flags.module, touches, shown: edgesOf(p).filter((e) => touches(e.from) || touches(e.to)) };
     if (flags.format === "json") return print(this, graphJson(p, view));

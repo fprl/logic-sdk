@@ -1,10 +1,11 @@
 // Loads an app built with logic-sdk: its modules through jiti (the real objects), plus what the source says (analyze.ts).
 import { existsSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { parseEnv } from "node:util";
 import { createJiti } from "jiti";
 import type * as Core from "logic-sdk";
-import { analyze, type DefinerKind, type Edge, type Loc } from "./analyze.ts";
+import { analyze, type BuiltIn, type DefinerKind, type Edge, type Loc } from "./analyze.ts";
 
 export interface FnInfo {
   /** The registry's id. A private function has none: `files.(private) record`, its name in traces plus its variable name, or `files.<id>` when it sets `id`. */
@@ -26,9 +27,17 @@ export interface FnInfo {
   emits: Edge[];
   schedules: Edge[];
   fails: Edge[]; // the errors it raises itself (ctx.error); what it runs can raise more
+  /** Every code a call to it can fail with: its own errors, then what the functions it runs raise, then its built-ins. */
+  failsWith: Failure[];
   checks: string[]; // can*(...) record checks in its body or this module's helpers it calls
   config: string[]; // ctx.config keys it reads ("orders.maxItems"), in its body or this module's helpers it calls
   calledBy: string[];
+}
+/** One code a call can fail with, and the function it's raised in when that's one it runs (null: its own). */
+export interface Failure {
+  code: string; // "bookings.notPending", "bookings.confirm.forbidden"
+  via: string | null;
+  builtIn: boolean; // forbidden, invalidInput or notFound: the library raises it, no error() defines it
 }
 export interface ListenerInfo {
   id: string;
@@ -125,7 +134,21 @@ function jsonSchemaOf(schema: any, direction: "input" | "output"): JsonSchema | 
   }
 }
 
-export async function loadProject(root: string): Promise<Project> {
+/**
+ * The app's env files, as Vite and `node --env-file` read them: `.env`, `.env.local`, then each `--env-file`, a later
+ * file winning. A variable already set (the shell, CI) wins over all of them. Returns the files read, as given.
+ */
+function loadEnv(root: string, extra: readonly string[]): string[] {
+  const missing = extra.find((f) => !existsSync(resolve(root, f)));
+  if (missing) throw new CliError("env-file-not-found", `No env file at ${missing}.`, "Check the path: --env-file is read from where you run logic-sdk.");
+  const files = [...[".env", ".env.local"].filter((f) => existsSync(join(root, f))), ...extra];
+  const values: Record<string, string | undefined> = {};
+  for (const f of files) Object.assign(values, parseEnv(readFileSync(resolve(root, f), "utf8")));
+  for (const [key, value] of Object.entries(values)) if (process.env[key] === undefined && value !== undefined) process.env[key] = value;
+  return files;
+}
+
+export async function loadProject(root: string, options: { envFiles?: readonly string[] } = {}): Promise<Project> {
   const registry = registryPath(root);
   const registryFile = join(root, registry);
   if (!existsSync(registryFile))
@@ -135,6 +158,7 @@ export async function loadProject(root: string): Promise<Project> {
       `Run logic-sdk from your app's root. If your registry lives elsewhere, point to it in package.json: "logic-sdk": { "registry": "lib/registry.ts" }.`,
     );
 
+  const envFiles = loadEnv(root, options.envFiles ?? []);
   const source = analyze(root, registryFile);
   const jiti = createJiti(pathToFileURL(registryFile).href, { interopDefault: true, tsconfigPaths: true });
 
@@ -149,7 +173,9 @@ export async function loadProject(root: string): Promise<Project> {
       throw new CliError(
         "app-load-failed",
         `Loading your app failed: ${e.message}${where ? ` (${relative(root, where[1]!)}:${where[2]}:${where[3]})` : ""}`,
-        "Fix that error first. The CLI imports your modules the same way your app does, without connecting to anything.",
+        "Fix that error first. The CLI imports your modules the same way your app does, without connecting to anything. " +
+          (envFiles.length ? `It loaded ${envFiles.join(", ")}` : "It found no .env or .env.local here") +
+          "; for the variables your app reads from another file, pass --env-file <path>.",
       );
     }
   };
@@ -166,8 +192,10 @@ export async function loadProject(root: string): Promise<Project> {
   for (const d of [...described.functions, ...described.events, ...described.listeners, ...described.crons]) idByExport.set(`${d.module}.${d.name}`, d.id);
   const real = <E extends { to: string }>(edges: E[]) => edges.map((e) => ({ ...e, to: idByExport.get(e.to) ?? e.to }));
   const src = (d: { module: string; name: string }) => source.fns.get(`${d.module}.${d.name}`);
+  const builtIns = new Map<string, BuiltIn[]>(); // a function's id → the ctx.error.notFound() and deny() it calls
   const functions: FnInfo[] = described.functions.map((f) => {
     const s = src(f);
+    builtIns.set(f.id, s?.builtIns ?? []);
     return {
       id: f.id,
       private: false,
@@ -187,13 +215,15 @@ export async function loadProject(root: string): Promise<Project> {
       emits: real(s?.emits ?? []),
       schedules: real(s?.schedules ?? []),
       fails: real(s?.fails ?? []),
+      failsWith: [],
       checks: s?.checks ?? [],
       config: s?.config ?? [],
       calledBy: [],
     };
   });
   // private functions: only what the source says (their schemas would need the file loaded, and one may not be exported from it)
-  for (const p of source.privates)
+  for (const p of source.privates) {
+    builtIns.set(p.key, p.builtIns);
     functions.push({
       id: p.key,
       private: true,
@@ -212,10 +242,12 @@ export async function loadProject(root: string): Promise<Project> {
       emits: real(p.emits),
       schedules: real(p.schedules),
       fails: real(p.fails),
+      failsWith: [],
       checks: p.checks,
       config: p.config,
       calledBy: [],
     });
+  }
   const unregistered: UnregisteredInfo[] = source.unregistered.map((u) => ({ module: u.module, name: u.name, kind: u.kind, description: u.doc ?? null, at: u.at }));
   const listeners: ListenerInfo[] = described.listeners.map((l) => ({
     id: l.id,
@@ -247,6 +279,7 @@ export async function loadProject(root: string): Promise<Project> {
       const callee = byId.get(edge.to);
       if (callee && !callee.calledBy.includes(caller.id)) callee.calledBy.push(caller.id);
     }
+  for (const f of functions) f.failsWith = failuresOf(f, byId, builtIns);
 
   const events: EventInfo[] = described.events.map((e) => ({
     id: e.id,
@@ -276,4 +309,43 @@ export async function loadProject(root: string): Promise<Project> {
     errors,
     unregistered,
   };
+}
+
+/** What a refused policy or `ctx.error.deny()` raises, as the library names it: `files.forbidden` for an unnamed private function. */
+const forbiddenOf = (f: FnInfo) => (f.private && f.id.startsWith(`${f.module}.(private) `) ? `${f.module}.forbidden` : `${f.id}.forbidden`);
+
+/**
+ * Every code a call to `f` can fail with. Errors cross `ctx.run`, so what the functions it runs raise (transitively)
+ * is listed `via` the one that raises it. A nested call's bad input isn't: it's a bug in our own code (a plain Error),
+ * not a refusal; nor a private function's own, since only nested calls reach it.
+ */
+function failuresOf(f: FnInfo, byId: Map<string, FnInfo>, builtIns: Map<string, BuiltIn[]>): Failure[] {
+  /** The built-ins a call meets in order: its policy (or a deny), its input, then a notFound in its handler. */
+  const ownBuiltIns = (g: FnInfo, input: boolean) => [
+    ...(g.authorize || builtIns.get(g.id)?.includes("deny") ? [forbiddenOf(g)] : []),
+    ...(input && g.takesInput && !g.private ? [`${g.id}.invalidInput`] : []),
+    ...(builtIns.get(g.id)?.includes("notFound") ? [`${g.module}.notFound`] : []),
+  ];
+  const own: Failure[] = [...new Set(f.fails.map((e) => e.to))].map((code) => ({ code, via: null, builtIn: false }));
+  const last: Failure[] = ownBuiltIns(f, true).map((code) => ({ code, via: null, builtIn: true }));
+  const listed = new Set([...own, ...last].map((x) => x.code));
+  const nested: Failure[] = [];
+  const add = (code: string, via: string, builtIn: boolean) => {
+    if (code === "(dynamic)" || listed.has(code)) return;
+    listed.add(code);
+    nested.push({ code, via, builtIn });
+  };
+  // breadth first, so a code shows via the nearest function that raises it; `seen` guards against cycles
+  const seen = new Set([f.id]);
+  const queue = f.runs.map((e) => e.to);
+  while (queue.length) {
+    const id = queue.shift()!;
+    const g = byId.get(id);
+    if (seen.has(id) || !g) continue;
+    seen.add(id);
+    for (const e of g.fails) add(e.to, g.id, false);
+    for (const code of ownBuiltIns(g, false)) add(code, g.id, true);
+    queue.push(...g.runs.map((e) => e.to));
+  }
+  return [...own, ...nested, ...last];
 }
