@@ -1,0 +1,141 @@
+---
+title: Adapters
+description: Database and jobs adapters, with the guarantees and setup for each.
+---
+
+A database adapter provides transactions. A jobs adapter controls where jobs wait and how they run.
+
+The guarantees come from `packages/logic-sdk/src/adapters/` and `packages/logic-sdk/src/core/in-process.ts`. Stored rows use the registry's database and commit with the mutation.
+
+| Setup | Keeps jobs after commit | Attempts and failed jobs | Future calls and delay | `key` | `unique` and `replace` | Deduplicates cron ticks |
+|---|---|---|---|---|---|---|
+| `inProcess()` | In memory | One try. No failed store by default. | No | In one process | Same-commit `unique` only | No |
+| Drizzle Postgres + `databaseQueue()` | In Postgres | Retries and failed rows | Yes | Yes | Yes | Yes |
+| Drizzle SQLite + `databaseQueue()` | In SQLite | Retries and failed rows | Yes | Yes | Yes | Yes |
+| `SqlDatabase` + `databaseQueue()` | In Postgres or SQLite | Retries and failed rows | Yes | Yes | Yes | Yes |
+| `cloudflareQueue()` | After the queue accepts them | Redelivery. Optional `failedJobs()`. | Up to 24 hours | No | No | No |
+| `outbox(queue)` | In Postgres or SQLite | Retries and failed rows | Yes | Yes | Yes | Yes |
+
+## In-process
+
+```ts twoslash
+import { init, inProcess } from "logic-sdk";
+
+const { createRegistry } = init<{ scope: { actor: string | null } }>();
+const modules = {};
+// ---cut---
+const registry = createRegistry({ modules, jobs: { adapter: inProcess() } });
+```
+
+- **Default.** Omit the adapter for the same behavior. The request runs jobs after commit, or passes delivery to `waitUntil` if configured.
+- **Loss.** A crash after commit can lose work. The registry reports terminal failures to `onError`.
+
+## Drizzle Postgres
+
+```ts
+// db/schema.ts
+export { jobsTable, cronRunsTable } from "logic-sdk/drizzle/pg";
+
+// registry.ts
+import { databaseQueue, drizzleAdapter } from "logic-sdk/drizzle/pg";
+
+const database = drizzleAdapter(db);
+const jobs = { adapter: databaseQueue(), scope: { store, load } };
+const registry = createRegistry({ modules, database: { adapter: database }, jobs });
+```
+
+- **Drivers.** Drizzle 1.0 with interactive transactions. Examples include node-postgres, postgres.js, PGlite, Neon over WebSocket, and Hyperdrive. HTTP drivers and D1 do not provide this transaction contract.
+- **Types.** Use `DrizzleDb<typeof db>` in the `init` config. Queries get a reader and mutations get a transaction without `transaction`. Use `DrizzleReader<DrizzleTx<typeof db>>` or `DrizzleTx<typeof db>` for helpers.
+- **Retries.** The adapter retries SQLSTATE `40P01` and `40001`. The registry allows three transaction attempts by default. Set `database.transactionAttempts` to change it. `sqlState(error)` reads wrapped SQLSTATE codes.
+- **Migrations.** Include `jobsTable` for the queue and `cronRunsTable` for crons. Use one registry's set of modules per jobs table. Multiple instances of that registry can share it.
+
+## Drizzle SQLite
+
+```ts
+import { drizzle } from "drizzle-orm/node-sqlite";
+import { databaseQueue, drizzleAdapter } from "logic-sdk/drizzle/sqlite";
+
+const open = () => drizzle("app.db");
+const database = drizzleAdapter(open);
+const registry = createRegistry({
+  modules,
+  database: { adapter: database },
+  jobs: { adapter: databaseQueue(), scope: { store, load } },
+});
+```
+
+- **Drivers.** Use a local file with `node:sqlite` or `bun:sqlite`. The jobs table needs SQLite 3.42 or later. Give each test suite a temporary file. The adapter rejects `":memory:"`. D1, libsql, and Turso are unsupported.
+- **Connections.** Create the adapter once per process. It keeps a reader and opens a fresh connection per transaction. Apply per-connection settings such as foreign keys in `open`.
+- **Writes.** The adapter uses WAL and `BEGIN IMMEDIATE`. Writers in one process wait their turn. The lock wait is five seconds. The registry can retry a busy transaction. For writes from a script, use a mutation or a separate connection. Inside a mutation use `ctx.run` so it uses the same transaction.
+- **Rollback.** SQLite can end a transaction on errors such as `RAISE(ROLLBACK)`. If you catch it and keep writing, those writes can commit outside the transaction.
+- **Types and migrations.** Use `DrizzleDb<ReturnType<typeof open>>`. Re-export `jobsTable` and, for crons, `cronRunsTable` from `logic-sdk/drizzle/sqlite`.
+
+## Other database adapters
+
+```ts
+import type { SqlDatabase } from "logic-sdk";
+import { databaseQueue, jobsSchema } from "logic-sdk/postgres";
+
+const database = {
+  db: prisma,
+  transaction: (fn) => prisma.$transaction(fn),
+  query: (client, text, params) => client.$queryRawUnsafe(text, ...params),
+} satisfies SqlDatabase<PrismaClient, Prisma.TransactionClient>;
+
+const jobs = { adapter: databaseQueue(), scope: { store, load } };
+const registry = createRegistry({ modules, database: { adapter: database }, jobs });
+```
+
+- **Contract.** `DatabaseAdapter` supplies transactions for mutations. `SqlDatabase` adds `query(client, text, params)` for jobs. Run it on the client given and return rows as objects.
+- **SQL.** Use `jobsSchema` in a migration. Postgres uses `$1`, `$2`, and so on. Use `logic-sdk/sqlite` for SQLite and bind `?` in order. The jobs table passes strings and numbers.
+- **Types.** In the `init` config, use `db: ReadWrite<Reader, Tx>`. Provide `nest` with savepoints for `createTestRegistry`. Supply `retryable(error)` to opt in to transaction retries.
+- **Timeouts.** The ORM sets the transaction time limit. Set it in the transaction adapter. The test suite exercises the SQL contract with Postgres and SQLite. Prisma itself is untested.
+
+## Cloudflare Queues
+
+```ts
+import { cloudflareQueue } from "logic-sdk/cloudflare";
+import { failedJobs } from "logic-sdk/drizzle/pg";
+
+const jobs = {
+  adapter: cloudflareQueue(env.JOBS),
+  failed: failedJobs(),
+  scope: { store, load },
+};
+```
+
+- **Store.** Omit `failed` to report terminal failures without keeping them. With `failedJobs()`, migrate `jobsTable` on the registry's database. The store supports listing, retrying, and forgetting failed jobs.
+- **Delivery.** Use `handleQueue` in the consumer. Each message can arrive more than once. See [Cloudflare Workers](/docs/guides/cloudflare).
+
+## Outbox
+
+```ts
+import { outbox } from "logic-sdk/drizzle/pg";
+import { cloudflareQueue } from "logic-sdk/cloudflare";
+
+const jobs = { adapter: outbox(cloudflareQueue(env.JOBS)), scope: { store, load } };
+```
+
+- **Tables.** Use the same migrations as `databaseQueue()`. The outbox records failures in its own table. The registry rejects an additional failed store.
+- **Signals.** One signal per job, or per key per commit. The consumer runs the next jobs of that key in order. After a job takes the consumer past one minute on that key, it sends another signal to continue. It signals a retry for the end of its backoff if the queue can hold that delay.
+- **Recovery.** Sweep regularly. An outbox sweep takes rows 30 seconds past due. It recovers missed signals and delays the queue cannot hold. A database queue with inline delivery gives the request 30 seconds to claim new due-now jobs. A sweep can then claim untouched rows as their first try.
+
+## Stored adapter options
+
+These options come from `packages/logic-sdk/src/adapters/stored-jobs.ts`.
+
+| Option | Fact |
+|---|---|
+| `lease` | Seconds per claim. Default 300. For jobs longer than the renewal window, set a lease that covers their runtime. With one connection, keep mutations shorter than two thirds of the lease so renewal can use the connection. |
+| `backoff` | Function of the failed attempt number. Returns seconds to wait. |
+| `runIn` | `databaseQueue` only. `"request"` is the default. `"worker"` leaves jobs for workers and sweeps. |
+
+## Custom jobs adapters
+
+Implement `JobsAdapter` from `logic-sdk`. The registry calls `enqueue(tx, jobs)` inside the transaction and `deliver(jobs, runner)` after commit. Jobs are plain JSON. Declare capabilities such as `holds`, `retries`, `replaces`, and `orders`. The runner decides which errors retry and when attempts run out. The adapter records the outcome. This contract can change before 1.0.
+
+## See also
+
+- [Jobs](/docs/concepts/jobs)
+- [Node workers](/docs/guides/node)
+- [Testing](/docs/guides/testing)

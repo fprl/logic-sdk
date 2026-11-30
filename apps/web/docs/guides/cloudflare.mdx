@@ -1,0 +1,94 @@
+---
+title: Cloudflare Workers
+description: Run jobs with Cloudflare Queues and recover missed work with a Cron Trigger.
+---
+
+`cloudflareQueue` connects a registry to Cloudflare Queues.
+
+<Steps>
+<Step title="Keep jobs in the transaction">
+
+Add the jobs and cron runs tables to your migrations. Use a Postgres database with interactive transactions, such as Postgres through Hyperdrive. Build the registry for each invocation.
+
+```ts
+import { drizzle } from "drizzle-orm/postgres-js";
+import { drizzleAdapter, outbox } from "logic-sdk/drizzle/pg";
+import { cloudflareQueue } from "logic-sdk/cloudflare";
+import postgres from "postgres";
+
+function makeRegistry(env: Env, ctx: ExecutionContext) {
+  const client = postgres(env.HYPERDRIVE.connectionString, { max: 5, fetch_types: false });
+  const database = drizzleAdapter(drizzle({ client }));
+  return createRegistry({
+    modules,
+    database: { adapter: database },
+    waitUntil: (p) => ctx.waitUntil(p),
+    jobs: {
+      adapter: outbox(cloudflareQueue(env.JOBS)),
+      scope: { store, load },
+    },
+  });
+}
+```
+
+Use the same registry setup in your app's `fetch` handler. Expose `HYPERDRIVE` in the Worker's bindings. The outbox writes each job into the mutation's transaction. The queue carries a signal after commit.
+
+</Step>
+<Step title="Connect both host functions">
+
+```ts
+import type { Job } from "logic-sdk";
+import { handleQueue, handleScheduled } from "logic-sdk/cloudflare";
+
+export default {
+  fetch: app.fetch,
+  async queue(batch, env, ctx) {
+    await handleQueue(makeRegistry(env, ctx), batch);
+  },
+  async scheduled(controller, env, ctx) {
+    await handleScheduled(makeRegistry(env, ctx), controller);
+  },
+} satisfies ExportedHandler<Env, Job>;
+```
+
+`handleQueue` acknowledges each message when it finishes. If the run throws, it requests exponential backoff and overrides `retry_delay`. An outbox signal can name a row that already finished. The host acknowledges that signal too.
+
+`handleScheduled` ticks at `controller.scheduledTime`, then sweeps. The sweep takes rows at least 30 seconds past due. It recovers lost signals, long delays, and expired claims.
+
+</Step>
+<Step title="Configure Wrangler and check delivery">
+
+```jsonc
+{
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "jobs" }],
+    "consumers": [{ "queue": "jobs", "max_batch_size": 1 }]
+  },
+  "triggers": { "crons": ["* * * * *"] }
+}
+```
+
+- **Batch.** `handleQueue` runs messages in sequence. Use one message per invocation so each gets the 15-minute wall time limit.
+- **Trigger.** Use a minute trigger for sweeps and crons in any time zone. Cloudflare schedules use UTC. Use weekday names such as `MON` in both schedules if you list triggers separately.
+- **Bindings.** For named queues, pass a binding map, such as `cloudflareQueue({ default: env.JOBS, reports: env.REPORTS })`. Attach a consumer to each queue. A standalone queue with only one binding refuses extra queue names.
+
+Run a mutation that queues a job. The consumer runs the job from the table. The next eligible sweep can run it if the signal goes missing.
+
+</Step>
+</Steps>
+
+## Database queue on Workers
+
+To use only the table, set `databaseQueue()` and keep `handleScheduled`. After an HTTP response, `waitUntil` has 30 seconds. Add a positive `delay` for a longer listener so a sweep runs it. The scheduled invocation has a 15-minute wall time limit.
+
+## Standalone queue
+
+- **Tradeoff.** Use `cloudflareQueue(env.JOBS)` alone if the app can lose a job between commit and send. Use `jobs.failed: failedJobs()` from the database subpath to keep terminal failures.
+- **Attempts.** Set Cloudflare's `max_retries` to at least your largest `attempts`. A crash can spend a delivery attempt. A dead-letter queue can keep messages Cloudflare gives up on. With an outbox, the table counts attempts.
+- **Limits.** The adapter sends batches of up to 100 messages and 256 KB. It rejects a job over 128 KB. Keep input to IDs. The standalone queue holds delays up to 24 hours and cannot honor `key`, `unique`, or replacement.
+
+## See also
+
+- [Adapters](/docs/reference/adapters)
+- [Crons](/docs/concepts/crons)
+- [Jobs](/docs/concepts/jobs)

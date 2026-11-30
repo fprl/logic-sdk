@@ -1,0 +1,60 @@
+---
+title: Node workers
+description: Run due jobs and tick crons in a long-running Node or Bun process.
+---
+
+`work(registry)` polls the jobs table and ticks crons on the minute.
+
+<Steps>
+<Step title="Set up the database queue">
+
+Add the jobs table to your migrations. Add the cron runs table if you define crons.
+
+```ts
+import { databaseQueue } from "logic-sdk/drizzle/pg";
+
+export const registry = createRegistry({
+  modules,
+  database: { adapter: database },
+  jobs: { adapter: databaseQueue(), scope: { store, load } },
+});
+```
+
+</Step>
+<Step title="Start the worker">
+
+Use the same registry in the web process and the worker entry. Start `work` in the web process for immediate wakeups. For a separate worker process, set `databaseQueue({ runIn: "worker" })` in both processes. Start `work` only in the worker.
+
+```ts
+import { work } from "logic-sdk/node";
+import { registry } from "./registry";
+
+const stop = work(registry, { concurrency: 5 });
+
+process.on("SIGTERM", async () => {
+  await stop({ timeout: 30 });
+  process.exit(0);
+});
+```
+
+- **Slots.** `concurrency` defaults to 1. Give the pool `concurrency + 1` connections for job work and lease renewal.
+- **Polling.** An idle slot waits `pollEvery` seconds, default 2. A local commit wakes it. When a sweep throws, the slot doubles the wait, up to 30 seconds, and calls the worker's `onError`.
+- **Queues.** List `queues` in priority order to dedicate a process to selected queues. Omit the list to run all queues.
+- **Ticks.** The worker starts them every minute. It reports and skips the next minute when ten ticks remain in progress.
+- **Shutdown.** `stop()` waits for running jobs and ticks. Its default timeout is 30 seconds.
+
+</Step>
+<Step title="Check delivery">
+
+Run a mutation that queues a job. When the worker takes its jobs, the request returns without waiting for them. A local worker wakes at commit. A separate worker claims the job on its next poll.
+
+</Step>
+</Steps>
+
+Without a worker or `runIn: "worker"`, the request runs due-now jobs before it returns. Sweep regularly to recover missed jobs and run delays and retries. With several workers, the jobs table coordinates claims and cron ticks.
+
+## See also
+
+- [Adapters](/docs/reference/adapters)
+- [Jobs](/docs/concepts/jobs)
+- [Crons](/docs/concepts/crons)

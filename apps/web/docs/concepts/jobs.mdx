@@ -1,430 +1,115 @@
 ---
 title: Jobs
-description: Work that runs after commit, where it runs, and who it runs as.
+description: How jobs run after commit, recover from failure, and get their scope.
 ---
 
-```ts
-const database = drizzleAdapter(db);
+A job is one listener delivery, scheduled call, or cron run.
 
-createRegistry({
-  modules,
-  database: { adapter: database },
-  jobs: {
-    adapter: databaseQueue(),                           // where jobs go; default inProcess()
-    scope: {
-      // what's saved with each job: ids, and a system scope's kind and job
-      store: (s) => ({ actorId: s.actor?.id ?? null, accountId: s.accountId, ...("kind" in s && { kind: s.kind, job: s.job }) }),
-      load: (ctx, saved) => loadScope(ctx, saved), // rebuilt when it runs; null discards it
-    },
+<Diagram caption="The runner extends its lease until the job finishes or the runner stops renewing it.">
+  <Flow>
+    <Node title="Job" subtitle="Waits in the queue" />
+    <Arrow n={1} label="claim" />
+    <Fan>
+      <Node slot="from" title="Lease" subtitle="Runner renews its claim" tone="accent" />
+      <Node title="Done" subtitle="Runner removes the job" />
+      <Node title="Retry" subtitle="Backoff then claim again" />
+      <Node title="Failed" subtitle="Adapter keeps the job">
+        <Check>Then runs the `failed` handler</Check>
+      </Node>
+    </Fan>
+  </Flow>
+</Diagram>
+
+```ts twoslash
+import { init } from "logic-sdk";
+import { z } from "zod";
+
+const { event, listener } = init<{ scope: { actor: string | null } }>();
+const confirmed = event({ payload: z.object({ bookingId: z.string() }) });
+declare function prepareKeys(bookingId: string): Promise<void>;
+// ---cut---
+export const prepareStay = listener({
+  event: () => confirmed,
+  attempts: 3,
+  async handler(_ctx, { bookingId }) {
+    await prepareKeys(bookingId);
   },
 });
 ```
 
-A **job** is work that runs after your transaction commits. There are three kinds, all set by `jobs`:
+- **Commit.** A mutation queues one job per matching listener and one per scheduled call. A rollback leaves none. The jobs table writes them in the same transaction.
+- **Claim (arrow 1).** A runner claims a row with a new receipt and spends one attempt. Only the current receipt can extend or settle it.
+- **Done (branch 1).** The jobs table removes the row on success. Its runner settles the job before delivering the jobs it queued.
+- **Retry (branch 2).** The runner renews every third of the lease, for up to 15 minutes. The default lease is 300 seconds. A crash stops renewal. An expired lease makes the job available again. A failed try waits for backoff, by default `exp(min(attempt, 10))` seconds.
+- **Failed (branch 3).** The adapter settles a job when it runs out of attempts or retry cannot help. If the last claim expired, the runner fails the job without running its main handler again.
+- **Repeat safely.** A crash between the work and recording its outcome can repeat the work. Use a unique constraint or an idempotency key. For listeners, use `ctx.event.id` with the listener's identity.
 
-| Kind | Where it comes from |
+The diagram shows the jobs table used by `databaseQueue` and `outbox`. See [Adapters](/docs/reference/adapters) for other guarantees.
+
+## Listener options
+
+These options come from `packages/logic-sdk/src/core/registry.ts`.
+
+| Option | Rule |
 |---|---|
-| A listener's share of an event | `ctx.emit(event, payload)` in a mutation: one job per listener |
-| A scheduled call | `ctx.schedule(fn, input, { at })` in a mutation: run this function once, later |
-| A cron's run | `cron({ schedule, scope, handler })`: a handler on a schedule, like a listener for the clock ([Crons](/docs/concepts/crons)) |
+| `attempts` | Total tries, including the first. Default 1. The job keeps this value when it enters the queue. |
+| `delay` | Seconds before the first try. The job keeps the resulting due time. |
+| `when` | Sync test of the parsed event payload at commit. A false result skips this listener. A throw rolls back the mutation. Check current database state in the handler. |
+| `key` | Runs every job in order per listener and key. Waiting spends no attempt. Backoff holds the key. Terminal failure frees it. Concurrent commits have no defined order. Use `ctx.run` inside the handler so follow-up jobs for the same key can wait for it. |
+| `unique` | Keeps the first waiting job for a value. A job that starts permits a new one. Use `delay` to collect a burst. Read current state since later events can be dropped. |
+| `timeout` | Seconds per try. No default. On timeout, `ctx.signal` aborts and new `ctx.run` calls stop. Pass the signal to operations that support it. A mutation already running can still commit. |
+| `queue` | Queue name. Default `"default"`. |
+| `retry` | Sync test of an app error. It replaces the default, which retries only `conflict`. Unexpected failures retry while attempts remain. A stale event payload fails immediately. |
+| `failed` | Runs as `failed(ctx, payload, error)` after terminal failure. A retry or discard skips it. The handler needs a current payload and scope. A crash can skip it. It runs outside a transaction. The registry reports its throws to `onError` with source `"<listener> (failed)"`. |
 
-## Adapters
+Use one of `key` and `unique`. Both read the parsed payload at commit. An empty result or a throw rolls back the mutation. With `inProcess()`, `unique` drops duplicates from the same commit only.
 
-The adapter decides where a job waits and what survives a crash.
+For a delivery, `ctx.event` contains the event ID, name, parsed payload, time, and attempt. The caller's scope is in `ctx.scope`.
 
-```txt
-inProcess()  default, zero infra
-  mutation ─ commit ─► run the listeners in this process
-                       without waitUntil: the call waits for them
-                       with waitUntil: the response goes first, they finish after
-  lost if the process dies after commit
+## Scope
 
-databaseQueue()  durable, Postgres or SQLite: your database is the queue
-  mutation ─ insert a row ─ commit ─► the request runs it, deletes the row
-                                   └► failed or crashed: registry.jobs.sweep() runs it again
-  with work(registry) in this process: the request answers first, and the loop runs it at once (Node, Bun)
-
-cloudflareQueue(env.JOBS)  a queue alone, sent after commit
-  mutation ─ commit ─► send it ─► your consumer ─► registry.jobs.run(job)
-                    └► the process died before the send: lost
-
-outbox(cloudflareQueue(env.JOBS))  durable, a table in front of a queue (the outbox pattern)
-  mutation ─ insert a row ─ commit ─► send a signal ─► your consumer ─► registry.jobs.run(signal) runs the row
-                                   └► the signal was lost or the consumer crashed: registry.jobs.sweep() runs it
-  every job stays a row: the table owns tries, failures and order; the queue adds consumers
-```
-
-- **Jobs off the web process:** `databaseQueue({ runIn: "worker" })` and `work()` in a process of its own, and a crash keeps them. Tests use [`logic-sdk/testing`](/docs/testing), not an adapter that drops jobs.
-- **Which one:** `databaseQueue` unless you need what a queue gives you (its own consumers, more throughput). Then `cloudflareQueue` alone if losing a job on a crash is fine, and behind an `outbox` if it isn't.
-- **An outbox closes the gap:** a queue can't join your transaction, so sending after commit loses a job if the process dies first.
-- **One page per adapter:** [database queue](/docs/adapters/drizzle#database-queue) (or [with another ORM](/docs/adapters/other-orms)), [outbox](/docs/adapters/drizzle#outbox), [Cloudflare](/docs/adapters/cloudflare).
-- **The adapter's own options go in its factory:** `databaseQueue({ lease, backoff, runIn })`, `outbox(queue, { lease, backoff })`. What every adapter honours goes in `jobs`: `scope`, `queues`, and `failed` for `cloudflareQueue` alone.
-
-## What each one guarantees
-
-| | Crash right after commit | Job failed for good | `delay`, `ctx.schedule` | `replace`, `unique` | `key` | A cron ticked twice |
-|---|---|---|---|---|---|---|
-| `inProcess()` | lost | only `onError` | refused (can't hold) | `replace` no; `unique` has nothing to drop | yes, in the process | runs twice |
-| `databaseQueue` | kept | kept as `failed` | yes | yes | yes | runs once |
-| `cloudflareQueue` alone | lost, if not sent yet | only `onError`, or kept with `failedJobs()` | up to 24 hours | no | no | runs twice |
-| `outbox` + Cloudflare | kept | kept as `failed` | yes | yes | yes, from the table | runs once |
-
-All but `inProcess()` can run a job twice. On `cloudflareQueue` alone, "failed for good" needs [`max_retries`](/docs/adapters/cloudflare#alone-set-max_retries-to-at-least-your-largest-attempts) at least your largest `attempts`; behind an outbox the table counts. These are tested on Postgres and against a fake Cloudflare queue. Deployed Workers, Queues and Vercel aren't tested yet.
-
-## Running, sweeping, retrying
-
-```ts
-await registry.jobs.run(message.body, { attempt: message.attempts }); // a queue consumer
-await registry.jobs.sweep();                                          // a cron or an interval (databaseQueue, outbox)
-await registry.jobs.retry(id);                                        // put a failed job back in line
-```
-
-- **`run` resolves `"done"`, `"failed"` or `"discarded"`: acknowledge all three.** `failed` means it's over: the listener is out of `attempts`, or retrying can't help (an app error its `retry` doesn't name, by default any but a `conflict`, or a payload that no longer matches its schema). It throws when the listener has tries left and a retry might help. Every failure goes to `onError` with `source` (the listener, cron or function), the `job` itself, the attempt, and `outcome`: `"retry"`, `"failed"` or `"discarded"`, so you can alert on the last one only.
-- **`sweep` runs what's due:** retries whose backoff is over, delayed jobs, and jobs whose runner crashed. Adapters that store nothing resolve zeros, so one cron handler works with any of them.
-- **`retry` only revives failed jobs** and returns whether it did. A pending one belongs to its runner, and resetting it could run it twice at once. It throws on `inProcess()`, which stores none.
-
-## Workers on Node
-
-On a long-running server, `work(registry)` runs your jobs in a loop. Call it in the server's entry: requests answer right after commit, and the loop starts their jobs. Or run it in its own processes, to keep slow jobs off the web process:
-
-| `work()` runs | requests | `work()` |
-|---|---|---|
-| nowhere | run their own jobs before they answer | nothing: sweep from a cron |
-| in the web process | answer at once, and wake it | every job, right away |
-| in its own processes, with `databaseQueue({ runIn: "worker" })` | only write the rows | every job, within `pollEvery` |
-
-```ts
-// server.ts: one process, the web server and the loop
-import { work } from "logic-sdk/node";
-
-const stop = work(registry, { concurrency: 5 });
-process.on("SIGTERM", async () => {
-  await stop(); // waits for the running jobs, 30 s at most: { timeout }
-  process.exit(0);
-});
-
-// apart: registry.ts says requests only write the rows, and worker.ts calls work(registry)
-jobs: { adapter: databaseQueue({ runIn: "worker" }), scope: { store, load } },
-```
-
-- **No `waitUntil` on Node or Bun:** `work()` in the process is what lets a request answer first. Without it, a request runs its jobs and then answers.
-- **`concurrency`:** slots that each claim the next due job (default 1). An idle slot waits `pollEvery` seconds (default 2). In the web process, a commit wakes it. Give the pool `concurrency` + 1 connections: a running job extends its own lease.
-- **`queues`** and **crons**: see [Queues](#queues) and [Crons](/docs/concepts/crons).
-- **Run as many as you like.** A job is claimed by one of them, a `key`'s jobs still run one at a time in order, and a worker that dies leaves its job to the others once the lease runs out.
-- **While the database is down,** each slot reports the error and waits twice as long each time, up to 30 seconds.
-- **A job is claimed for `lease` seconds** (default 300), renewed every third of that while it runs, for up to 15 minutes. A crash is noticed a lease later.
-- **A job runs on one of the slots until it's done.** Over 15 minutes it counts as crashed, as on Workers: give `databaseQueue({ lease })` that long for a slower one, and listeners a `timeout`.
-
-## Failed jobs, and running a cron now
-
-What an operator does: a script after an incident, or a staff page. These are outside your functions, so the route that calls them checks who may, with the same policy your functions use:
-
-```ts
-// an incident script: retry one account's failed emails, a page at a time
-let cursor: string | undefined;
-do {
-  const page = await registry.jobs.failed({ source: "emails.send", scope: { accountId }, cursor });
-  for (const job of page.jobs) await registry.jobs.retry(job.id);
-  cursor = page.cursor ?? undefined;
-} while (cursor);
-
-// a staff page: the staff policy guards the routes
-const staffOnly = createMiddleware((c, next) => (staff(c.var.scope) ? next() : c.text("Forbidden", 403)));
-app.get("/staff/jobs", staffOnly, async (c) => c.json(await registry.jobs.failed({ limit: 50, cursor: c.req.query("cursor") })));
-app.post("/staff/jobs/:id/forget", staffOnly, async (c) => c.json(await registry.jobs.forget(c.req.param("id"))));
-app.post("/staff/digest", staffOnly, async (c) => c.json(await registry.jobs.invoke(orders.sendDigest)));
-```
-
-- **`failed` lists failed jobs, newest first:** `id`, `kind`, `source`, `scope`, `error` and `failedAt`.
-- **`source`** takes one id. **`scope`** matches what `store` saved, nested fields too. Type the filter with `failed<StoredScope>({ scope })`.
-- **Pages go by `cursor`,** so a script that retries as it reads skips nothing.
-- **`cloudflareQueue` alone keeps failed jobs in `failedJobs()`:** `jobs: { adapter: cloudflareQueue(env.JOBS), failed: failedJobs(), scope }`. A job out of attempts is acked by the queue and kept as a row; `failed`, `retry` (back to the queue) and `forget` work on it. `databaseQueue` and `outbox` keep their own, so `createRegistry` refuses a store next to them.
-- **`forget(id)` deletes a failed job:** `false` when there's no failed job with that id. A waiting or running one is never touched.
-- **`invoke(cron)` runs a cron now:** see [Crons](/docs/concepts/crons#running-one-now).
-- **A user doesn't retry a job.** What they want again is a mutation that checks your row and emits again, under its policy. Job ids stay with operators.
-
-## Attempts and delay
-
-```ts
-export const sendReceipt = listener({
-  event: () => orders.placed,
-  attempts: 5, // tries in total, the first included
-  delay: 60,   // seconds after the event before the first try
-  async handler(ctx, { orderId }) { ... },
-});
-```
-
-- **`attempts` defaults to 1.** A retry repeats side effects, so you opt in per listener. `inProcess()` runs each job once, so it refuses `attempts` above 1 at `createRegistry`, as it refuses a delay, instead of ignoring them.
-- **Out of attempts, the job is `failed`:** kept by `databaseQueue`, `outbox` or a `failedJobs` store, retried with `registry.jobs.retry(id)` (see [Failed jobs](#failed-jobs-and-running-a-cron-now)).
-- **A last try that never finished** (the process crashed, or the job ran past the time `databaseQueue` keeps extending its lease) is `failed` without running again.
-- **Stamped on the job when it's queued:** a deploy that changes `attempts` applies to jobs queued after it.
-- **`delay`** is stamped on the job as `runAt`. `databaseQueue` and `outbox` keep the row until then, and `cloudflareQueue` alone gets it as `delaySeconds`, up to 24 hours.
-
-## When the last try fails: `failed`
-
-```ts
-export const sendReceipt = listener({
-  event: () => orders.placed,
-  attempts: 5,
-  async handler(ctx, { orderId }) { ... },
-  async failed(ctx, { orderId }, error) {
-    await ctx.run(orders.flagReceipt, { orderId }); // the order page shows "receipt not sent"
-  },
-});
-```
-
-- **Runs once the job is `failed`:** out of attempts, or a failure a retry can't help. Not on a retry, not on a discard.
-- **The handler's ctx and payload, and the error,** as the scope `jobs.scope.load` rebuilds. Not in a transaction: run mutations, each commits on its own.
-- **At most once:** a crash right after the failure skips it. `onError` has heard of the failure either way.
-- **Not for a job that can't run anymore:** its payload no longer matches the schema, its listener moved to another event, or `load` returned `null`.
-- **A throw is reported to `onError`** with `source: "<listener> (failed)"`, and the job stays failed.
-- **Crons too:** `failed(ctx, error)`, as the cron's scope, with `ctx.cron`. Scheduled calls have none: `onError` hears them.
-
-## Only some events: `when`
-
-```ts
-export const flagFraud = listener({
-  event: () => orders.placed,
-  when: (p) => p.total > 5000, // the others get no job for it
-  async handler(ctx, payload) { ... },
-});
-```
-
-- **False, and that event gets no job for this listener:** nothing stored, run or counted, with any adapter. The emitter doesn't know who listens; the listener says what it wants.
-- **It gets the payload the handler gets,** parsed by the event's schema (defaults and transforms applied), at commit.
-- **Sync, from the event only.** A condition on the database belongs in the handler: the data can change before the job runs. If who emitted matters, the event says so (`placedBy: "admin"`).
-- **A throw fails the mutation,** as a bad payload does: it's a bug in your code. `t.jobs.perform(listener, payload)` skips `when`, since it names the listener.
-
-## One at a time, in order: `key`
-
-```ts
-export const reply = listener({
-  event: () => messages.received,
-  key: (p) => p.conversationId, // one job per conversation at a time, in the order the messages came
-  attempts: 3,
-  async handler(ctx, payload) { ... },
-});
-```
-
-- **Same key, one at a time, in the order their events were emitted.** Another key runs alongside. Per listener.
-- **Waiting spends no attempt.** A job behind its key isn't claimed until the one before it is done.
-- **A try that's backing off holds the key;** the next waits for its retry. **A job that failed for good frees it:** one bad job doesn't stall the conversation.
-- **Order is the order the rows were written.** Two mutations for one key committing at the same instant have no order between them, as in any queue, and on Postgres their jobs can overlap in that instant.
-- **Inside the handler, run functions with `ctx.run`:** what they queue for the same key runs after this job. Calling the registry directly for the same key would wait on itself.
-- **With a `delay`,** jobs wait for it and still run in order: every job of a listener has the same delay.
-- **The order lives where the jobs wait:** `inProcess()` in that process, and the jobs table (`databaseQueue` and `outbox`) on every database. `createRegistry` refuses a `key` on `cloudflareQueue` alone, which doesn't keep order.
-- **Behind an outbox, the queue gets one message per key per commit.** The consumer runs the key's next jobs from the table, in order. So the queue's order, a duplicate or a lost message can't break the key's order. After a minute on one key, it sends the rest on as one more message.
-- **It's a string from the payload,** sync, at commit. A throw or an empty string fails the mutation.
-- **Not with `unique`:** a listener takes one or the other. `key` runs every job in order; `unique` drops the ones waiting.
-
-## A burst collapses: `unique`
-
-```ts
-export const reindex = listener({
-  event: () => products.changed,
-  unique: (p) => p.productId,
-  delay: 30, // the window: events in the next 30 seconds join this job
-  async handler(ctx, { productId }) {
-    const product = await ctx.run(products.get, { id: productId }); // read it now
-    await search.index(product);
-  },
-});
-```
-
-- **While a job with the same value hasn't started, later ones are dropped.** Once it starts, the next event queues a new job, since the running one may have read the data before the change.
-- **It drops events, so the handler must read current state, never the payload's data.** It's for "X changed, recompute X": a search index, a cache, a sync. When every event counts (messages, payments), use `key` instead.
-- **Without a `delay` the window is short:** the job is claimed right after commit. `delay` is what makes bursts collapse.
-- **The twin of `ctx.schedule`'s `replace`:** `replace` keeps the newest waiting call, `unique` the first waiting job.
-- **Needs an adapter that can drop a job it holds:** `databaseQueue` and `outbox`. `inProcess()` holds nothing (jobs waiting behind a `key` still run each), so there's nothing to drop. `cloudflareQueue` alone is refused.
-
-## A try's time limit: `timeout`
-
-```ts
-export const reply = listener({
-  event: () => messages.received,
-  timeout: 30, // a try stops after 30 seconds
-  attempts: 3,
-  async handler(ctx, payload) {
-    await fetch(url, { signal: ctx.signal }); // aborted at 30 s
-  },
-});
-```
-
-- **Past it, the try is stopped and counts as failed,** retried while `attempts` are left.
-- **`ctx.signal` aborts and no new `ctx.run` starts.** JavaScript can't stop code mid-flight, so pass the signal on: a `fetch` or AI call stops with it. A mutation already running still commits.
-- **No default:** `databaseQueue` keeps a try's claim for 15 minutes at most, and a try past that is taken as crashed. With `key`, a timeout keeps one hung job from holding its key that long.
-
-## Which failures retry: `retry`
-
-```ts
-export const sync = listener({
-  event: () => imports.started,
-  attempts: 5,
-  retry: (e) => imports.rateLimited.is(e), // this refusal heals on a retry
-  async handler(ctx, p) { ... },
-});
-```
-
-- **Anything unexpected is always tried again,** while `attempts` are left: a timeout, an outage.
-- **Of your app's errors, only a `conflict` by default.** Any other refusal is a rule, and the next try would hit it too, so the job fails at once.
-- **`retry` names the ones that heal:** `(error) => boolean`, given only your app's errors. It replaces the default, so name a `conflict` too if it should still retry. The same error can heal in one job and never in another: a held row frees up a second later, a taken date doesn't.
-
-## Queues
-
-```ts
-createRegistry({ modules, database, jobs: { adapter: databaseQueue(), queues: ["mail", "reports"], scope } });
-
-export const sendReceipt = listener({ event: () => orders.placed, queue: "mail", async handler(ctx, order) { ... } });
-export const weekly = cron({ schedule: "0 9 * * MON", scope, queue: "reports", async handler(ctx) { ... } });
-ctx.schedule(reports.build, { id }, { delay: 60, queue: "reports" });
-
-work(registry, { queues: ["mail", "default"] }); // mail first, then the rest
-work(registry, { queues: ["reports"] });          // a process of its own for the slow ones
-```
-
-- **A job without one is in `"default"`.** Declare the others in `jobs.queues`. A name it doesn't declare is refused: a listener's or a cron's at `createRegistry`, `ctx.schedule`'s at the call, a worker's when `work()` starts. Names are checked at startup, not by TypeScript: your listeners are written before the registry that lists the queues.
-- **A worker takes its queues in the order it lists them:** each claim takes the first queue with a job due, so `["mail", "default"]` sends all the mail first. Without `queues`, a worker runs every queue, oldest due first.
-- **Only workers and sweeps read them.** A request that runs its own jobs runs them all, whatever their queue. A worker in the web process takes the jobs of its queues; when a commit has others, the request runs them all.
-- **On the jobs table, a job's queue is part of the job:** no column, no migration.
-- **Cloudflare: one binding per queue,** `"default"` included: `cloudflareQueue({ default: env.JOBS, mail: env.MAIL })`, each consumer calling `handleQueue`. A single binding is refused with `jobs.queues`. Behind an outbox, signals go to their queue's binding the same way.
-- **`inProcess()` runs every job at once,** whatever its queue.
+- **Default.** A listener or scheduled call runs as the scope that emitted or scheduled it. Each `ctx.run` checks the function's policy.
+- **Override.** A listener's `scope(payload)` returns a whole scope at commit. Use it for work that belongs to the account. Put the account ID in the event from `ctx.scope`.
+- **Store.** `jobs.scope.store` selects plain JSON, usually IDs. Keep enough data to rebuild system scopes too. Without `store`, the registry saves the whole scope.
+- **Load.** Adapters without `runsNow` require `jobs.scope.load(ctx, saved)`. Read current membership and roles through `ctx.db`. The loader also gets `ctx.config`. Return `null` to discard the job. A throw or `undefined` counts as a failed try.
+- **Types.** Put `store` before `load` so TypeScript infers the saved shape. A configured loader also runs with `inProcess()` and in tests. It runs before each try and again for the listener's failure handler. A cron reads its own scope from code.
 
 ## Scheduled calls
 
 ```ts
-export const confirm = mutation({
-  async handler(ctx, { bookingId }) {
-    // ...confirm it
-    ctx.schedule(guests.remind, { bookingId }, { at: dayBefore(booking.checkIn) });
-    ctx.schedule(holds.expire, { bookingId }, { delay: 15 * 60 }); // seconds
-    ctx.schedule(payments.capture, { bookingId }, { delay: 60, attempts: 3 }); // an API call: give it tries
-  },
-});
-
-// the dates moved: replace the waiting reminder
-ctx.schedule(guests.remind, { bookingId }, { at: dayBefore(booking.checkIn), replace: true });
-
-// guests.remind: no cancel, so it checks your row when it runs
-const [due] = await ctx.db.update(bookings).set({ reminderSentAt: ctx.now() })
-  .where(and(eq(bookings.id, bookingId), eq(bookings.status, "confirmed"), isNull(bookings.reminderSentAt)))
-  .returning({ id: bookings.id });
-if (!due) return; // cancelled, or already sent
+ctx.schedule(guests.remind, { bookingId }, { delay: 600, replace: true });
 ```
 
-- **Run a mutation or action once, later,** at a time this mutation decides. A listener's `delay` is the same for every event; this one is yours per call.
-- **Only from mutations:** it's committed with the transaction, so a booking that rolls back never leaves a reminder behind. An action or listener that wants to schedule runs a mutation that does.
-- **`{ at }` or `{ delay }`, not both:** a `Date` (from `ctx.now()`), or seconds like a listener's `delay`. It returns nothing: there's nothing to keep. Due now (`delay: 0`, an `at` already past) runs right after commit, like a listener.
-- **`replace: true`:** a newer call with the same function and input replaces the waiting one. It needs `databaseQueue()` or `outbox(queue)`.
-- **Keep the input to ids,** so it names one thing: a call with no input is one call for every account.
-- **No cancel: your row is the truth.** Cancelling a booking writes `status: "cancelled"`. The reminder checks it when it runs, in the same transaction as what it does, and returns.
-- **It runs as the scheduling mutation's scope,** through `jobs.scope` like a listener, or as the one you pass, whole, as `ctx.run` takes it: `{ scope: { kind: "system", job: "guests.remind", actor: null, accountId } }`. The function's `authorize` and input schema check it when it runs (the input is also checked at commit).
-- **`attempts`: one try by default,** like a listener. Give an action that calls an API a few (`attempts: 3`); retries back off like a listener's.
-- **Due now, it's a hop in the chain:** a function that schedules itself with no delay stops at `jobs.maxEventDepth`, like a [listener loop](/docs/concepts/events). One that waits starts a new chain.
-- **It needs a stored adapter** (`databaseQueue()`, `outbox(queue)`), or `cloudflareQueue` alone for up to 24 hours. `ctx.schedule` throws on `inProcess()`.
-- **Test it** with `t.jobs.scheduled` and `t.jobs.drain({ until })`: see [Testing](/docs/testing#jobs-in-tests).
+- **Target.** Schedule a registered mutation or action from a mutation. The registry checks its input at commit and checks input and policy again when it runs.
+- **Time.** Pass `at` as a `Date` or `delay` in seconds. Zero delay or a past date runs after commit. A future call needs an adapter that can hold it. Use plain JSON for its input.
+- **Options.** Set `attempts`, `queue`, or a whole `scope` per call. A due-now call counts toward `jobs.maxEventDepth`, which defaults to eight. A waiting call starts a new chain.
+- **Replacement.** With `replace: true`, the newest waiting call with the same function and input wins. Use IDs in the input to distinguish records. The API returns no handle.
+- **Cancellation.** Update the app's row. Make the scheduled function check the row before it acts. Check and write in the same mutation when possible.
 
-## Ids
+## Queues
 
-```ts
-// notifications/listeners.ts
-export const sendAll = listener({
-  id: "send",                    // stays notifications.send, whatever the export is called
-  event: () => messages.received,
-  async handler(ctx, payload) { ... },
-});
-```
+Declare extra names in `jobs.queues`. Set `queue` on a listener, cron, or scheduled call. Unknown names fail at registry creation, at scheduling, or when a worker starts, respectively.
 
-- **A job stores the id of the listener it runs** and of the event it carries. Rename the export while jobs are queued, and each try fails until their attempts are used. Then they're `failed`, and `registry.jobs.retry(id)` runs them once the code is back.
-- **Set `id` before you rename,** and queued jobs keep finding the code.
-- **Optional.** The default is the export name.
-- **Local to the module:** in a `notifications` module, `id: "send"` is `notifications.send`. Write `"send"`, not `"notifications.send"`: the module key is added for you.
-- **On every definer:** `query`, `mutation`, `action`, `event`, `listener`, `cron`. Events need it as much as listeners, and scheduled calls store function ids.
-- **Unique:** a clash throws at `createRegistry`.
-- **Deploy new code before what calls it.** In a rolling deploy, an old process can pick up a job for a listener only the new code has, and that costs the job a try. With attempts left the new process runs it later; with the default of one it's failed. Give the listener `attempts`, or ship it one deploy before the code that emits its event.
-- **Where else it shows:** error codes use the id (`notifications.send.forbidden`). oRPC routers and AI tools keep the export name, because their types come from your modules' export names.
+Workers and sweeps take the first listed queue with a due job. Without a list, they take the oldest due job across queues. If a local worker cannot take every job from a commit, the database queue runs the whole commit's jobs through the request. Cloudflare needs one binding per queue, including `"default"`.
 
-## Who a job runs as
+## Operations
 
-- **A job runs as the scope that emitted or scheduled it,** so policies check it again and account-scoped helpers keep working.
-- **Every adapter but `inProcess()` needs `jobs.scope.load`:** a job that waits would otherwise run with the roles of the day it was queued. `createRegistry` throws without it, naming what to add.
-- **`inProcess()` needs nothing:** it runs each job right after commit, so no scope waits.
-- **Keeping the scope as it was is a choice you write down:** `load: (_ctx, saved) => saved`. Fine for a scope with nothing that changes (an id and a locale); not for roles.
-- **`store` picks what's saved:** ids, not whole objects. It has to be plain JSON, and that's checked when you emit, in tests too.
-- **`load(ctx, saved)` rebuilds the scope when the job runs,** so every `ctx.run` checks policies against today's roles. Read through `ctx.db`, as a query does (`ctx.config` too): in tests it's the test's transaction, so a job for rows the test wrote finds them.
-- **`load` returning `null` discards the job** (reported to `onError`, deleted from the table). Use it when what the job ran as is gone, like an offboarded account. Check membership here too: a user who left the account gets `null`.
-- **Keep the system:** a [system scope](/docs/concepts/scope#the-system) (a cron's) is stored like any other, so `store` keeps its `kind` and `job`, and `load` rebuilds it.
-- **`load` throwing counts as a try,** like the listener throwing: with tries left it's retried, at the default of one it's `failed`. So does returning `undefined`, which is almost always a missing `return`.
-- **`load` runs once per job,** before the listener and outside `wrap`: an event with five listeners loads five times. Write `store` first in the object so TypeScript infers what `load` gets, or annotate its parameter.
+| Method on `registry.jobs` | Result |
+|---|---|
+| `sweep({ queues })` | Runs due rows, including delays, retries and expired claims. Returns counts. Adapters without a sweep return zeros. |
+| `run(job, { attempt })` | For queue consumers. Acknowledge `"done"`, `"failed"`, and `"discarded"`. Retry on a throw. |
+| `failed({ source, scope, limit, cursor })` | Lists failures newest first, with their IDs, kinds, sources, saved scopes, errors, timestamps, and job data. Filter by one source ID or saved scope fields, including nested fields. Pass the returned cursor for the next page. The default limit is 100. |
+| `retry(id)` | Gives a failed job a fresh set of attempts. Returns whether it found one. |
+| `forget(id)` | Removes a failed job only. Returns whether it found one. |
+| `invoke(cron, { at })` | Runs one cron through its adapter and returns a new job ID. |
 
-The registry applies `scope` in every adapter, `inProcess()` and tests included, so what passes in tests passes in production.
+- **Reports.** Job failures reach `onError` with the source, job, attempt, and outcome (`retry`, `failed`, or `discarded`) when available. Choose an adapter or failed store that keeps the failures you need to inspect.
+- **Access.** Guard operator routes with a policy. For a user retry, run a mutation that checks the app's row and emits again.
+- **IDs.** Set `id` to the old local name before renaming a definition. A queued job keeps its registered names. An unknown name spends an attempt. Deploy a new listener before the code that emits its event.
 
-### Running as the account: `scope`
+## See also
 
-```ts
-export const wake = listener({
-  event: () => threads.posted,
-  key: (p) => p.threadId,
-  scope: (p) => ({ kind: "system", job: "agents.wake", actor: null, accountId: p.accountId }), // not the member who posted
-  async handler(ctx, { threadId }) {
-    await ctx.run(agents.respond, { threadId });
-  },
-});
-```
-
-- **By default, a listener runs as the emitter's scope.** Use that for work done for a person, like a receipt. If the person leaves the account, `load` returns `null` and the job is discarded.
-- **Give the listener a `scope` when the work belongs to the account.** The job then runs after the person leaves, and it can call functions that only the system may call.
-- **It's the whole scope, from the payload, at commit,** like `key`. The emitter puts the account in the event from its own `ctx.scope`, never from `input`: `ctx.emit(posted, { threadId, accountId: ctx.scope.accountId, postedBy: ctx.scope.actor.id })`.
-- **It's saved through `store` and rebuilt by `load`,** like every stored scope. So `load` must rebuild the system variant. `null` still discards the job, for example when the account was deleted.
-- **Only this listener changes.** The event's other listeners run as the emitter's scope.
-- **The event says who did it** (`postedBy`). The scope says who runs.
-- **Every `ctx.run` inside checks `authorize`,** as in a [cron](/docs/concepts/crons). `registry.jobs.failed({ scope })` matches this scope. In tests, `t.jobs.perform(wake, payload)` takes no `{ scope }`.
-
-A job always saves a scope, and `load` always rebuilds it. Only the saved scope is different:
-
-```mermaid
-flowchart LR
-  subgraph byListener["With scope: runs as the listener says"]
-    direction LR
-    B1["Emit, as the member"] --> B2["scope(p): the system"] --> B3["load: the system"] --> B4["Handler, as the system"]
-  end
-  subgraph byEmitter["Default: runs as the emitter"]
-    direction LR
-    A1["Emit, as the member"] --> A2["store: the member"] --> A3["load: today's roles"] --> A4["Handler, as the member"]
-  end
-```
-
-| Example | Listener | Saved | When the job runs |
-|---|---|---|---|
-| A member places an order | `sendReceipt` | the member | Runs as the member, with today's roles |
-| The member was removed first | `sendReceipt` | the member | `load` returns `null`: discarded |
-| An admin was demoted first | `exportReport` | the admin | `authorize` refuses: they can't export anymore |
-| A member posts in a thread | `wake`, with `scope` | the system | Runs as the system, also if the member left |
-| A cron emits `digestDue` | `sendDigest` | the cron's system scope | Runs as the system |
-| The account was deleted first | `wake`, with `scope` | the system | `load` returns `null`: discarded |
-
-If every listener in your app runs as the account, write the scope once:
-
-```ts
-const asAccount = (job: string) => (p: { accountId: string }) => ({ kind: "system", job, actor: null, accountId: p.accountId }) as const;
-
-export const wake = listener({ event: () => threads.posted, scope: asAccount("agents.wake"), handler });
-```
-
-## The contract
-
-For writing an adapter:
-
-- **Three job kinds,** each with `queue?` when it isn't `"default"`:
-  - a delivery, one per (event, listener): `{ kind: "delivery", id, listener, envelope, attempts, runAt?, key?, unique? }`. Its `id` is `<listener id>@<event id>`, the key queues dedupe on. `runAt` is set for a listener with a `delay`. A failing listener retries alone.
-  - a cron run: `{ kind: "cron", id, cron, scheduledAt, attempts }`.
-  - a scheduled call: `{ kind: "call", id, fn, input, scope, attempts, depth, runAt? }`.
-- **All are JSON.** An adapter stores and sends them without looking inside, except `attempts` and `runAt` if its backend needs them at send time.
-- **`enqueue(tx, jobs)`** runs inside the transaction; **`deliver(jobs, runner)`** after commit. Optional **`sweep(runner)`**, **`retry(id)`**, **`failed(query)`** and **`forget(id)`** for adapters that store jobs. **`name`** is how the core's messages name your adapter; **`retries: true`** says a job can get more than one try. Backing off yourself? `defaultBackoff(attempt)` is the core's curve.
-- **Every adapter without `runsNow: true` needs `jobs.scope.load`:** the registry assumes yours keeps jobs, so `createRegistry` asks the app to rebuild the scope they run as. Only `inProcess()`, which runs each job right after commit, says `runsNow`.
-- **`replaces: true`** says `enqueue` keeps one waiting job per key (`storedUniqueKey(job)`): a call with `replace` (`<fn>@<sha-256 of the canonical input>`) replaces the waiting one, a delivery with `unique` (`<listener>@<value>`) is dropped while one waits. Without it, `ctx.schedule` with `replace` is refused, and so is `unique` on an adapter that holds jobs.
-- **`orders: true`** says jobs with the same `key` (a delivery's `key`, `<listener>@<value>`) run one at a time, in the order they were queued; a failed one frees the key. Without it, a listener with a `key` is refused.
-- **`holds: true | { max }`** says the adapter can keep a job until its `runAt` (for at most `max` seconds). Without it, delayed listeners and `ctx.schedule` are refused. **`sql: true`** says it writes jobs with SQL in the mutation's transaction: `createRegistry` refuses a database adapter without `query`. **`connect({ sql, workers })`** runs once at `createRegistry`: take the registry's database (`sql`) and refuse what you can't honour. `workers.takes(job)` says a `work()` loop in this process runs that job, so `deliver` leaves it and calls `workers.wake(count)`. **`queues: true | names`** says it keeps queues apart (any name, or a binding per name); without it, `jobs.queues` is refused, and `sweep(runner, { queues })` takes them in order. **`consume(job, runner)`** is for an adapter that keeps its jobs as rows and sends a queue only signals (`outbox`): `registry.jobs.run` calls it in place of running the message, to run the row it names (with a `key`, the key's next jobs) and record how it went.
-- **The adapter contract isn't stable yet:** it can change before 1.0, until more adapters have used it.
-- **Attempts are the core's job:** `runner.run(job, { attempt })` resolves `failed` once the job is out of its `attempts`. An adapter only maps outcomes: `failed` is kept, a throw is retried later.
-- **Jobs are JSON.** Payloads and the stored scope are checked at emit, so a `Date` fails in tests instead of after a queue. Send an ISO string and let the schema turn it into a `Date`.
-- **Listeners get `ctx.event`** (`id`, `name`, `payload`, `occurredAt`, `attempt`), without the stored scope: `ctx.scope` is the one they run as.
+- [Crons](/docs/concepts/crons)
+- [Adapters](/docs/reference/adapters)
+- [Node workers](/docs/guides/node)
+- [Testing](/docs/guides/testing)

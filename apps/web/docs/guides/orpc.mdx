@@ -1,0 +1,78 @@
+---
+title: oRPC procedures
+description: Publish a function in an oRPC router and run it from a typed client.
+---
+
+`toORPCProcedure` exposes one authorized function as an oRPC procedure.
+
+<Steps>
+<Step title="Define your router">
+
+Use `@orpc/server` 2.0 beta. Add the functions you want clients to reach.
+
+```ts
+import { toORPCProcedure } from "logic-sdk/orpc";
+
+export const router = {
+  bookings: { confirm: toORPCProcedure(bookings.confirm) },
+};
+```
+
+- **Policy.** Each function needs `authorize`, even if everyone can run it.
+- **Schemas.** The registry validates input and output. Without an output schema, the handler's return value and type reach the client.
+- **Procedure.** Add oRPC middleware with `.use()` and metadata with `.meta()`.
+
+</Step>
+<Step title="Bind the request's caller">
+
+```ts
+import { RPCHandler } from "@orpc/server/fetch";
+
+const rpc = new RPCHandler(router);
+
+export async function handle(request: Request) {
+  const { response } = await rpc.handle(request, {
+    prefix: "/rpc",
+    context: { caller: registry.as(await scopeFrom(request)) },
+  });
+  return response ?? new Response("Not found", { status: 404 });
+}
+```
+
+Mount `handle` at `/rpc`. A signed-out caller can use public procedures. A protected function's policy gives 403. For a session-only router, reject a missing session with `ORPCError("UNAUTHORIZED")` before binding the caller.
+
+</Step>
+<Step title="Run the procedure from the client">
+
+```ts
+import { createORPCClient } from "@orpc/client";
+import { RPCLink } from "@orpc/client/fetch";
+import type { RouterClient } from "@orpc/server";
+
+const link = new RPCLink({ origin: location.origin, url: "/rpc" });
+const client: RouterClient<typeof router> = createORPCClient(link);
+const booking = await client.bookings.confirm({ bookingId });
+```
+
+The client gets the confirmed booking with the function's output type.
+
+</Step>
+</Steps>
+
+## Error codes
+
+The integration maps an app error to an `ORPCError` with its message and `data: { kind, code, details }`. The map is `orpcCodeOf` in `packages/logic-sdk/src/integrations/orpc.ts`.
+
+| Kind | oRPC code |
+|---|---|
+| `invalid` | `BAD_REQUEST` |
+| `unauthenticated` | `UNAUTHORIZED` |
+| `forbidden` | `FORBIDDEN` |
+| `not_found` | `NOT_FOUND` |
+| `conflict` | `CONFLICT` |
+| `rejected` | `UNPROCESSABLE_CONTENT` |
+
+## See also
+
+- [Output](/docs/concepts/output)
+- [HTTP routes](/docs/guides/http)
