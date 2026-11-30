@@ -135,7 +135,7 @@ test("policies apply to agents too: a denied call reaches the model as an error"
   const model = agentCalling("items_add", { name: "lamp" });
   await generateText({ model, tools: toolsFor(registry.as({ actor: null })), prompt: "Add a lamp", stopWhen: isStepCount(3) });
   expect(db.store.rows.items).toBeUndefined();
-  expect(toolResultSeenBy(model)).toEqual({ type: "error-text", value: "Error: items.add.forbidden" });
+  expect(toolResultSeenBy(model)).toEqual({ type: "error-text", value: "Error: items.add.forbidden: You can't do that" });
 });
 
 test("rules the agent broke reach it with their details, so it can recover", async () => {

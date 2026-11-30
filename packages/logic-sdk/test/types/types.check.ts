@@ -7,7 +7,7 @@ import { Database } from "bun:sqlite";
 import { drizzle as bunSqlite } from "drizzle-orm/bun-sqlite";
 import type { PgliteDatabase } from "drizzle-orm/pglite";
 import { z } from "zod";
-import { inProcess, init, type Caller, type CallerLike, type Fn, type JobsAdapter, type ReadWrite, type SqlDatabase } from "../../src/index.ts";
+import { inProcess, init, type AppErrorOf, type Caller, type CallerLike, type CallerOf, type EventOf, type Fn, type Input, type JobsAdapter, type Output, type ReadWrite, type SqlDatabase } from "../../src/index.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 type Scope = { actor: string | null; tenant: string };
@@ -135,12 +135,43 @@ error({ kind: "invalid" });
     if (!r.ok) {
       switch (r.error.code) {
         case "c.notFound": break;                                   // a built-in: <module>.notFound
+        case "c.getOne.forbidden": break;                           // a built-in: <function>.forbidden
+        case "c.getOne.invalidInput": { const n: number = r.error.details.issues.length; void n; break; }
         // @ts-expect-error a code nobody defines
         case "c.nope": break;
+        // @ts-expect-error built-ins are typed from the registered names too
+        case "c.getOen.forbidden": break;
         default: throw r.error;
       }
     }
   })();
+  // a registry's types by name, for helpers: its caller, its errors, its events, a function's input and output
+  const caller: CallerOf<typeof registry> = registry.as({ actor: "a", tenant: "t" });
+  const refusal = (e: AppErrorOf<typeof registry>) => (e.code === "c.notFound" ? 404 : 400);
+  void (async () => { const r = await caller.try(getOne, { id: "1" }); if (!r.ok) refusal(r.error); })();
+  const stored = null as unknown as EventOf<typeof registry>;
+  if (stored.name === "c.ev") { const id: string = stored.payload.id; void id; }
+  // @ts-expect-error an event nobody exports
+  if (stored.name === "c.nope") {}
+  const input: Input<typeof getOne> = { id: "1" };
+  const output: Output<typeof getOne> = null as unknown as Output<typeof getOne>;
+  const schemaIn: Input<typeof transforming.payload> = null as never;
+  void input; void output; void schemaIn;
+  // `id` keeps a function's and an event's name in these types too
+  const renamed = { send: query({ id: "deliver", authorize: anyone, handler: async () => 1 }), sent: event({ id: "delivered", payload: z.object({}) }) };
+  const reg2 = create({ modules: { n: renamed }, database: { adapter: memoryDatabase() }, services: { mail: () => {} } });
+  void (async () => {
+    const r = await reg2.as({ actor: "a", tenant: "t" }).try(renamed.send);
+    if (!r.ok) switch (r.error.code) {
+      case "n.deliver.forbidden": break;
+      // @ts-expect-error the export name isn't the id
+      case "n.send.forbidden": break;
+      default: throw r.error;
+    }
+  })();
+  const sent = null as unknown as EventOf<typeof reg2>;
+  const sentName: "n.delivered" = sent.name;
+  void sentName;
 }
 // publishable: it says who may call it (output is optional: without it, the handler's type)
 type IsPublishable<F> = F extends import("../../src/index.ts").PublishableFn ? true : false;

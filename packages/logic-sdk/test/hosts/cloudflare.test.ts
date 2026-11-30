@@ -19,7 +19,7 @@ test("cloudflareQueue sends after commit; handleQueue runs each job: ack, or ret
   expect(ran).toEqual(["ok#2"]);
   expect(acked).toEqual([jobs[0]!.id, jobs[2]!.id]); // done, and failed for good
   expect(retried).toEqual([[jobs[1]!.id, 8]]); // e^2 seconds, not back to back
-  expect(reported).toEqual(["smtp down", "x.nope"]);
+  expect(reported).toEqual(["smtp down", "Not possible"]);
 
   const last = batchOf([jobs[1]!], 3);
   await handleQueue(registry, last.batch);

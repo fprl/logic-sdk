@@ -63,8 +63,7 @@ export function toAITool<F extends PublishableFn>(
       } catch (e) {
         // the model gets the code, the message and the details, so it can recover (suggest other dates, ask again)
         if (isAppError(e)) {
-          const message = e.message === e.code ? "" : `: ${e.message}`;
-          throw new Error(`${e.code}${message}${e.details === undefined ? "" : ` ${JSON.stringify(e.details)}`}`, { cause: e });
+          throw new Error(`${e.code}: ${e.message}${e.details === undefined ? "" : ` ${JSON.stringify(e.details)}`}`, { cause: e });
         }
         onError(e);
         throw new Error("internal_error");

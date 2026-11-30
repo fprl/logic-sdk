@@ -34,6 +34,7 @@ export const prepareStay = listener({
   const event = ctx.emit(commented, { taskId: task.id, commentId: comment.id });
   await ctx.run(timeline.add, { eventId: event.id, name: event.name, taskId: task.id });
   ```
+- **A row that stores what `emit` returned is typed `EventOf<typeof registry>`:** `{ name, payload }`, by name, so a `switch (row.name)` types each payload. Rows aren't checked when read: a payload you change later, old rows are yours to upgrade.
 - **Listeners must be idempotent.** They may run again; `ctx.event.id` is the key to dedupe on, in a record of that listener's own: two listeners of one event share its id, so a shared record would make one skip the other.
 - **Listeners run with the emitter's scope.** Have them run internal functions, not published ones. See [Authorization](/docs/concepts/authorization#nested-calls-and-listeners).
 
