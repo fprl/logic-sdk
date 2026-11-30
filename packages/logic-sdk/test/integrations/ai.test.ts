@@ -161,6 +161,17 @@ test("in an action, the ctx is the caller, and bad input from the model reaches 
   const { registry } = setup();
   const seen = (await registry.as({ actor: "ana" }).run(assistant.ask, { day: 3 })) as { type: string; value: string };
   expect(seen.type).toEqual("error-text");
-  expect(seen.value).toStartWith('Error: invalidInput {"issues":[{"message":');
+  expect(seen.value).toContain('invalidInput {"issues":[{"message":');
   expect(seen.value).toContain('"path":["day"]');
+});
+
+test("bad input is refused before anyone is asked to approve the call: the model reads why instead", async () => {
+  const { registry } = setup();
+  const model = agentCalling("onDay", { day: 3 });
+  const tools = { onDay: { ...toAITool(registry.as({ actor: "ana" }), items.onDay), needsApproval: true } };
+  const result = await generateText({ model, tools, prompt: "Which day?", stopWhen: isStepCount(3) });
+  expect(result.content.some((part) => part.type === "tool-approval-request")).toBe(false);
+  const seen = toolResultSeenBy(model) as { type: string; value: string };
+  expect(seen.type).toEqual("error-text");
+  expect(seen.value).toContain('invalidInput {"issues":[{"message":');
 });

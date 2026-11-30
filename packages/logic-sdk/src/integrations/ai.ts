@@ -27,6 +27,21 @@ const aiMeta = (fn: { meta?: Readonly<Record<string, unknown>> }) => fn.meta?.ai
 const noInput = jsonSchema<any>({ type: "object", properties: {}, additionalProperties: false });
 
 /**
+ * The function's input as the AI SDK sees it: its JSON Schema, and a check before anything runs. Bad input is an
+ * invalid tool call, so the SDK never asks anyone to approve it, and the model reads the issues and can fix them.
+ * Valid input goes on as the model sent it, not parsed: `run` parses it, and a transform must run once.
+ */
+const checkedInput = (schema: NonNullable<PublishableFn["input"]>) =>
+  jsonSchema<any>(() => asSchema(schema).jsonSchema, {
+    async validate(value) {
+      const checked = await schema["~standard"].validate(value);
+      if (!checked.issues) return { success: true, value };
+      const issues = checked.issues.map((i) => ({ message: i.message, path: i.path?.map((p) => (typeof p === "object" ? p.key : p)) }));
+      return { success: false, error: new Error(`invalidInput ${JSON.stringify({ issues })}`) };
+    },
+  });
+
+/**
  * One function as an AI SDK tool, run as `caller`: the agent goes through the same policy, validation, transaction
  * and events as your HTTP API. You name it, like any AI SDK tool, and list the ones an agent gets. It needs
  * `authorize`: the model acts for someone else.
@@ -48,16 +63,9 @@ export function toAITool<F extends PublishableFn>(
   const onError = options.onError ?? ((e) => console.error("[logic-sdk] tool failed unexpectedly", e));
   return tool({
     description: options.description ?? aiMeta(fn)?.description,
-    // only the JSON Schema: the AI SDK would parse the input and hand on the parsed value, which run parses again
-    inputSchema: fn.input ? jsonSchema<any>(() => asSchema(fn.input).jsonSchema) : noInput,
+    inputSchema: fn.input ? checkedInput(fn.input) : noInput,
     outputSchema: fn.output && jsonSchema<any>(() => asSchema(fn.output).jsonSchema),
     async execute(input, { abortSignal }) {
-      // checked here, so the model can fix its input whether caller is a Caller or an action's ctx (where bad input is a bug)
-      const checked = await fn.input?.["~standard"].validate(input);
-      if (checked?.issues) {
-        const issues = checked.issues.map((i) => ({ message: i.message, path: i.path?.map((p) => (typeof p === "object" ? p.key : p)) }));
-        throw new Error(`invalidInput ${JSON.stringify({ issues })}`);
-      }
       try {
         return await caller.run(fn, input, { signal: abortSignal });
       } catch (e) {
