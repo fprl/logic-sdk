@@ -38,7 +38,7 @@ const plainRuns = (runs: { to: string; scope?: string[] }[]) => ({
   runs: runs.map((e) => e.to),
   scopeChanges: runs.flatMap((e) => (e.scope ? [{ run: e.to, keys: e.scope }] : [])),
 });
-const plainFn = (f: FnInfo) => ({ ...f, ...plainRuns(f.runs), emits: f.emits.map((e) => e.to), schedules: f.schedules.map((e) => e.to) });
+const plainFn = (f: FnInfo) => ({ ...f, ...plainRuns(f.runs), emits: f.emits.map((e) => e.to), schedules: f.schedules.map((e) => e.to), fails: f.fails.map((e) => e.to) });
 /** A listener or cron as `show --json` prints it: with its `kind`, like a function. */
 const plainJob = (x: ListenerInfo | CronInfo) => ({ ...x, ...plainRuns(x.runs) });
 /** The listeners an event triggers, by id. */
@@ -46,27 +46,28 @@ const listenersOf = (p: Project, eventId: string) => p.listeners.filter((l) => l
 
 // ── list ─────────────────────────────────────────────────────────────────────
 const list = buildCommand({
-  docs: { brief: "List every function, listener and cron, like a route list" },
+  docs: { brief: "List every function, listener, cron and error, like a route list" },
   parameters: {
     flags: {
       module: { kind: "parsed", parse: String, brief: "Only this module", optional: true },
-      kind: { kind: "enum", values: ["query", "mutation", "action", "listener", "cron", "event"], brief: "Only this kind", optional: true },
+      kind: { kind: "enum", values: ["query", "mutation", "action", "listener", "cron", "event", "error"], brief: "Only this kind", optional: true },
       json,
     },
   },
-  func: guarded(async function (this: Context, flags: { module?: string; kind?: FnInfo["kind"] | "listener" | "cron" | "event"; json?: boolean }) {
+  func: guarded(async function (this: Context, flags: { module?: string; kind?: FnInfo["kind"] | "listener" | "cron" | "event" | "error"; json?: boolean }) {
     const p = await loadProject(this.cwd);
     const rows = [
       ...p.functions.map((f) => plainFn(f)),
       ...p.listeners.map((l) => ({ id: l.id, module: l.module, kind: l.kind, authorize: null, description: l.description ?? `on ${l.event}`, event: l.event })),
       ...p.crons.map((c) => ({ ...c, authorize: null, description: [`${c.schedule} ${c.timezone}`, c.description].filter(Boolean).join(" · ") })),
+      ...p.errors.map((e) => ({ id: e.id, module: e.module, kind: "error" as const, authorize: null, description: `${e.kind} · raised by ${e.raisedBy.join(", ") || "nothing"}` })),
     ].filter(
       (r) => (!flags.module || r.module === flags.module) && (!flags.kind || r.kind === flags.kind),
     );
     const unregistered = p.unregistered.filter((u) => (!flags.module || u.module === flags.module) && (!flags.kind || u.kind === flags.kind));
     if (flags.json) return print(this, [...rows, ...unregistered.map((u) => ({ id: null, ...u, unregistered: true }))]);
-    out(this, table(["NAME", "KIND", "POLICY", "DESCRIPTION"], rows.map((r) => [bold(r.id), "private" in r && r.private ? `${kind(r.kind)} ${dim("private")}` : kind(r.kind), r.kind === "listener" || r.kind === "cron" ? dim("-") : policy(r), r.description ?? ""])));
-    out(this, dim(`\n${rows.length} of ${p.functions.length + p.listeners.length + p.crons.length} · logic-sdk show <name> for details`));
+    out(this, table(["NAME", "KIND", "POLICY", "DESCRIPTION"], rows.map((r) => [bold(r.id), "private" in r && r.private ? `${kind(r.kind)} ${dim("private")}` : kind(r.kind), r.kind === "listener" || r.kind === "cron" || r.kind === "error" ? dim("-") : policy(r), r.description ?? ""])));
+    out(this, dim(`\n${rows.length} of ${p.functions.length + p.listeners.length + p.crons.length + p.errors.length} · logic-sdk show <name> for details`));
     if (unregistered.length)
       out(this, `\n${paint("yellow", "Not registered", this.process.stdout)}: no index exports ${unregistered.length === 1 ? "it, so it never runs" : "them, so they never run"}\n` +
         table(["NAME", "KIND", "WHERE"], unregistered.map((u) => [bold(u.module ? `${u.module}.${u.name}` : u.name), kind(u.kind), where(u.at)])));
@@ -75,7 +76,7 @@ const list = buildCommand({
 
 // ── show ─────────────────────────────────────────────────────────────────────
 const show = buildCommand<{ json?: boolean }, [string], Context>({
-  docs: { brief: "Everything about one function, listener, cron or event" },
+  docs: { brief: "Everything about one function, listener, cron, event or error" },
   parameters: {
     positional: { kind: "tuple", parameters: [{ brief: "e.g. bookings.confirm", parse: String, placeholder: "name" }] },
     flags: { json },
@@ -86,9 +87,10 @@ const show = buildCommand<{ json?: boolean }, [string], Context>({
     const listener = p.listeners.find((l) => l.id === name);
     const cron = p.crons.find((c) => c.id === name);
     const event = p.events.find((e) => e.id === name);
-    if (!fn && !listener && !cron && !event) throw unknownName(p, name);
+    const error = p.errors.find((e) => e.id === name);
+    if (!fn && !listener && !cron && !event && !error) throw unknownName(p, name);
 
-    if (flags.json) return print(this, fn ? plainFn(fn) : listener ? plainJob(listener) : cron ? plainJob(cron) : event);
+    if (flags.json) return print(this, fn ? plainFn(fn) : listener ? plainJob(listener) : cron ? plainJob(cron) : (event ?? error));
 
     const lines: string[] = [];
     const row = (label: string, value: string) => lines.push(`${dim(label.padEnd(12))}${value}`);
@@ -109,6 +111,7 @@ const show = buildCommand<{ json?: boolean }, [string], Context>({
       if (fn.runs.length) row("runs", fn.runs.map(runLabel).join(", "));
       for (const e of fn.emits) row("emits", `${e.to} ${dim("→")} ${listenersOf(p, e.to).join(", ") || dim("no listeners")}`);
       if (fn.schedules.length) row("schedules", fn.schedules.map((e) => e.to).join(", "));
+      if (fn.fails.length) row("fails with", fn.fails.map((e) => e.to).join(", "));
       row("called by", fn.calledBy.join(", ") || dim("nothing in this app (an entry point)"));
       if (fn.meta) row("meta", JSON.stringify(fn.meta));
     } else if (listener) {
@@ -124,6 +127,10 @@ const show = buildCommand<{ json?: boolean }, [string], Context>({
       lines.push(`${bold(event.id)}  ${dim("event")}`, "");
       row("emitted by", event.emittedBy.join(", ") || dim("nothing"));
       row("listeners", event.listeners.join(", ") || dim("none"));
+    } else if (error) {
+      lines.push(`${bold(error.id)}  ${kind("error")}`, "");
+      row("kind", error.kind);
+      row("raised by", error.raisedBy.join(", ") || dim("nothing"));
     }
     out(this, lines.join("\n"));
   }),
@@ -230,11 +237,11 @@ function graphText(p: Project, { module }: GraphView): string {
 }
 
 function unknownName(p: Project, name: string) {
-  const names = [...p.functions.map((f) => f.id), ...p.listeners.map((l) => l.id), ...p.crons.map((c) => c.id), ...p.events.map((e) => e.id)];
+  const names = [...p.functions.map((f) => f.id), ...p.listeners.map((l) => l.id), ...p.crons.map((c) => c.id), ...p.events.map((e) => e.id), ...p.errors.map((e) => e.id)];
   const close = names.filter((n) => n.includes(name) || name.includes(n.split(".")[1] ?? "")).slice(0, 3);
   return new CliError(
     "unknown-name",
-    `There's no function, listener, cron or event called "${name}".`,
+    `There's no function, listener, cron, event or error called "${name}".`,
     close.length ? `Did you mean ${close.join(", ")}?` : "Run logic-sdk list to see every name.",
   );
 }

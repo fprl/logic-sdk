@@ -25,6 +25,7 @@ export interface FnInfo {
   runs: Edge[];
   emits: Edge[];
   schedules: Edge[];
+  fails: Edge[]; // the errors it raises itself (ctx.error); what it runs can raise more
   checks: string[]; // can*(...) record checks in its body or this module's helpers it calls
   config: string[]; // ctx.config keys it reads ("orders.maxItems"), in its body or this module's helpers it calls
   calledBy: string[];
@@ -62,6 +63,14 @@ export interface EventInfo {
   emittedBy: string[];
   listeners: string[];
 }
+/** An error a module defines (`error(...)`): its kind, and what raises it. */
+export interface ErrorInfo {
+  id: string;
+  module: string;
+  name: string;
+  kind: string; // what it means to a caller: "rejected", "conflict", …
+  raisedBy: string[];
+}
 export type JsonSchema = Record<string, any>;
 /**
  * What the registry never sees, so it never runs: a listener, cron or event no module's index exports, or anything
@@ -81,6 +90,7 @@ export interface Project {
   listeners: ListenerInfo[];
   crons: CronInfo[];
   events: EventInfo[];
+  errors: ErrorInfo[];
   unregistered: UnregisteredInfo[];
 }
 
@@ -176,6 +186,7 @@ export async function loadProject(root: string): Promise<Project> {
       runs: real(s?.runs ?? []),
       emits: real(s?.emits ?? []),
       schedules: real(s?.schedules ?? []),
+      fails: real(s?.fails ?? []),
       checks: s?.checks ?? [],
       config: s?.config ?? [],
       calledBy: [],
@@ -200,6 +211,7 @@ export async function loadProject(root: string): Promise<Project> {
       runs: real(p.runs),
       emits: real(p.emits),
       schedules: real(p.schedules),
+      fails: real(p.fails),
       checks: p.checks,
       config: p.config,
       calledBy: [],
@@ -244,6 +256,16 @@ export async function loadProject(root: string): Promise<Project> {
     listeners: listeners.filter((l) => l.event === e.id).map((l) => l.id),
   }));
 
+  // an app on a logic-sdk without defined errors has none to list
+  const raisers = [...functions.map((f) => ({ id: f.id, fails: f.fails })), ...[...described.listeners, ...described.crons].map((x) => ({ id: x.id, fails: real(src(x)?.fails ?? []) }))];
+  const errors: ErrorInfo[] = (described.errors ?? []).map((e) => ({
+    id: e.id,
+    module: e.module,
+    name: e.name,
+    kind: e.error.errorKind,
+    raisedBy: raisers.filter((r) => r.fails.some((x) => x.to === e.id)).map((r) => r.id),
+  }));
+
   return {
     root,
     modules: Object.keys(modules),
@@ -251,6 +273,7 @@ export async function loadProject(root: string): Promise<Project> {
     listeners,
     crons,
     events,
+    errors,
     unregistered,
   };
 }

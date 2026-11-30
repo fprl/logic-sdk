@@ -79,7 +79,7 @@ await registry.jobs.sweep();                                          // a cron 
 await registry.jobs.retry(id);                                        // put a failed job back in line
 ```
 
-- **`run` resolves `"done"`, `"failed"` or `"discarded"`: acknowledge all three.** `failed` means it's over: the listener is out of `attempts`, or retrying can't help (a domain error other than `conflict`, or a payload that no longer matches its schema). It throws when the listener has tries left and a retry might help. Every failure goes to `onError` with `source` (the listener, cron or function), the `job` itself, the attempt, and `outcome`: `"retry"`, `"failed"` or `"discarded"`, so you can alert on the last one only.
+- **`run` resolves `"done"`, `"failed"` or `"discarded"`: acknowledge all three.** `failed` means it's over: the listener is out of `attempts`, or retrying can't help (an app error its `retry` doesn't name, by default any but a `conflict`, or a payload that no longer matches its schema). It throws when the listener has tries left and a retry might help. Every failure goes to `onError` with `source` (the listener, cron or function), the `job` itself, the attempt, and `outcome`: `"retry"`, `"failed"` or `"discarded"`, so you can alert on the last one only.
 - **`sweep` runs what's due:** retries whose backoff is over, delayed jobs, and jobs whose runner crashed. Adapters that store nothing resolve zeros, so one cron handler works with any of them.
 - **`retry` only revives failed jobs** and returns whether it did. A pending one belongs to its runner, and resetting it could run it twice at once. It throws on `inProcess()`, which stores none.
 
@@ -253,6 +253,21 @@ export const reply = listener({
 - **Past it, the try is stopped and counts as failed,** retried while `attempts` are left.
 - **`ctx.signal` aborts and no new `ctx.run` starts.** JavaScript can't stop code mid-flight, so pass the signal on: a `fetch` or AI call stops with it. A mutation already running still commits.
 - **No default:** `databaseQueue` keeps a try's claim for 15 minutes at most, and a try past that is taken as crashed. With `key`, a timeout keeps one hung job from holding its key that long.
+
+## Which failures retry: `retry`
+
+```ts
+export const sync = listener({
+  event: () => imports.started,
+  attempts: 5,
+  retry: (e) => imports.rateLimited.is(e), // this refusal heals on a retry
+  async handler(ctx, p) { ... },
+});
+```
+
+- **Anything unexpected is always tried again,** while `attempts` are left: a timeout, an outage.
+- **Of your app's errors, only a `conflict` by default.** Any other refusal is a rule, and the next try would hit it too, so the job fails at once.
+- **`retry` names the ones that heal:** `(error) => boolean`, given only your app's errors. It replaces the default, so name a `conflict` too if it should still retry. The same error can heal in one job and never in another: a held row frees up a second later, a taken date doesn't.
 
 ## Queues
 

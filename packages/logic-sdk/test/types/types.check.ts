@@ -11,7 +11,7 @@ import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 type Scope = { actor: string | null; tenant: string };
 type Signed = Scope & { actor: string };
-const { query, mutation, action, event, listener, cron, createRegistry: create } = init<{ scope: Scope; db: ReadWrite<Readonly<Store>, Store>; services: { mail: (to: string) => void } }>();
+const { query, mutation, action, event, listener, cron, error, createRegistry: create } = init<{ scope: Scope; db: ReadWrite<Readonly<Store>, Store>; services: { mail: (to: string) => void } }>();
 const anyone = () => true;
 const signed = (s: Scope): s is Signed => s.actor !== null;
 
@@ -110,10 +110,37 @@ query({ input: z.object({}), handler: async ({ scope }) => {
   scope.actor.length;
 } });
 const authorizedQ = query({ input: z.object({}), authorize: anyone, handler: async () => 1 });
-// errors live on ctx.errors and return DomainError, so `throw` works everywhere
-query({ input: z.object({}), handler: async (ctx) => { throw ctx.errors.notFound(); } });
-action({ input: z.object({}), handler: async (ctx) => { throw ctx.errors.conflict("taken", { id: 1 }); } });
-listener({ event: () => ev, handler: async (ctx) => { throw ctx.errors.reject("nope"); } });
+// errors are defined, raised with ctx.error, and return AppError, so `throw` works everywhere
+const taken = error({ kind: "conflict", details: z.object({ id: z.number() }), message: (d) => `taken: ${d.id}` });
+const nope = error();
+query({ input: z.object({}), handler: async (ctx) => { throw ctx.error.notFound(); } });
+action({ input: z.object({}), handler: async (ctx) => { throw ctx.error(taken, { id: 1 }); } });
+listener({ event: () => ev, handler: async (ctx) => { throw ctx.error(nope); } });
+// @ts-expect-error details its schema requires
+action({ input: z.object({}), handler: async (ctx) => { throw ctx.error(taken); } });
+// @ts-expect-error details of the right type
+action({ input: z.object({}), handler: async (ctx) => { throw ctx.error(taken, { id: "1" }); } });
+// @ts-expect-error an error without details takes none
+action({ input: z.object({}), handler: async (ctx) => { throw ctx.error(nope, { id: 1 }); } });
+// @ts-expect-error `invalid` is the library's own kind
+error({ kind: "invalid" });
+{
+  const e: unknown = null;
+  if (taken.is(e)) { const id: number = e.details.id; void id; } // narrowed by the error itself
+  listener({ event: () => ev, retry: (err) => taken.is(err), handler: async () => {} });
+  // the caller's try: typed by code, from the registry, no global
+  void (async () => {
+    const r = await registry.as({ actor: "a", tenant: "t" }).try(getOne, { id: "1" });
+    if (!r.ok) {
+      switch (r.error.code) {
+        case "c.notFound": break;                                   // a built-in: <module>.notFound
+        // @ts-expect-error a code nobody defines
+        case "c.nope": break;
+        default: throw r.error;
+      }
+    }
+  })();
+}
 // publishable: it says who may call it (output is optional: without it, the handler's type)
 type IsPublishable<F> = F extends import("../../src/index.ts").PublishableFn ? true : false;
 const publishable: IsPublishable<typeof authorizedQ> = true;

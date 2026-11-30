@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
-import type { Errors } from "./types.ts";
+import type { ErrorDef } from "./types.ts";
 
 /* ────────────────────────────────────────────────────────────────────────────
  * Errors
@@ -8,26 +8,49 @@ import type { Errors } from "./types.ts";
 export type ErrorKind = "invalid" | "unauthenticated" | "forbidden" | "not_found" | "conflict" | "rejected";
 
 /**
- * An expected failure: a `kind` (a small fixed set), a namespaced `code` and optional `details`. No HTTP here;
- * adapters map kinds to statuses. Anything else thrown (including invalid output or event payloads, which are
- * bugs) is unexpected: adapters answer 500 and report it.
+ * An expected failure: a `kind` (a small fixed set), a namespaced `code` and its `details`. No HTTP here; adapters map
+ * kinds to statuses. Anything else thrown (including invalid output or event payloads, which are bugs) is unexpected:
+ * adapters answer 500 and report it.
  */
-export class DomainError extends Error {
+export class AppError<C extends string = string, D = unknown> extends Error {
   readonly kind: ErrorKind;
-  readonly code: string;
-  readonly details: unknown;
-  constructor(kind: ErrorKind, code: string, details?: unknown) {
-    // the details are in the message too: logs and AI tool errors (which show only the message) stay useful
-    super(details === undefined ? code : `${code} ${JSON.stringify(details)}`);
-    this.name = "DomainError";
+  readonly code: C;
+  readonly details: D;
+  /** The `error(...)` it was raised from: what `.is()` checks. Absent for the built-in ones (not found, forbidden, bad input). */
+  readonly definition: ErrorDef<any, any, any> | undefined;
+  /** Where it was raised: the call path, outermost first (`["bookings.confirm", "availability.hold"]`). */
+  readonly trail: readonly string[];
+  constructor(kind: ErrorKind, code: C, details?: D, options: { message?: string; definition?: ErrorDef<any, any, any>; trail?: readonly string[] } = {}) {
+    super(options.message ?? code);
+    this.name = "AppError";
     this.kind = kind;
     this.code = code;
-    this.details = details;
+    this.details = details as D;
+    this.definition = options.definition;
+    this.trail = options.trail ?? [];
   }
 }
-/** `isDomainError(e)`, or with a code: `isDomainError(e, "availability.dates_unavailable")`. */
-export const isDomainError = (e: unknown, code?: string): e is DomainError =>
-  e instanceof DomainError && (code === undefined || e.code === code);
+
+/** Whether it's an expected failure (`AppError`) rather than a bug. To check for one in particular: `minNights.is(e)`. */
+export const isAppError = (e: unknown): e is AppError => e instanceof AppError;
+
+/** An error's message from its definition: `"Stay at least $min nights"` takes `details.min`. */
+export const messageOf = (message: string | ((details: any) => string) | undefined, details: unknown, code: string): string => {
+  if (typeof message === "function") return message(details);
+  if (message === undefined) return code;
+  const values = (details ?? {}) as Record<string, unknown>;
+  return message.replace(/\$([A-Za-z_][A-Za-z0-9_]*)/g, (whole, key: string) => (key in values ? String(values[key]) : whole));
+};
+
+/** `caller.try`: the value, or the expected failure as a value. Anything unexpected still throws. */
+export async function tryRun<T>(run: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: AppError }> {
+  try {
+    return { ok: true, value: await run() };
+  } catch (error) {
+    if (error instanceof AppError) return { ok: false, error };
+    throw error;
+  }
+}
 
 /** The module part of an id: "bookings" for "bookings.confirm". */
 export const moduleOf = (id: string) => id.slice(0, id.indexOf("."));
@@ -37,17 +60,6 @@ export const PRIVATE = "(private)";
 
 /** What a call its policy refused throws: "bookings.cancel.forbidden", and "files.forbidden" for an unnamed private function. */
 export const forbiddenOf = (id: string) => `${id === `${moduleOf(id)}.${PRIVATE}` ? moduleOf(id) : id}.forbidden`;
-
-/** `ctx.errors` for one function or listener (`id` like "bookings.confirm"). */
-export const errorsFor = (id: string): Errors => {
-  const module = moduleOf(id);
-  return {
-    reject: (code, details) => new DomainError("rejected", `${module}.${code}`, details),
-    conflict: (code, details) => new DomainError("conflict", `${module}.${code}`, details),
-    notFound: (code = "not_found", details) => new DomainError("not_found", `${module}.${code}`, details),
-    deny: (code, details) => new DomainError("forbidden", code ? `${module}.${code}` : forbiddenOf(id), details),
-  };
-};
 
 /** What a schema said, as JSON: `[{ message, path }]`. */
 export const describeIssues = (issues: readonly StandardSchemaV1.Issue[]) =>
@@ -66,7 +78,7 @@ export class CaughtNestedFailure extends Error {}
  * Throw where there's no valid session, outside your functions (a route, a middleware): `toResponse` makes it a 401.
  * Inside a function, a policy answers instead (a scope with no actor, then `forbidden`).
  */
-export const unauthenticated = (code = "unauthenticated", details?: unknown) => new DomainError("unauthenticated", code, details);
+export const unauthenticated = (code = "unauthenticated", details?: unknown) => new AppError("unauthenticated", code, details);
 
 /**
  * An error and the ones it wraps (`cause`), six deep at most: a driver's error usually arrives wrapped by the ORM,

@@ -15,7 +15,7 @@ export const confirm = mutation({
   async handler(ctx, input) {
     const booking = await findBooking(ctx, input.bookingId);
     if (booking.status !== "pending") {
-      throw ctx.errors.reject("not_pending");
+      throw ctx.error(notPending);
     }
 
     // Another module, in the same transaction

@@ -3,6 +3,7 @@ import { z } from "zod";
 import * as availability from "../availability";
 import { mutation, query, type MutationCtx, type QueryCtx } from "../logic";
 import type { Actor } from "../scope";
+import { notPending } from "./errors";
 import { confirmed } from "./events";
 import { Booking, bookings } from "./schema";
 
@@ -11,7 +12,7 @@ type Row = typeof bookings.$inferSelect;
 /** Every read goes through the account: another account's booking is "not found", never "forbidden". */
 export async function findBooking(ctx: QueryCtx, id: string) {
   const [b] = await ctx.db.select().from(bookings).where(and(eq(bookings.accountId, ctx.scope.accountId), eq(bookings.id, id)));
-  if (!b) throw ctx.errors.notFound(); // "bookings.not_found"
+  if (!b) throw ctx.error.notFound(); // "bookings.notFound"
   return b;
 }
 
@@ -27,7 +28,7 @@ export async function setStatus({ db, scope }: MutationCtx, id: string, status: 
 /** Load, hold the dates, mark it confirmed. Staff confirming and a guest paying both go through here; each emits. */
 export async function confirmBooking(ctx: MutationCtx, id: string) {
   const b = await findBooking(ctx, id);
-  if (b.status !== "pending") throw ctx.errors.reject("not_pending", { status: b.status });
+  if (b.status !== "pending") throw ctx.error(notPending, { status: b.status });
   await ctx.run(availability.hold, {
     propertyId: b.propertyId, from: b.checkIn, to: b.checkOut, reason: "booking", sourceId: b.id,
   });
@@ -47,7 +48,7 @@ export const amountDue = query({
   input: z.object({ bookingId: z.uuid() }),
   async handler(ctx, input) {
     const b = await findBooking(ctx, input.bookingId);
-    if (b.status !== "pending") throw ctx.errors.reject("not_pending", { status: b.status });
+    if (b.status !== "pending") throw ctx.error(notPending, { status: b.status });
     return { total: b.total };
   },
 });

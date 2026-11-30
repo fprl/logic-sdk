@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { expect, test } from "bun:test";
 import { createRegistry, init, inProcess, type Delivery, type FailedJobs, type FailureInfo, type Job, type JobsAdapter } from "../../src/index.ts";
-import { deliveriesIn, event, inline, items, listener, mutation, retrying, setup, type Scope } from "../support/app.ts";
+import { cron, deliveriesIn, error, event, inline, items, listener, mutation, retrying, setup, system, type Scope } from "../support/app.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 test("an adapter that can't take the jobs: each is reported with the job itself, and the caller still succeeds", async () => {
@@ -52,13 +52,14 @@ test("registry.jobs.run: a throw retries while the job has tries left; rules and
     async handler(ctx, { kind }) {
       runs++;
       if (kind === "boom") throw new Error("exploded");
-      if (kind === "gone") throw ctx.errors.notFound();
-      if (kind === "taken") throw ctx.errors.conflict("taken");
+      if (kind === "gone") throw ctx.error.notFound();
+      if (kind === "taken") throw ctx.error(taken);
     },
   });
   const once = listener({ event: () => happened, async handler() { throw new Error("once"); } });
+  const taken = error({ kind: "conflict" });
   const reported: FailureInfo[] = [];
-  const r = createRegistry<Scope>({ modules: { x: { happened, react, once } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: (_e, info) => reported.push(info) });
+  const r = createRegistry<Scope>({ modules: { x: { happened, react, once, taken } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: (_e, info) => reported.push(info) });
   const job = (payload: object, listener = "x.react", attempts = 3) => ({ kind: "delivery" as const, id: `${listener}@e`, listener, envelope: { id: "e", name: "x.happened", payload, scope: { actor: "a", locale: "es" }, occurredAt: "", depth: 1 }, attempts });
 
   expect(await r.jobs.run(job({ kind: "fine" }))).toEqual("done");
@@ -124,13 +125,14 @@ test("a consumer's job that fails for good is kept by jobs.failed", async () => 
   expect(kept).toEqual(["log.onAdded@e: listener exploded"]);
 });
 
-test("a job whose mutation swallowed a nested `reject` fails at once, as the `reject` would", async () => {
+test("a job whose mutation swallowed a nested refusal fails at once, as the refusal would", async () => {
   const happened = event({ payload: z.object({}) });
-  const refuses = mutation({ input: z.object({}), async handler({ errors }) { throw errors.reject("no"); } });
+  const no = error();
+  const refuses = mutation({ input: z.object({}), async handler({ error }) { throw error(no); } });
   const swallows = mutation({ input: z.object({}), async handler({ run }) { try { await run(refuses, {}); } catch {} } });
   const react = listener({ event: () => happened, attempts: 3, async handler({ run }) { await run(swallows, {}); } });
   const reported: FailureInfo[] = [];
-  const r = createRegistry<Scope>({ modules: { x: { happened, refuses, swallows, react } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: (_e, info) => reported.push(info) });
+  const r = createRegistry<Scope>({ modules: { x: { happened, refuses, swallows, react, no } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: (_e, info) => reported.push(info) });
   const envelope = { id: "e", name: "x.happened", payload: {}, scope: { actor: "a", locale: "es" }, occurredAt: "", depth: 1 };
   expect(await r.jobs.run({ kind: "delivery", id: "x.react@e", listener: "x.react", envelope, attempts: 3 }, { attempt: 1 })).toEqual("failed");
   expect(reported.at(-1)).toMatchObject({ source: "x.react", attempt: 1, outcome: "failed" });
@@ -211,4 +213,30 @@ test("jobs.scope: store without load throws; load returning undefined retries in
   const r = createRegistry<Scope>({ modules: { x: { happened, react } }, onError: () => {}, jobs: { adapter: retrying, scope: { load: (() => undefined) as never } } });
   const job = { kind: "delivery" as const, attempts: 2, id: "x.react@e", listener: "x.react", envelope: { id: "e", name: "x.happened", payload: {}, scope: {}, occurredAt: "", depth: 1 } };
   await expect(r.jobs.run(job)).rejects.toThrow(/load returned undefined for x\.react@e\. Return the scope, or null to discard/);
+});
+
+test("retry: a listener or cron names which of the app's errors heal on a retry; anything unexpected is always retried", async () => {
+  const locked = error(); // rejected: by default it fails the job at once
+  const nope = error();
+  const busy = error({ kind: "conflict" }); // a conflict: retried by default
+  const happened = event({ payload: z.object({ kind: z.string() }) });
+  const react = listener({
+    event: () => happened,
+    attempts: 3,
+    retry: (e) => locked.is(e),
+    async handler(ctx, { kind }) {
+      if (kind === "locked") throw ctx.error(locked);
+      if (kind === "nope") throw ctx.error(nope);
+      throw new Error(kind);
+    },
+  });
+  const nightly = cron({ schedule: "0 3 * * *", scope: system, attempts: 3, retry: () => false, async handler(ctx) { throw ctx.error(busy); } });
+  const r = createRegistry<Scope>({ modules: { x: { happened, react, locked, nope, busy, nightly } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: () => {} });
+  const job = (kind: string) => ({ kind: "delivery" as const, id: `x.react@${kind}`, listener: "x.react", envelope: { id: kind, name: "x.happened", payload: { kind }, scope: { actor: "a", locale: "es" }, occurredAt: "", depth: 1 }, attempts: 3 });
+
+  await expect(r.jobs.run(job("locked"), { attempt: 1 })).rejects.toThrow("x.locked"); // named: retried
+  expect(await r.jobs.run(job("nope"), { attempt: 1 })).toEqual("failed"); // not named: fails at once
+  await expect(r.jobs.run(job("flaky"), { attempt: 1 })).rejects.toThrow("flaky"); // unexpected: always retried
+  const tonight = { kind: "cron" as const, id: "x.nightly@20261124T0300Z", cron: "x.nightly", scheduledAt: "2026-11-24T03:00:00.000Z", attempts: 3 };
+  expect(await r.jobs.run(tonight, { attempt: 1 })).toEqual("failed"); // its own rule over the conflict default
 });

@@ -121,7 +121,7 @@ export const hold = mutation({
     );
 
     const clashes = await overlapping(ctx, input);
-    if (clashes.length) throw ctx.errors.conflict("dates_unavailable");
+    if (clashes.length) throw ctx.error(datesUnavailable); // error({ kind: "conflict" })
 
     const [hold] = await ctx.db.insert(holds).values(input).returning();
     return hold;

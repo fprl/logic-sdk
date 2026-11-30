@@ -1,5 +1,5 @@
 import { jsonSchema, tool, type Tool } from "ai";
-import { isDomainError } from "../core/errors.ts";
+import { isAppError } from "../core/errors.ts";
 import type { Caller, FnIn, FnOut, ForFunctions, PublishableFn, ScopeOfFn } from "../core/types.ts";
 
 /**
@@ -36,7 +36,7 @@ const noInput = jsonSchema({ type: "object", properties: {}, additionalPropertie
  * await generateText({ model, prompt, tools: { confirmBooking: toAITool(caller, bookings.confirm) } });
  * ```
  *
- * Domain errors reach the model (it sees the code and can react). Anything unexpected is reported
+ * App errors reach the model (it sees the code, the message and the details, and can react). Anything unexpected is reported
  * to `onError` and the model gets "internal_error", so internals never land in its context.
  */
 export function toAITool<F extends PublishableFn>(
@@ -54,7 +54,11 @@ export function toAITool<F extends PublishableFn>(
       try {
         return await caller.run(fn, input, { signal: abortSignal });
       } catch (e) {
-        if (isDomainError(e)) throw e;
+        // the model gets the code, the message and the details, so it can recover (suggest other dates, ask again)
+        if (isAppError(e)) {
+          const message = e.message === e.code ? "" : `: ${e.message}`;
+          throw new Error(`${e.code}${message}${e.details === undefined ? "" : ` ${JSON.stringify(e.details)}`}`, { cause: e });
+        }
         onError(e);
         throw new Error("internal_error");
       }

@@ -1,7 +1,7 @@
 // The public types (re-exported from index.ts), the helper types the core shares, and the two symbols that brand
 // definitions and hide the registry's internals.
 import type { StandardSchemaV1 } from "@standard-schema/spec";
-import type { DomainError } from "./errors.ts";
+import type { AppError, ErrorKind } from "./errors.ts";
 
 /* ────────────────────────────────────────────────────────────────────────────
  * Types
@@ -131,6 +131,42 @@ export type FnIn<F> = F extends Fn<Kind, infer I, unknown> ? I : never;
 /** What a function returns. */
 export type FnOut<F> = F extends Fn<Kind, unknown, infer O> ? O : never;
 
+/**
+ * An expected failure a module defines with `error({...})`, raised with `throw ctx.error(def, details)`. Its code is
+ * `"<module>.<export>"`, or `"<module>.<id>"`, given by the registry like an event's id.
+ */
+export interface ErrorDef<I = undefined, O = I, Id extends string | undefined = undefined> {
+  readonly [BRAND]: "error";
+  readonly kind: "error";
+  /** Its local id when it isn't the export name: set it before you rename the export, so its code stays. */
+  readonly id?: Id;
+  /** What it means to a caller (default `"rejected"`): integrations answer by it, and jobs retry a `"conflict"`. */
+  readonly errorKind: Exclude<ErrorKind, "invalid">;
+  /** Its details' schema: checked when raised, and only what it keeps leaves. */
+  readonly details?: Schema;
+  /** Its message, from its details: `"Stay at least $min nights"`, or a function of them. Default: its code. */
+  readonly message?: string | ((details: O) => string);
+  /** Yours, and integrations' (`meta.<name>`): anything about this error that isn't its contract. */
+  readonly meta?: Readonly<Record<string, unknown>>;
+  /** Whether `e` was raised from this error, with its details typed: `if (minNights.is(e)) e.details.min`. */
+  is(e: unknown): e is AppError<string, O>;
+  readonly [types]?: { input: I; details: O };
+}
+
+/** Every error a registry's modules define, as the `AppError` it raises, code included. */
+type DefinedErrors<Mods> = {
+  [M in keyof Mods & string]: {
+    [N in keyof Mods[M] & string]: Mods[M][N] extends ErrorDef<any, infer O, infer Id> ? AppError<`${M}.${Id extends string ? Id : N}`, O> : never;
+  }[keyof Mods[M] & string];
+}[keyof Mods & string];
+/** The library's own: a refused policy and bad input name the function, not found names the module. */
+type BuiltinErrors =
+  | AppError<`${string}.forbidden`, undefined>
+  | AppError<`${string}.invalidInput`, { issues: { message: string; path?: PropertyKey[] }[] }>
+  | AppError<`${string}.notFound`, undefined>;
+/** What a refused call gives back: one of the registry's errors (typed by its code), or a built-in. */
+export type AppErrorOf<Mods> = DefinedErrors<Mods> | BuiltinErrors;
+
 /** `I`: what `emit` takes. `O`: what listeners receive (after the payload schema's transforms and defaults). */
 export interface EventDef<I = unknown, O = I> {
   readonly [BRAND]: "event";
@@ -244,6 +280,8 @@ export interface Cron<C extends Config = any> extends FromInit<C> {
   readonly meta?: Readonly<Record<string, unknown>>;
   readonly handler: (ctx: never) => Promise<unknown>;
   /** Runs once its last try has failed: `(ctx, error)`. */
+  /** Which of the app's errors are worth another try (while attempts are left). Default: a `conflict`. */
+  readonly retry?: (error: AppError) => boolean;
   readonly failed?: (ctx: never, error: unknown) => Promise<unknown>;
 }
 
@@ -313,6 +351,8 @@ export interface Listener<O = unknown, C extends Config = any> extends FromInit<
   readonly meta?: Readonly<Record<string, unknown>>;
   readonly handler: (ctx: never, payload: O) => Promise<unknown>;
   /** Runs once its last try has failed: `(ctx, payload, error)`. */
+  /** Which of the app's errors are worth another try (while attempts are left). Default: a `conflict`. */
+  readonly retry?: (error: AppError) => boolean;
   readonly failed?: (ctx: never, payload: O, error: unknown) => Promise<unknown>;
 }
 
@@ -337,25 +377,23 @@ export type RunArgs<F, S> = undefined extends FnIn<F>
 type Run<Allowed extends Kind, S> = <F extends Fn<Allowed>>(fn: F, ...args: RunArgs<F, S>) => Promise<FnOut<F>>;
 
 /**
- * Expected failures, namespaced to the module you're in: inside `bookings`, `ctx.errors.reject("not_pending")` has
- * code `"bookings.not_pending"`. Throw what they return. Codes are plain strings on purpose (see the errors docs).
+ * Expected failures. Throw what it returns: `throw ctx.error(minNights, { min: 3 })` for one of your module's
+ * errors, `throw ctx.error.notFound()` and `throw ctx.error.deny()` for the built-in ones.
  */
-export interface Errors {
-  /** A business rule said no, and trying again won't help. `throw ctx.errors.reject("not_pending", { status })` */
-  reject(code: string, details?: unknown): DomainError;
-  /** Someone else got there first, or it already exists. Refreshing and retrying may work. */
-  conflict(code: string, details?: unknown): DomainError;
-  /** It doesn't exist, or isn't visible in this scope. Code defaults to `"<module>.not_found"`. */
-  notFound(code?: string, details?: unknown): DomainError;
-  /** The caller is known but may not do this. Code defaults to `"<module>.<function>.forbidden"`, or `"<module>.forbidden"` in an unnamed private function. */
-  deny(code?: string, details?: unknown): DomainError;
+export interface RaiseError {
+  /** One of this module's errors, with its details (checked against its schema). Code: `"<module>.<export>"`. */
+  <I, O, Id extends string | undefined>(error: ErrorDef<I, O, Id>, ...details: [I] extends [undefined] ? [] : [details: NoInfer<I>]): AppError<string, O>;
+  /** It doesn't exist, or isn't visible in this scope. Code: `"<module>.notFound"`. */
+  notFound(): AppError;
+  /** The caller is known but may not do this. Code: `"<module>.<function>.forbidden"`, or `"<module>.forbidden"` in an unnamed private function. */
+  deny(): AppError;
 }
 interface BaseCtx<C extends Config, S> {
   scope: S;
   /** Your settings from `createRegistry({ config })`. Read-only; tests override parts of it. */
   config: Frozen<ConfigOf<C>>;
-  /** Expected failures: `throw ctx.errors.reject("not_pending")`. */
-  errors: Errors;
+  /** Expected failures: `throw ctx.error(minNights, { min: 3 })`, `throw ctx.error.notFound()`. */
+  error: RaiseError;
   /** Current time. Fixed in tests. */
   now: () => Date;
 }
@@ -817,10 +855,16 @@ export interface RegistryOptions<Mods extends Record<string, object>> {
 }
 
 /** A registry bound to who is calling: `const caller = registry.as(scope)`. */
-export interface Caller<S extends object = object> {
+export interface Caller<S extends object = object, E = AppError> {
   readonly scope: S;
   /** Run any function as this caller: `await caller.run(bookings.cancel, input, { signal: request.signal })`. */
   run<F extends Fn>(fn: F, ...args: RunArgs<F, S>): Promise<FnOut<F>>;
+  /**
+   * Run it, and get a refusal back instead of a throw: `{ ok: true, value }` or `{ ok: false, error }`, the error typed
+   * by its code (`switch (r.error.code)`). Only expected failures (`AppError`) come back; anything else still throws.
+   * Handle what you need, and end with `default: throw r.error`, or a refusal you didn't handle is lost.
+   */
+  try<F extends Fn>(fn: F, ...args: RunArgs<F, S>): Promise<{ ok: true; value: FnOut<F> } | { ok: false; error: E }>;
 }
 
 export interface Registered {
@@ -855,6 +899,9 @@ export interface RegisteredEvent extends Registered {
 export interface RegisteredListener extends Registered {
   listener: Listener;
   event: EventDef;
+}
+export interface RegisteredError extends Registered {
+  error: ErrorDef<any, any, any>;
 }
 export interface RegisteredCron extends Registered {
   cron: Cron;
@@ -917,15 +964,16 @@ export interface Jobs {
  * What `createRegistry` returns. `Cf` is your config's type, so tests can override parts of it; `Sv` your services',
  * so tests swap them by name.
  */
-export interface Registry<S extends object = object, Mods extends Record<string, object> = Record<string, object>, Cf = unknown, Sv = unknown> {
+export interface Registry<S extends object = object, Mods extends Record<string, object> = Record<string, object>, Cf = unknown, Sv = unknown, E = AppError> {
   /** Bind who is calling, once per request, job or test: `const caller = registry.as(scope)`. */
-  as(scope: S): Caller<S>;
+  as(scope: S): Caller<S, E>;
   /** Everything you registered, with ids. Adapters and plugins read this. */
   readonly definitions: {
     readonly functions: readonly RegisteredFn[];
     readonly events: readonly RegisteredEvent[];
     readonly listeners: readonly RegisteredListener[];
     readonly crons: readonly RegisteredCron[];
+    readonly errors: readonly RegisteredError[];
   };
   /** `"bookings.confirm"` for a registered function or event. Throws for anything unregistered. */
   idOf(fnOrEvent: object): string;
@@ -934,7 +982,7 @@ export interface Registry<S extends object = object, Mods extends Record<string,
   /** @internal used by `logic-sdk/testing` */
   readonly [INTERNAL]: {
     options: RegistryOptions<Mods>;
-    derive(more: Overrides): Registry<S, Mods, Cf, Sv>;
+    derive(more: Overrides): Registry<S, Mods, Cf, Sv, E>;
     /** Type only: the services, so `createTestRegistry` checks the ones a test swaps. */
     readonly services?: Sv;
     /**

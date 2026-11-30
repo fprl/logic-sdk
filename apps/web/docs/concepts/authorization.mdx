@@ -81,7 +81,7 @@ A function you don't publish is internal: other functions `run` it, and your own
 `authorize` can't see the booking, so "only its creator or an admin may cancel it" goes in `handler`, after loading the record. Two steps:
 
 1. **Load through an account-scoped helper.** It filters by `ctx.scope.accountId` and throws `notFound`, so another account's id is a 404, never a 403 that confirms it exists.
-2. **Ask a sync predicate named `can*`.** `false` is `ctx.errors.deny()`, a 403.
+2. **Ask a sync predicate named `can*`.** `false` is `ctx.error.deny()`, a 403.
 
 ```ts
 // src/bookings/data.ts
@@ -91,7 +91,7 @@ export const canCancel = (actor: Actor, booking: BookingRow) =>
 // src/bookings/mutations.ts
 async handler(ctx, input) {
   const booking = await findBooking(ctx, input.bookingId); // other accounts: 404
-  if (!canCancel(ctx.scope.actor, booking)) throw ctx.errors.deny(); // 403
+  if (!canCancel(ctx.scope.actor, booking)) throw ctx.error.deny(); // 403
   ...
 }
 ```
@@ -157,7 +157,7 @@ const [updated] = await ctx.db
   .where(and(eq(bookings.id, booking.id), eq(bookings.status, "pending")))
   .returning();
 
-if (!updated) throw ctx.errors.conflict("no_longer_pending");
+if (!updated) throw ctx.error(noLongerPending); // error({ kind: "conflict" })
 ```
 
 Or re-select the row `FOR UPDATE`, so concurrent writers wait, then check:

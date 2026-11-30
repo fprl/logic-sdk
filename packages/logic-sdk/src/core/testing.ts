@@ -15,6 +15,7 @@ import {
   type Listener,
   type Registry,
 } from "./types.ts";
+import { tryRun, type AppError } from "./errors.ts";
 import { inProcess } from "./in-process.ts";
 import { replaceKeyOf } from "./jobs.ts";
 import { INTERNAL } from "./types.ts";
@@ -64,13 +65,13 @@ export interface TestJobs<S> {
   tick(at?: Date | string): Promise<string[]>;
 }
 
-export interface TestRegistry<S extends object, Mods extends Record<string, object>, Cf, Sv = unknown> {
+export interface TestRegistry<S extends object, Mods extends Record<string, object>, Cf, Sv = unknown, E = AppError> {
   /** Open the test's transaction: `beforeEach(() => t.begin())`. */
   begin(): Promise<void>;
   /** Roll it back: `afterEach(() => t.rollback())`. */
   rollback(): Promise<void>;
   /** Bind who is calling, like `registry.as(...)`. A listener that fails makes `run` throw, so a test can't pass over it. */
-  as(scope: S): Caller<S>;
+  as(scope: S): Caller<S, E>;
   /** Replace a function's implementation for this test. Matched by identity, so `run(availability.hold, …)` hits the stub. */
   stub<F extends Fn>(fn: F, impl: (ctx: unknown, input: FnIn<F>) => Promise<FnOut<F>>): void;
   /** Every event emitted (and committed) in this test, in order. */
@@ -78,13 +79,13 @@ export interface TestRegistry<S extends object, Mods extends Record<string, obje
   /** The test transaction itself: read rows to assert on them. */
   readonly db: any;
   /** The registry bound to this test's transaction, for adapters: an oRPC context's `caller: t.registry.as(scope)`. */
-  readonly registry: Registry<S, Mods, Cf, Sv>;
+  readonly registry: Registry<S, Mods, Cf, Sv, E>;
   readonly jobs: TestJobs<S>;
 }
 
 /** One test, between `begin` and `rollback`. */
-interface Open<S extends object, Mods extends Record<string, object>, Cf, Sv> {
-  registry: Registry<S, Mods, Cf, Sv>;
+interface Open<S extends object, Mods extends Record<string, object>, Cf, Sv, E> {
+  registry: Registry<S, Mods, Cf, Sv, E>;
   db: unknown;
   events: Envelope[];
   stubs: Map<Fn, (ctx: never, input: never) => Promise<unknown>>;
@@ -156,10 +157,10 @@ function takeDue<T extends Job>(list: T[], cutoff: number): T[] {
  * Every top-level mutation inside becomes a savepoint, so a failing mutation rolls back just its own writes, like it
  * would in production. Tests that share `t` run one at a time (one connection, nested savepoints).
  */
-export function createTestRegistry<S extends object, Mods extends Record<string, object>, Cf, Sv>(
-  registry: Registry<S, Mods, Cf, Sv>,
+export function createTestRegistry<S extends object, Mods extends Record<string, object>, Cf, Sv, E>(
+  registry: Registry<S, Mods, Cf, Sv, E>,
   options: TestOptions<Cf, Sv> = {},
-): TestRegistry<S, Mods, Cf, Sv> {
+): TestRegistry<S, Mods, Cf, Sv, E> {
   const { options: registryOptions } = registry[INTERNAL];
   const fixed = options.now;
   const now = typeof fixed === "function" ? fixed : fixed === undefined ? undefined : () => new Date(fixed);
@@ -169,7 +170,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
     const base = (now ?? registryOptions.now ?? (() => new Date()))();
     return travelled !== undefined && travelled > base.getTime() ? new Date(travelled) : base;
   };
-  let open: Open<S, Mods, Cf, Sv> | undefined;
+  let open: Open<S, Mods, Cf, Sv, E> | undefined;
 
   const current = () => {
     if (!open) throw new Error("[logic-sdk] No test transaction. Add beforeEach(() => t.begin()) and afterEach(() => t.rollback()).");
@@ -177,9 +178,9 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
   };
 
   /** `db` is the test's transaction, and `database` the adapter nested in it (none without a database). */
-  function start(db: unknown, database: DatabaseAdapter<unknown, unknown> | undefined, close: () => Promise<void>): Open<S, Mods, Cf, Sv> {
+  function start(db: unknown, database: DatabaseAdapter<unknown, unknown> | undefined, close: () => Promise<void>): Open<S, Mods, Cf, Sv, E> {
     const events: Envelope[] = [];
-    const stubs: Open<S, Mods, Cf, Sv>["stubs"] = new Map();
+    const stubs: Open<S, Mods, Cf, Sv, E>["stubs"] = new Map();
     const queued: Delivery[] = [];
     const scheduled: CallJob[] = [];
     const failures: unknown[] = [];
@@ -202,7 +203,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
   }
 
   /** Run `work`, then throw the first listener failure since the last one thrown (calls through `t.registry` included). */
-  async function settle<T>(state: Open<S, Mods, Cf, Sv>, work: () => Promise<T>): Promise<T> {
+  async function settle<T>(state: Open<S, Mods, Cf, Sv, E>, work: () => Promise<T>): Promise<T> {
     let out: T;
     try {
       out = await work();
@@ -213,7 +214,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
     throwFailures(state);
     return out;
   }
-  function throwFailures(state: Open<S, Mods, Cf, Sv>) {
+  function throwFailures(state: Open<S, Mods, Cf, Sv, E>) {
     if (!state.failures.length) return;
     const [first] = state.failures.splice(0);
     throw first;
@@ -256,13 +257,13 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
       await state?.close();
       if (state) throwFailures(state);
     },
-    as: (scope) => ({
-      scope,
-      run: (fn, ...args) => {
+    as: (scope) => {
+      const run: Caller<S>["run"] = (fn, ...args) => {
         const state = current();
         return settle(state, () => state.registry.as(scope).run(fn, ...args));
-      },
-    }),
+      };
+      return { scope, run, try: (fn, ...args) => tryRun(() => run(fn, ...args)) as never };
+    },
     stub: (fn, impl) => void current().stubs.set(fn, impl),
     get events() {
       return current().events;

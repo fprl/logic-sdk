@@ -32,7 +32,7 @@ test("pricing: nights × rate + cleaning, with a minimum stay", async () => {
   const app = t.as(scopeAs(null));
   const p = await seedProperty(app);
   expect(await app.run(pricing.priceStay, { propertyId: p.id, from: "2026-07-01", to: "2026-07-04" })).toEqual({ nights: 3, nightly: 120_00, cleaning: 60_00, total: 420_00 });
-  await expect(app.run(pricing.priceStay, { propertyId: p.id, from: "2026-07-01", to: "2026-07-02" })).rejects.toMatchObject({ code: "pricing.min_nights" });
+  await expect(app.run(pricing.priceStay, { propertyId: p.id, from: "2026-07-01", to: "2026-07-02" })).rejects.toMatchObject({ code: "pricing.minNights" });
 });
 
 test("enquiry → request → confirm: dates held, enquiry won, task created, guest emailed", async () => {
@@ -66,13 +66,13 @@ test("double booking: the second confirm fails and rolls back completely", async
   const a = await req("2026-08-01", "2026-08-05", "a@x.com");
   const b = await req("2026-08-03", "2026-08-07", "b@x.com"); // both pending: nothing held yet
   await agent.run(bookings.confirm, { bookingId: a.id });
-  await expect(agent.run(bookings.confirm, { bookingId: b.id })).rejects.toMatchObject({ code: "availability.dates_unavailable" });
+  await expect(agent.run(bookings.confirm, { bookingId: b.id })).rejects.toMatchObject({ code: "availability.datesUnavailable" });
 
   expect((await agent.run(bookings.get, { bookingId: b.id })).status).toEqual("pending");
   expect((await t.db.select().from(holds).where(eq(holds.propertyId, p.id))).length).toEqual(1);
   expect(mailer.sent.map((m) => m.to)).toEqual(["a@x.com"]);
   // requesting overlapping dates now fails up front
-  await expect(req("2026-08-04", "2026-08-06", "c@x.com")).rejects.toMatchObject({ kind: "conflict", code: "bookings.dates_unavailable" });
+  await expect(req("2026-08-04", "2026-08-06", "c@x.com")).rejects.toMatchObject({ kind: "conflict", code: "bookings.datesUnavailable" });
 });
 
 test("back-to-back stays: check-out day is free for the next check-in", async () => {
@@ -106,7 +106,7 @@ test("cancel releases the dates", async () => {
   expect((await guest.run(availability.check, range)).available).toEqual(false);
   await agent.run(bookings.cancel, { bookingId: b.id });
   expect((await guest.run(availability.check, range)).available).toEqual(true);
-  await expect(agent.run(bookings.cancel, { bookingId: b.id })).rejects.toMatchObject({ code: "bookings.already_cancelled" });
+  await expect(agent.run(bookings.cancel, { bookingId: b.id })).rejects.toMatchObject({ code: "bookings.alreadyCancelled" });
 });
 
 test("record rule: owners may drop a pending request, but a confirmed stay needs an agent", async () => {
@@ -130,7 +130,7 @@ test("owner blocks go through availability's rules", async () => {
   const guest = t.as(scopeAs(null));
   const p = await seedProperty(owner);
   await owner.run(availability.block, { propertyId: p.id, from: "2026-12-20", to: "2026-12-27", reason: "owner_block" });
-  await expect(guest.run(bookings.request, { propertyId: p.id, checkIn: "2026-12-24", checkOut: "2026-12-26", guestEmail: "g@x.com" })).rejects.toMatchObject({ kind: "conflict", code: "bookings.dates_unavailable" });
+  await expect(guest.run(bookings.request, { propertyId: p.id, checkIn: "2026-12-24", checkOut: "2026-12-26", guestEmail: "g@x.com" })).rejects.toMatchObject({ kind: "conflict", code: "bookings.datesUnavailable" });
   await expect(guest.run(availability.block, { propertyId: p.id, from: "2026-01-01", to: "2026-01-02", reason: "maintenance" })).rejects.toMatchObject({ kind: "forbidden" });
 });
 
@@ -152,7 +152,7 @@ test("checkout action: charges, confirms, refunds when confirming fails", async 
   await expect(guest.run(bookings.get, { bookingId: b.id })).rejects.toMatchObject({ kind: "forbidden" });
   await expect(guest.run(bookings.confirm, { bookingId: b2.id })).rejects.toMatchObject({ kind: "forbidden" });
   // paying for a confirmed booking is refused before any charge
-  await expect(guest.run(bookings.checkout, { bookingId: b.id })).rejects.toMatchObject({ code: "bookings.not_pending" });
+  await expect(guest.run(bookings.checkout, { bookingId: b.id })).rejects.toMatchObject({ code: "bookings.notPending" });
   expect(payments.charges.size).toEqual(2);
 });
 
@@ -160,6 +160,6 @@ test("tenancy: another account can't see the booking", async () => {
   const guest = t.as(scopeAs(null, "acc_1"));
   const p = await seedProperty(guest);
   const b = await guest.run(bookings.request, { propertyId: p.id, checkIn: "2026-07-01", checkOut: "2026-07-03", guestEmail: "g@x.com" });
-  await expect(t.as(scopeAs("agent", "acc_2")).run(bookings.confirm, { bookingId: b.id })).rejects.toMatchObject({ code: "bookings.not_found" });
+  await expect(t.as(scopeAs("agent", "acc_2")).run(bookings.confirm, { bookingId: b.id })).rejects.toMatchObject({ code: "bookings.notFound" });
 });
 

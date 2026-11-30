@@ -2,6 +2,7 @@ import { z } from "zod";
 import { query } from "../logic";
 import { anyone } from "../policies";
 import * as properties from "../properties";
+import { minNights } from "./errors";
 
 const nightsBetween = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / 86_400_000;
 
@@ -14,7 +15,7 @@ export const priceStay = query({
     const { propertyId, from, to } = input;
     const p = await ctx.run(properties.get, { propertyId });
     const nights = nightsBetween(from, to);
-    if (nights < p.minNights) throw ctx.errors.reject("min_nights", { minNights: p.minNights, nights });
+    if (nights < p.minNights) throw ctx.error(minNights, { minNights: p.minNights, nights });
     return { nights, nightly: p.nightlyRate, cleaning: p.cleaningFee, total: nights * p.nightlyRate + p.cleaningFee };
   },
 });

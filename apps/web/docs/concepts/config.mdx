@@ -37,7 +37,7 @@ export const place = mutation({
   ...
   async handler(ctx, input) {
     if (input.items.length > ctx.config.orders.maxItems)
-      throw ctx.errors.reject("too_many_items", { max: ctx.config.orders.maxItems });
+      throw ctx.error(tooManyItems, { max: ctx.config.orders.maxItems });
     ...
     return { ...order, link: `${ctx.config.app.url}/orders/${order.id}` };
   },

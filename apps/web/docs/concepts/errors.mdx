@@ -1,40 +1,116 @@
 ---
 title: Errors
-description: Six kinds, codes namespaced to your module, and when catching makes sense.
+description: Defined in the module, raised with ctx.error, handled with a switch where it matters.
 ---
 
-Throw expected failures from `ctx.errors`. The code gets your module's name for you:
+Define each expected failure in its module, and raise it with `ctx.error`:
 
 ```ts
-// Inside bookings.confirm
+// bookings/errors.ts
+import { z } from "zod";
+import { error } from "../logic";
 
-// A rule said no, and trying again won't help: "bookings.not_pending"
-throw ctx.errors.reject("not_pending", { status });
-
-// Someone got there first, or it already exists: "bookings.dates_taken"
-throw ctx.errors.conflict("dates_taken");
-
-// It doesn't exist, or isn't visible here: "bookings.not_found"
-throw ctx.errors.notFound();
-
-// The caller may not do this: "bookings.confirm.forbidden"
-throw ctx.errors.deny();
+export const notPending = error({ details: z.object({ status: z.string() }), message: "The booking is $status, not pending" });
+export const datesTaken = error({ kind: "conflict", message: "Those dates are taken" });
 ```
 
-Every expected failure is a `DomainError` with a `kind`, a `code` and optional `details`.
+```ts
+// bookings/mutations.ts, inside confirm
+throw ctx.error(notPending, { status: b.status }); // "bookings.notPending", details checked by the schema
+throw ctx.error(datesTaken);                        // "bookings.datesTaken"
+throw ctx.error.notFound();                         // "bookings.notFound"
+throw ctx.error.deny();                             // "bookings.confirm.forbidden"
+```
+
+- **The code is the module and the export name.** Export errors from the module's index, like events. To keep a code when you rename the export, give it an `id`: `error({ id: "datesTaken", … })`.
+- **`details` is a schema,** checked where the error is raised. Only what it keeps leaves your server. Bad details are a bug in your code, not the caller's refusal.
+- **`message`** is what people and logs read: `$name` takes that detail. Without one, it's the code.
+- **A module raises its own errors.** To refuse with another module's, `ctx.run` its function and let it refuse.
+- **Throw what `ctx.error` returns.** TypeScript narrows after `throw`: below `if (!booking) throw ctx.error.notFound()`, `booking` is defined.
+
+Every expected failure is an `AppError`, with a `kind`, a `code`, its `details`, its `message`, and `trail`, the calls it was raised in (`["bookings.confirm", "availability.hold"]`).
 
 ## Kinds
 
-| Kind | Means | Thrown by |
+| Kind | Means | Raised by |
 |---|---|---|
-| `invalid` | The input doesn't match the schema | The library |
-| `unauthenticated` | There's no valid session | Your edge: `unauthenticated()` from `logic-sdk` |
-| `forbidden` | The caller may not do this | The library when `authorize` fails, or `ctx.errors.deny()` |
-| `not_found` | It doesn't exist here | `ctx.errors.notFound()` |
-| `conflict` | Someone got there first | `ctx.errors.conflict(code)` |
-| `rejected` | A rule said no | `ctx.errors.reject(code)` |
+| `invalid` | The input doesn't match the schema | The library: `<function>.invalidInput` |
+| `unauthenticated` | There's no valid session | Your entry: `unauthenticated()` from `logic-sdk` |
+| `forbidden` | The caller may not do this | The library when `authorize` fails, `ctx.error.deny()` (both `<function>.forbidden`), or an error with `kind: "forbidden"` |
+| `not_found` | It doesn't exist here | `ctx.error.notFound()` (`<module>.notFound`), or an error with `kind: "not_found"` |
+| `conflict` | Someone got there first | An error with `kind: "conflict"` |
+| `rejected` | A rule said no | An error with no `kind` (the default) |
 
-Kinds are domain words, not status codes. Each integration maps them: see [HTTP](/docs/adapters/fetch#statuses) and [oRPC](/docs/adapters/orpc#errors).
+Kinds are plain words, not status codes. Each integration maps them: see [HTTP](/docs/adapters/fetch#statuses) and [oRPC](/docs/adapters/orpc#errors). A job retries a `conflict` and fails any other kind at once; a listener or cron can say otherwise with [`retry`](/docs/concepts/jobs#which-failures-retry-retry).
+
+## Handling one at the edge: `caller.try`
+
+```ts
+// a SvelteKit form: invalid() and error() are SvelteKit's
+const r = await caller.try(agents.update, { ...attrs, agentId });
+if (!r.ok) {
+  switch (r.error.code) {
+    case "agents.triggerTaken":
+      invalid(`${r.error.details.by.name} already runs on this. Turn it off first, or change it here.`);
+    case "agents.update.forbidden":
+      error(403, "Only owners and admins can change agents");
+    default:
+      throw r.error;
+  }
+}
+```
+
+- **`{ ok: true, value }` or `{ ok: false, error }`.** Only expected failures come back; a bug still throws.
+- **Typed by code.** Each `case` gets that error's `details`, and a misspelt code doesn't compile. The caller knows your registry's errors, so there's nothing to set up.
+- **End with `default: throw r.error`.** Without it, a refusal you didn't handle is lost, and the code after runs as if it worked.
+- **Handle only what needs a place of its own:** a form field, a redirect. Everything else goes to your error handler, which answers with the error's status and its `message`.
+- **Use `caller.run` when you handle nothing.** It throws, so nothing is lost.
+
+## Catching inside your logic
+
+Logic catches to change what happens; the edge catches to change what the user sees. Check for one error with its `.is()`, which types its details:
+
+```ts
+// in an action: undo what this action started, then let the refusal go on
+try {
+  await ctx.run(payments.charge, { orderId });
+} catch (e) {
+  if (payments.cardDeclined.is(e)) await ctx.run(orders.release, { orderId });
+  throw e;
+}
+```
+
+- **In an action, catch to compensate, fall back, or carry on with the rest of a batch.** Each mutation it ran committed (or rolled back) on its own.
+- **In a mutation, catch only to translate.** A nested mutation shares your transaction, so its failure has already doomed it: you can't carry on. Catch the error you expect, throw your own, and rethrow anything else. A catch-all would turn a bug into a refusal.
+
+```ts
+// in a mutation
+try {
+  await ctx.run(availability.hold, range);
+} catch (e) {
+  if (availability.datesTaken.is(e)) throw ctx.error(cannotConfirm);
+  throw e;
+}
+```
+
+- **To check before writing,** run a query: a nested query that refuses doesn't doom the transaction.
+- **To try again later,** don't catch: a job's [`retry`](/docs/concepts/jobs#which-failures-retry-retry) decides.
+
+## Another service's errors
+
+A service doesn't know about your errors. Translate its failures where you call it:
+
+```ts
+// payments/actions.ts
+try {
+  return await ctx.services.stripe.charge(input);
+} catch (e) {
+  if (e instanceof Stripe.errors.StripeCardError) throw ctx.error(cardDeclined, { code: e.code });
+  throw e; // an outage stays unexpected: a 500, and a job tries again
+}
+```
+
+A module you share between apps (a payments module in a package) brings its errors with it. Register it like your own, `modules: { payments }`, and check its errors with `payments.cardDeclined.is(e)` or by code, `"payments.cardDeclined"`.
 
 ## Unexpected errors
 
@@ -61,54 +137,6 @@ async function scopeFrom(request: Request): Promise<Scope> {
 
 With oRPC, throw `ORPCError("UNAUTHORIZED")` from your own middleware instead. Inside modules there's no 401: a caller who may not do something gets `forbidden`.
 
-## Whose code is it?
-
-A module only creates codes in its own namespace. Another module's error passes through `run` unchanged:
-
-```ts
-// bookings.confirm runs availability.hold, which throws.
-// The caller sees availability's code, untouched:
-// "availability.dates_unavailable"
-await caller.run(bookings.confirm, { bookingId });
-```
-
-## Why codes aren't typed
-
-Codes are plain strings: a function's codes include every code from what it runs. Test the ones that matter, and branch with `isDomainError`:
-
-```ts
-if (isDomainError(error, "bookings.not_pending")) {
-  // ...
-}
-```
-
-## Catching
-
-Errors bubble up to the entry by default, and most code never catches them. When you do, where you catch decides what you can do.
-
-**In an action, catch and recover.** Each mutation the action ran committed (or failed) on its own.
-
-```ts
-try {
-  await ctx.run(bookings.confirm, { bookingId });
-} catch (error) {
-  if (isDomainError(error, "availability.dates_unavailable")) {
-    return suggestOtherDates();
-  }
-  throw error;
-}
-```
-
-**In a mutation, catch only to translate.** The transaction is already doomed and will roll back.
-
-```ts
-try {
-  await ctx.run(availability.hold, range);
-} catch {
-  throw ctx.errors.reject("cannot_confirm");
-}
-```
-
 ## Database errors
 
 Map the database errors you care about where you know what they mean. `sqlState` reads the SQLSTATE code, even when Drizzle wraps the error:
@@ -116,11 +144,15 @@ Map the database errors you care about where you know what they mean. `sqlState`
 ```ts
 import { sqlState } from "logic-sdk/drizzle/pg";
 
+export const emailTaken = error({ message: "That email is taken" }); // a rule: retrying won't free it
+
 try {
   await ctx.db.insert(users).values(input);
 } catch (error) {
   // unique_violation
-  if (sqlState(error) === "23505") throw ctx.errors.conflict("email_taken");
+  if (sqlState(error) === "23505") throw ctx.error(emailTaken);
   throw error;
 }
 ```
+
+`logic-sdk show bookings.confirm` lists the errors a function raises (`fails with`); `logic-sdk list --kind error` lists every error and what raises it.

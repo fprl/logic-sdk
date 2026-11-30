@@ -6,16 +6,17 @@ import { toORPCProcedure, type ORPCContext } from "../../src/orpc.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 type Scope = { actor: string | null };
-const { query, mutation, createRegistry } = init<{ scope: Scope; db: Store }>();
+const { query, mutation, error, createRegistry } = init<{ scope: Scope; db: Store }>();
 const anyone = () => true;
 const signedIn = (s: Scope): s is { actor: string } => s.actor !== null;
 
+const taken = error({ kind: "conflict" });
 const add = mutation({
   input: z.object({ name: z.string() }),
   output: z.object({ name: z.string() }),
   authorize: signedIn,
-  async handler({ db, errors }, { name }) {
-    if (name === "taken") throw errors.conflict("taken");
+  async handler({ db, error }, { name }) {
+    if (name === "taken") throw error(taken);
     (db.rows.items ??= []).push({ name, secret: "hash" });
     return { name, secret: "hash" } as { name: string }; // output strips what isn't declared
   },
@@ -23,7 +24,7 @@ const add = mutation({
 const count = query({ authorize: anyone, handler: async ({ db }) => (db.rows.items ?? []).length });
 const purge = mutation({ handler: async () => {} }); // internal: no authorize
 
-const registry = createRegistry({ modules: { items: { add, count, purge } }, database: { adapter: memoryDatabase() } });
+const registry = createRegistry({ modules: { items: { add, count, purge, taken } }, database: { adapter: memoryDatabase() } });
 
 // your router: our procedures next to your own, with your own middleware
 const seen: string[] = [];
@@ -46,7 +47,7 @@ test("toORPCProcedure: a procedure for your own router; composes with your middl
   expect(seen).toEqual(["items.add"]);
 });
 
-test("toORPCProcedure: domain errors keep their kind and code", async () => {
+test("toORPCProcedure: app errors keep their kind and code", async () => {
   await expect(clientAs(null).items.add({ name: "x" })).rejects.toMatchObject({ code: "FORBIDDEN", data: { code: "items.add.forbidden" } });
   await expect(clientAs("ana").items.add({ name: "taken" })).rejects.toMatchObject({ code: "CONFLICT", data: { kind: "conflict", code: "items.taken" } });
 });

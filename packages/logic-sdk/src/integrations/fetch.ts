@@ -1,4 +1,4 @@
-import { isDomainError, type ErrorKind } from "../core/errors.ts";
+import { isAppError, type ErrorKind } from "../core/errors.ts";
 
 /** Error kind → HTTP status. The only place statuses exist: core errors know nothing about HTTP. */
 export const statusOf: Record<ErrorKind, number> = {
@@ -11,7 +11,7 @@ export const statusOf: Record<ErrorKind, number> = {
 };
 
 /**
- * A domain error as a JSON response, `{ error: { kind, code, details } }` with its status, for your own routes
+ * An app error as a JSON response, `{ error: { kind, code, message, details } }` with its status, for your own routes
  * (Hono, Next route handlers, anything web-standard). Anything else is thrown again, so your framework makes the 500
  * and logs it, and its message never reaches the client.
  *
@@ -26,6 +26,6 @@ export const statusOf: Record<ErrorKind, number> = {
  * ```
  */
 export function toResponse(error: unknown): Response {
-  if (!isDomainError(error)) throw error;
-  return Response.json({ error: { kind: error.kind, code: error.code, details: error.details } }, { status: statusOf[error.kind] });
+  if (!isAppError(error)) throw error;
+  return Response.json({ error: { kind: error.kind, code: error.code, message: error.message, details: error.details } }, { status: statusOf[error.kind] });
 }

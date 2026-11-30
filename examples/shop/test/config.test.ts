@@ -10,5 +10,5 @@ afterEach(() => t.rollback());
 
 test("the item limit comes from config", async () => {
   const error = await t.as(ana).run(orders.place, { items: [{ sku: "mug", quantity: 3 }] }).catch((e) => e);
-  expect(error).toMatchObject({ kind: "rejected", code: "orders.too_many_items", details: { max: 2 } });
+  expect(error).toMatchObject({ kind: "rejected", code: "orders.tooManyItems", details: { max: 2 } });
 });

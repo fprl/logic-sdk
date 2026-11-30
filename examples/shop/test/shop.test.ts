@@ -40,14 +40,14 @@ test("one item short: the whole order fails, nothing is taken, nothing is emaile
     .run(orders.place, { items: [{ sku: "mug", quantity: 1 }, { sku: "poster", quantity: 2 }] })
     .catch((e) => e);
 
-  expect(error).toMatchObject({ kind: "conflict", code: "catalog.out_of_stock", details: { sku: "poster" } });
+  expect(error).toMatchObject({ kind: "conflict", code: "catalog.outOfStock", details: { sku: "poster" } });
   expect(await stock("mug")).toBe(10); // reserved first, rolled back with the rest
   expect(mailer.sent).toEqual([]);
 });
 
 test("an unknown product is a mistake, not a sold-out item", async () => {
   const error = await t.as(ana).run(orders.place, { items: [{ sku: "mugg", quantity: 1 }] }).catch((e) => e);
-  expect(error).toMatchObject({ kind: "rejected", code: "catalog.unknown_product" });
+  expect(error).toMatchObject({ kind: "rejected", code: "catalog.unknownProduct" });
 });
 
 test("customers cancel until it ships; staff can still cancel a shipped order", async () => {
@@ -67,14 +67,14 @@ test("only staff ship, and only orders still placed; a cancelled order stays can
   expect((await t.as(ana).run(orders.ship, { orderId }).catch((e) => e)).kind).toBe("forbidden");
 
   await t.as(ana).run(orders.cancel, { orderId });
-  expect((await t.as(sam).run(orders.ship, { orderId }).catch((e) => e)).code).toBe("orders.not_placed");
-  expect((await t.as(ana).run(orders.cancel, { orderId }).catch((e) => e)).code).toBe("orders.already_cancelled");
+  expect((await t.as(sam).run(orders.ship, { orderId }).catch((e) => e)).code).toBe("orders.notPlaced");
+  expect((await t.as(ana).run(orders.cancel, { orderId }).catch((e) => e)).code).toBe("orders.alreadyCancelled");
 });
 
 test("someone else's order doesn't exist for you", async () => {
   const { id: orderId } = await t.as(ana).run(orders.place, mug());
   const error = await t.as(leo).run(orders.cancel, { orderId }).catch((e) => e);
-  expect(error.code).toBe("orders.not_found");
+  expect(error.code).toBe("orders.notFound");
 });
 
 test("mine says what you may do with each order, by the same rule cancel checks", async () => {

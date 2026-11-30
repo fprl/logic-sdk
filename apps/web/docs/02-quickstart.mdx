@@ -66,9 +66,15 @@ src/bookings/
   mutations.ts
   actions.ts
   events.ts
+  errors.ts       what it refuses: error({ ... })
   listeners.ts    reacting to other modules
   data.ts         helpers that take ctx
   schema.ts       tables this module owns
+```
+
+```ts
+// src/bookings/errors.ts
+export const alreadyCancelled = error(); // code "bookings.alreadyCancelled"
 ```
 
 ```ts
@@ -83,7 +89,7 @@ export const cancel = mutation({
   async handler(ctx, input) {
     const booking = await findBooking(ctx, input.bookingId);
     if (booking.status === "cancelled") {
-      throw ctx.errors.reject("already_cancelled");
+      throw ctx.error(alreadyCancelled);
     }
 
     await ctx.run(availability.release, { sourceId: booking.id });

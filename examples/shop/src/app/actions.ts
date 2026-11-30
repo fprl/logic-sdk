@@ -2,7 +2,7 @@
 
 import { anthropic } from "@ai-sdk/anthropic";
 import { generateText, isStepCount } from "ai";
-import { isDomainError } from "logic-sdk";
+import { isAppError } from "logic-sdk";
 import { toAITool } from "logic-sdk/ai";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
@@ -37,13 +37,13 @@ export async function ask(_: string | null, form: FormData) {
   return result.text;
 }
 
-/** Run it, then show the page again. A rule saying no shows up as ?error=orders.too_many_items. */
+/** Run it, then show the page again. A rule saying no shows up as its message: ?error=You can order at most 10 items. */
 async function attempt(run: () => Promise<unknown>) {
   try {
     await run();
   } catch (error) {
-    if (!isDomainError(error)) throw error;
-    redirect(`/?error=${error.code}`);
+    if (!isAppError(error)) throw error;
+    redirect(`/?error=${encodeURIComponent(error.message)}`); // each error's own message
   }
   redirect("/");
 }

@@ -28,7 +28,7 @@ test("the same shop runs on Workers, through Hyperdrive", async () => {
 test("settings come from the Worker's vars: MAX_ITEMS is 10 in wrangler.jsonc", async () => {
   const tooMany = await send("/orders", { body: { items: [{ sku: "mug", quantity: 11 }] }, user: "ana" });
   expect(tooMany.status).toBe(422);
-  expect(await tooMany.json()).toMatchObject({ error: { code: "orders.too_many_items" } });
+  expect(await tooMany.json()).toMatchObject({ error: { code: "orders.tooManyItems" } });
 });
 
 test("the receipt goes through the queue: outbox, Cloudflare Queues, the Worker's consumer", async () => {

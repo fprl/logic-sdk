@@ -8,7 +8,7 @@ import { init } from "../../src/index.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 type Scope = { actor: string | null };
-const { query, mutation, event, listener, createRegistry } = init<{
+const { query, mutation, event, listener, error, createRegistry } = init<{
   scope: Scope;
   db: Store;
   services: { log: string[] };
@@ -20,13 +20,14 @@ const signedIn = (s: Scope): s is { actor: string } => s.actor !== null;
 const added = event({ payload: z.object({ name: z.string() }) });
 const items = {
   added,
+  tooShort: error({ details: z.object({ min: z.number(), got: z.number() }), message: (d) => `At least ${d.min} characters` }),
   add: mutation({
     input: z.object({ name: z.string() }),
     output: z.object({ name: z.string() }),
     authorize: signedIn,
     meta: { ai: { description: "Add an item" } },
-    async handler({ db, emit, errors }, { name }) {
-      if (name === "tiny") throw errors.reject("too_short", { min: 5, got: 4 });
+    async handler({ db, emit, error }, { name }) {
+      if (name === "tiny") throw error(items.tooShort, { min: 5, got: 4 });
       if (name === "crash") throw new Error("connection refused at 10.0.0.3:5432");
       (db.rows.items ??= []).push({ name });
       emit(added, { name });
@@ -117,14 +118,14 @@ test("policies apply to agents too: a denied call reaches the model as an error"
   const model = agentCalling("items_add", { name: "lamp" });
   await generateText({ model, tools: toolsFor(registry.as({ actor: null })), prompt: "Add a lamp", stopWhen: isStepCount(3) });
   expect(db.store.rows.items).toBeUndefined();
-  expect(toolResultSeenBy(model)).toEqual({ type: "error-text", value: "DomainError: items.add.forbidden" });
+  expect(toolResultSeenBy(model)).toEqual({ type: "error-text", value: "Error: items.add.forbidden" });
 });
 
 test("rules the agent broke reach it with their details, so it can recover", async () => {
   const { registry } = setup();
   const model = agentCalling("items_add", { name: "tiny" });
   await generateText({ model, tools: toolsFor(registry.as({ actor: "ana" })), prompt: "Add tiny", stopWhen: isStepCount(3) });
-  expect(toolResultSeenBy(model)).toEqual({ type: "error-text", value: 'DomainError: items.too_short {"min":5,"got":4}' });
+  expect(toolResultSeenBy(model)).toEqual({ type: "error-text", value: 'Error: items.tooShort: At least 5 characters {"min":5,"got":4}' });
 });
 
 test("unexpected errors never reach the model: it sees internal_error, onError gets the real one", async () => {

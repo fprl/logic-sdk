@@ -3,6 +3,7 @@ import * as catalog from "../catalog";
 import { mutation } from "../logic";
 import { signedIn, staff } from "../policies";
 import { canCancel, findOrder, setStatus } from "./data";
+import { alreadyCancelled, notPlaced, tooManyItems } from "./errors";
 import { placed } from "./events";
 import { Order, orders } from "./schema";
 
@@ -16,7 +17,7 @@ export const place = mutation({
   async handler(ctx, input) {
     const { maxItems } = ctx.config.orders;
     const count = input.items.reduce((sum, item) => sum + item.quantity, 0);
-    if (count > maxItems) throw ctx.errors.reject("too_many_items", { max: maxItems }); // "orders.too_many_items"
+    if (count > maxItems) throw ctx.error(tooManyItems, { max: maxItems }); // "orders.tooManyItems"
 
     // Same transaction: if anything below fails, the stock comes back
     const lines = await ctx.run(catalog.reserve, { items: input.items });
@@ -39,8 +40,8 @@ export const cancel = mutation({
   output: Order,
   async handler(ctx, input) {
     const order = await findOrder(ctx, input.orderId);
-    if (order.status === "cancelled") throw ctx.errors.reject("already_cancelled");
-    if (!canCancel(ctx.scope.user, order)) throw ctx.errors.deny();
+    if (order.status === "cancelled") throw ctx.error(alreadyCancelled);
+    if (!canCancel(ctx.scope.user, order)) throw ctx.error.deny();
 
     const cancelled = await setStatus(ctx, order, "cancelled");
     await ctx.run(catalog.release, { items: order.items });
@@ -55,7 +56,7 @@ export const ship = mutation({
   output: Order,
   async handler(ctx, input) {
     const order = await findOrder(ctx, input.orderId);
-    if (order.status !== "placed") throw ctx.errors.reject("not_placed", { status: order.status });
+    if (order.status !== "placed") throw ctx.error(notPlaced, { status: order.status });
     return setStatus(ctx, order, "shipped");
   },
 });

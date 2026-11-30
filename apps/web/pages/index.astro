@@ -11,7 +11,7 @@ export const confirm = mutation({
   authorize: staff,                                  // on every call, nested ones too
   async handler(ctx, input) {
     const b = await findBooking(ctx, input.bookingId); // other accounts' bookings: 404
-    if (b.status !== "pending") throw ctx.errors.reject("not_pending");
+    if (b.status !== "pending") throw ctx.error(notPending);       // a defined error: "bookings.notPending"
     await ctx.run(availability.hold, rangeOf(b));      // same transaction
     ctx.emit(confirmed, { bookingId: b.id });          // delivered after commit
     return setStatus(ctx, b.id, "confirmed");

@@ -10,7 +10,7 @@ export const inline = { adapter: retrying, scope: { load: (_ctx: unknown, saved:
 export const deliveriesIn = (jobs: Job[]) => jobs.filter((j): j is Delivery => j.kind === "delivery");
 
 export type Scope = { actor: string | null; locale: string };
-export const { query, mutation, action, event, listener, cron } = init<{ scope: Scope; db: Store; services: { log: string[] } }>();
+export const { query, mutation, action, event, listener, cron, error } = init<{ scope: Scope; db: Store; services: { log: string[] } }>();
 export const anyone = () => true;
 export const signedIn = (s: Scope): s is Scope & { actor: string } => s.actor !== null;
 
@@ -23,13 +23,14 @@ export const list = query({
   output: z.array(z.string()),
   handler: async ({ db }) => (db.rows.items ?? []).map((r) => r.name as string),
 });
+export const boom = error();
 export const add = mutation({
   input: z.object({ name: z.string().min(1) }),
   authorize: signedIn,
   output: z.object({ name: z.string() }),
-  async handler({ db, emit, errors, scope }, { name }) {
+  async handler({ db, emit, error, scope }, { name }) {
     const actor: string = scope.actor; // narrowed by the policy
-    if (name === "boom") throw errors.reject("boom");
+    if (name === "boom") throw error(boom);
     void actor;
     (db.rows.items ??= []).push({ name });
     emit(added, { name });
@@ -64,7 +65,7 @@ export const greet = action({
     return run(add, { name });
   },
 });
-export const items = { added, list, add, addTwo, typed, locale, whoami, greet };
+export const items = { added, boom, list, add, addTwo, typed, locale, whoami, greet };
 
 export const onAdded = listener({ event: () => added, handler: async ({ services, event, scope }, { name }) => {
   if (name === "listener-fails") throw new Error("listener exploded");
@@ -82,13 +83,15 @@ export function setup(extra: Partial<Parameters<typeof createRegistry>[0]> = {})
 
 // ── for the regressions from the code review ───────────────────────────────
 export const stamped = event({ payload: z.object({ at: z.string().transform((s) => new Date(s)) }) });
+const regBoom = error();
 export const reg = {
   stamped,
+  boom: regBoom,
   badEmitThenThrow: mutation({
     input: z.object({}),
-    async handler({ emit, errors }) {
+    async handler({ emit, error }) {
       emit(stamped, { at: 42 as unknown as string });
-      throw errors.reject("boom");
+      throw error(regBoom);
     },
   }),
   stamp: mutation({
@@ -153,20 +156,21 @@ export function scheduleSetup(extra: Partial<Parameters<typeof createRegistry>[0
   const remind = action({
     input: z.object({ who: z.string() }),
     async handler(ctx, { who }) {
-      if (who === "nobody") throw ctx.errors.notFound();
+      if (who === "nobody") throw ctx.error.notFound();
       reminded.push(`${who} as ${ctx.scope.actor} in ${ctx.scope.locale}`);
     },
   });
+  const nope = error();
   const book = mutation({
     input: z.object({ who: z.string(), fail: z.boolean().optional(), at: z.string().optional() }),
     async handler(ctx, { who, fail, at }) {
       ctx.schedule(remind, { who }, at ? { at: new Date(at) } : { delay: 3600 });
-      if (fail) throw ctx.errors.reject("nope");
+      if (fail) throw ctx.error(nope);
     },
   });
   const sent: Job[] = [];
   const registry = createRegistry<Scope>({
-    modules: { bookings: { remind, book } },
+    modules: { bookings: { remind, book, nope } },
     database: { adapter: memoryDatabase() },
     now: () => new Date("2026-07-01T10:00:00Z"),
     jobs: { adapter: { holds: true, async deliver(jobs) { sent.push(...jobs); } }, scope: { load: (_ctx, saved) => saved } },

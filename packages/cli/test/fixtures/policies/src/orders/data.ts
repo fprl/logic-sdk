@@ -8,13 +8,13 @@ export function canRefund(actor: Actor | null, order: Order) {
 
 export function findOrder(ctx: Ctx, id: string): Order {
   const order = ctx.db.rows.find((o) => o.id === id);
-  if (!order) throw ctx.errors.notFound();
+  if (!order) throw ctx.error.notFound();
   return order;
 }
 
 /** Loads the order and applies the record check: show orders.cancel lists canCancel through this helper. */
 export function loadForCancel(ctx: Ctx, actor: Actor, id: string): Order {
   const order = findOrder(ctx, id);
-  if (!canCancel(actor, order)) throw ctx.errors.deny();
+  if (!canCancel(actor, order)) throw ctx.error.deny();
   return order;
 }
