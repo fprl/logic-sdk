@@ -12,7 +12,7 @@
     "build": "bun run --filter logic-sdk build && bun run --filter @logic-sdk/cli build",
     "typecheck": "bun run --filter '*' typecheck",
     "lint": "oxlint --deny-warnings",
-    "test": "bun run build && bun run typecheck && bun run lint && bun run check:package && bun run --filter '*' test && bun run --filter web build && cd apps/web && bun x --no-install blume validate --strict",
+    "test": "bun run build && bun run typecheck && bun run lint && bun run check:package && bun run --filter '*' test && bun run --filter web build && cd apps/web && bun x --no-install blume validate --strict && bun run lint:prose && bun run check:cli-output",
     "check:package": "cd packages/logic-sdk && publint --strict && attw --pack --profile esm-only && cd ../cli && publint --strict",
     "changeset": "changeset",
     "release": "bun run build && changeset publish"

@@ -38,7 +38,7 @@ Run from the app root. `logic-sdk` delegates to `@logic-sdk/cli`.
 
 Run `bun run logic-sdk list` in `examples/bookings`.
 
-```txt
+```text cli="list"
 NAME                             KIND               POLICY   DESCRIPTION
 properties.get                   query              anyone   Get a property by id
 properties.create                mutation           owner    Add a property to the account
@@ -76,7 +76,7 @@ Policy is a name, `inline`, or `none`. The scan skips tests and `node_modules`.
 
 Run `bun run logic-sdk show bookings.confirm` in `examples/bookings`.
 
-```txt
+```text cli="show bookings.confirm"
 bookings.confirm  mutation
 Confirm a pending booking: holds its dates and tells the other modules
 src/bookings/mutations.ts:37:14
@@ -105,7 +105,7 @@ called by   nothing in this app (an entry point)
 
 Run `bun run logic-sdk graph` in `examples/bookings`.
 
-```txt
+```text cli="graph"
 properties
 ├─ get     query
 └─ create  mutation

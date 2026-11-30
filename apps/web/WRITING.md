@@ -76,3 +76,8 @@ Diagrams are code (see `docs/reference/diagrams.mdx`). Rules:
 - Every call shape a page shows has a test in `packages/logic-sdk/test` (at least in `test/types/types.check.ts`). If you add a new shape, add the test.
 - Option tables come from the source (Blume's auto type table) where it works. A hand-written table names the source file it mirrors.
 - CLI output shown in docs is real output from `examples/bookings`. Copy it from a run, do not type it.
+
+## Checks
+
+`bun run test` builds the docs with Twoslash type checks, runs `blume validate --strict`, lints prose, and checks CLI output.
+Fix the reported snippet types, links or metadata, and prose at their source. Refresh CLI output with `bun apps/web/scripts/check-cli-output.ts --write`.
