@@ -1,7 +1,8 @@
 // A listener's and a cron's `failed`, and queues: declared once, refused when unknown, routed by the adapter.
 import { z } from "zod";
 import { expect, test } from "bun:test";
-import { createRegistry, type FailureInfo, type Job, type JobsAdapter } from "../../src/index.ts";
+import { type FailureInfo, type Job, type JobsAdapter } from "../../src/index.ts";
+import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
 import { cloudflareQueue } from "../../src/cloudflare.ts";
 import { action, cron, event, inline, listener, mutation, system, type Scope } from "../support/app.ts";
 import { memoryDatabase } from "../support/memory-db.ts";

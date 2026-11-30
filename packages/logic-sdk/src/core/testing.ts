@@ -15,7 +15,7 @@ import {
   type Listener,
   type Registry,
 } from "./types.ts";
-import { tryRun, type AppError } from "./errors.ts";
+import { callerOf, type AppError } from "./errors.ts";
 import { inProcess } from "./in-process.ts";
 import { replaceKeyOf } from "./jobs.ts";
 import { INTERNAL } from "./types.ts";
@@ -262,7 +262,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
         const state = current();
         return settle(state, () => state.registry.as(scope).run(fn, ...args));
       };
-      return { scope, run, try: (fn, ...args) => tryRun(() => run(fn, ...args)) as never };
+      return callerOf(scope, run);
     },
     stub: (fn, impl) => void current().stubs.set(fn, impl),
     get events() {

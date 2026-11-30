@@ -1,10 +1,10 @@
 import { ORPCError, os, type DecoratedProcedure } from "@orpc/server";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { isAppError, type ErrorKind } from "../core/errors.ts";
-import type { Caller, Fn, Kind, PublishableFn, ScopeOfFn } from "../core/types.ts";
+import type { CallerLike, Fn, Kind, PublishableFn, ScopeOfFn } from "../core/types.ts";
 
 /** oRPC context a procedure expects: bind who is calling per request, in your handler or middleware. */
-export type ORPCContext<S extends object> = { caller: Caller<S> };
+export type ORPCContext<S extends object> = { caller: CallerLike<S> };
 
 /** `toORPCProcedure(fn)`: an oRPC procedure, so `.use`, `.meta` and `.errors` work as on your own. */
 export type ProcedureOf<F> =

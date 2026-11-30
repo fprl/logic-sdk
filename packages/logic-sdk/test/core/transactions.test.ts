@@ -1,7 +1,7 @@
 // Transactions: what a failure undoes, nested failures, and the database adapter's retries.
 import { z } from "zod";
 import { expect, test } from "bun:test";
-import { createRegistry } from "../../src/index.ts";
+import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
 import { add, error, items, log, mutation, reg, regSetup, setup, type Scope } from "../support/app.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 

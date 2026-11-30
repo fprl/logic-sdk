@@ -14,8 +14,7 @@ type Config = {
 };
 ```
 
-- **Yours goes on functions, listeners and crons.**
-- **An integration's or adapter's part goes only where it reads it:** `AIMeta` on queries, mutations and actions, a queue's own on listeners and crons (`ForListeners`).
+- **One shape, on functions, listeners and crons:** yours, plus what your integrations read (`AIMeta`). Each reads only where it applies: `toAITool` reads `meta.ai` on the function it publishes.
 - **Each `init` has only what its own config adds.**
 
 ```ts
@@ -51,13 +50,10 @@ wrap: async (call, next) => {
 
 What the job runs (`ctx.run` inside it) has no `call.job`: it's set on the job's own call only.
 
-An integration or adapter of your own says where it reads:
+An integration of your own exports its part as a plain type, under its own key:
 
 ```ts
-import type { ForFunctions, ForListeners } from "logic-sdk";
-
-export type RateLimitMeta = ForFunctions<{ rateLimit?: { max: number } }>;
-export type QueueMeta = ForListeners<{ queue?: { priority: number } }>;
+export type RateLimitMeta = { rateLimit?: { max: number } };
 ```
 
 Each reads it from the function (`fn.meta`), under its own key. A function can't set `meta` unless your config declares its shape.

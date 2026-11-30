@@ -1,12 +1,13 @@
 // Compile-only: proves inference is real (an `any` would make the @ts-expect-error lines fail as unused).
-import type { AIMeta } from "../../src/ai.ts";
+import { toAITool, type AIMeta } from "../../src/ai.ts";
+import type { ORPCContext } from "../../src/orpc.ts";
 import { databaseQueue, drizzleAdapter, outbox, type DrizzleDb, type DrizzleTx } from "../../src/drizzle/pg.ts";
 import * as sqlite from "../../src/drizzle/sqlite.ts";
 import { Database } from "bun:sqlite";
 import { drizzle as bunSqlite } from "drizzle-orm/bun-sqlite";
 import type { PgliteDatabase } from "drizzle-orm/pglite";
 import { z } from "zod";
-import { inProcess, init, type Fn, type ForListeners, type JobsAdapter, type ReadWrite, type SqlDatabase } from "../../src/index.ts";
+import { inProcess, init, type Caller, type CallerLike, type Fn, type JobsAdapter, type ReadWrite, type SqlDatabase } from "../../src/index.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 type Scope = { actor: string | null; tenant: string };
@@ -363,10 +364,10 @@ drizzleAdapter(bunSqlite({ client: new Database(":memory:") }));
   n.createRegistry({ modules: {} });
 }
 
-// meta: yours goes everywhere, each adapter's where it reads it, per init
+// meta: one shape per init, yours plus what your integrations read, on functions, listeners and crons
 {
   type AppMeta = { area: "shop" | "orders" };
-  type QueueMeta = ForListeners<{ queue?: { priority: number } }>; // someone else's adapter
+  type QueueMeta = { queue?: { priority: number } }; // someone else's adapter
   const shop = init<{ scope: Scope; meta: AppMeta & AIMeta & QueueMeta }>();
   const happened = shop.event({ payload: z.object({}) });
   shop.action({ meta: { area: "shop", ai: { description: "Ship it" } }, handler: async () => 1 });
@@ -379,22 +380,19 @@ drizzleAdapter(bunSqlite({ client: new Database(":memory:") }));
       return next();
     },
   });
-  // @ts-expect-error the queue only reads listeners
-  shop.action({ meta: { area: "shop", queue: { priority: 1 } }, handler: async () => 1 });
-  // @ts-expect-error AI only reads functions
-  shop.listener({ event: () => happened, meta: { area: "shop", ai: {} }, handler: async () => 1 });
-  // @ts-expect-error a typo inside an adapter's options
+  // @ts-expect-error a typo inside an integration's options
   shop.action({ meta: { area: "shop", ai: { tol: true } }, handler: async () => 1 });
   // @ts-expect-error the app's own part is still required
   shop.action({ meta: { ai: { description: "x" } }, handler: async () => 1 });
 
   const admin = init<{ scope: Scope; meta: AIMeta }>();
-  const changed = admin.event({ payload: z.object({}) });
   admin.action({ meta: { ai: {} }, handler: async () => 1 });
   // @ts-expect-error this init didn't add the queue
   admin.action({ meta: { queue: { priority: 1 } }, handler: async () => 1 });
-  // @ts-expect-error nothing here is read on listeners, so there's no meta to set
-  admin.listener({ event: () => changed, meta: { anything: 1 }, handler: async () => 1 });
+  const bare = init<{ scope: Scope }>();
+  const changed = bare.event({ payload: z.object({}) });
+  // @ts-expect-error no meta declared, so there's none to set
+  bare.listener({ event: () => changed, meta: { anything: 1 }, handler: async () => 1 });
 }
 
 // three ways: the database is the queue, the queue alone, or an outbox in front of a queue
@@ -423,10 +421,6 @@ drizzleAdapter(bunSqlite({ client: new Database(":memory:") }));
     modules: {},
     jobs: { adapter: queue, scope: { store: (s) => ({ id: s.userId }), load: (_ctx, saved) => ({ userId: saved.id, role: "today" }) } },
   });
-  // @ts-expect-error who would its jobs run as?
-  createRegistry({ modules: {}, jobs: { adapter: queue } });
-  // @ts-expect-error an adapter picked per env may be the one that keeps jobs
-  createRegistry({ modules: {}, jobs: { adapter: Math.random() ? queue : inProcess() } });
 }
 
 // another ORM: the seam is `query` on the adapter (Prisma's shape)
@@ -496,3 +490,27 @@ const idField: z.ZodString = getOne.input.shape.id;
 const nothing: undefined = noInput.input;
 // @ts-expect-error a function without input has no schema to pick from
 noInput.input.pick;
+
+// Integrations take what runs any function: a Caller, or an action's, listener's or cron's ctx. A mutation's or a
+// query's can't run actions, so it can't be one. (`toAITool(ctx, fn)` broke in 0.7.7 when Caller gained `try`.)
+{
+  const tool = query({ input: z.object({ id: z.string() }), authorize: anyone, handler: async () => 1 });
+  action({ handler: async (ctx) => { toAITool(ctx, tool); const c: ORPCContext<Scope> = { caller: ctx }; void c; } });
+  listener({ event: () => ev, handler: async (ctx) => { toAITool(ctx, tool); } });
+  cron({ schedule: "0 * * * *", scope: { actor: null, tenant: "t" }, handler: async (ctx) => { toAITool(ctx, tool); } });
+  mutation({
+    handler: async (ctx) => {
+      // @ts-expect-error a mutation's ctx can't run actions
+      toAITool(ctx, tool);
+    },
+  });
+  query({
+    handler: async (ctx) => {
+      // @ts-expect-error nor a query's
+      toAITool(ctx, tool);
+    },
+  });
+  const caller = {} as Caller<Scope>;
+  const like: CallerLike<Scope> = caller;
+  toAITool(like, tool);
+}

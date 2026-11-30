@@ -28,8 +28,7 @@ export interface Config {
    */
   config?: object;
   /**
-   * The shape of `meta`: yours, plus what your adapters read (`AppMeta & AIMeta`). Yours goes on functions
-   * and listeners, each adapter's only where it reads it.
+   * The shape of `meta`, on functions, listeners and crons: yours, plus what your integrations read (`AppMeta & AIMeta`).
    */
   meta?: object;
 }
@@ -49,33 +48,8 @@ export type DbOf<C extends Config> = C extends { db: infer D } ? (D extends Read
 export type ReaderOf<C extends Config> = C extends { db: infer D } ? (D extends ReadWrite<infer Reader, any> ? Reader : D) : NoDb;
 type TxOf<C extends Config> = C extends { db: unknown } ? DbOf<C> : NoDb;
 export type ServicesOf<C extends Config> = C extends { services: infer S } ? S : {};
-type MetaOf<C extends Config> = C extends { meta: infer M } ? M : never;
-declare const FOR_FUNCTIONS: unique symbol;
-declare const FOR_LISTENERS: unique symbol;
-/** An adapter's part of `meta`, read on queries, mutations and actions: `type AIMeta = ForFunctions<{ ai?: ... }>`. */
-export interface ForFunctions<M> {
-  readonly [FOR_FUNCTIONS]?: M;
-}
-/** An adapter's part of `meta`, read on listeners: `type QueueMeta = ForListeners<{ queue?: ... }>`. */
-export interface ForListeners<M> {
-  readonly [FOR_LISTENERS]?: M;
-}
-type AppPart<M> = { [P in keyof M as P extends symbol ? never : P]: M[P] };
-type AdapterPart<M, S extends symbol> = S extends keyof M ? NonNullable<M[S]> : {};
-/** `never` when nothing is left, or `{}` would take any object. */
-type NeverIfEmpty<M> = keyof M extends never ? never : M;
-/** A query, mutation or action's `meta`. */
-export type FunctionMetaOf<C extends Config, M = MetaOf<C>> = M extends unknown
-  ? NeverIfEmpty<AppPart<M> & AdapterPart<M, typeof FOR_FUNCTIONS>>
-  : never;
-/** A listener's `meta`. */
-export type ListenerMetaOf<C extends Config, M = MetaOf<C>> = M extends unknown
-  ? NeverIfEmpty<AppPart<M> & AdapterPart<M, typeof FOR_LISTENERS>>
-  : never;
-/** What `wrap` sees: it runs for both. */
-export type CallMetaOf<C extends Config, M = MetaOf<C>> = M extends unknown
-  ? NeverIfEmpty<AppPart<M> & AdapterPart<M, typeof FOR_FUNCTIONS> & AdapterPart<M, typeof FOR_LISTENERS>>
-  : never;
+/** The shape of `meta`, the same on functions, listeners and crons. `never`: the app declared none, so none can be set. */
+export type MetaOf<C extends Config> = C extends { meta: infer M } ? M : never;
 /** Without a declared `config`, nothing may be passed or read: no silently ignored settings. */
 export type ConfigOf<C extends Config> = C extends { config: infer F } ? F : Record<string, never>;
 
@@ -111,7 +85,7 @@ export interface Fn<K extends Kind = Kind, I = unknown, O = unknown, A extends b
   readonly input: IS;
   /** What callers get back, checked before it leaves. */
   readonly output?: Schema;
-  /** Your own data about the function. Checked against `meta` in `init` where you set it, typed in `wrap`; loose here, for adapters. */
+  /** Your own data about the function. Checked against `meta` in `init` where you set it, typed in `wrap`; loose here, for wrap and integrations. */
   readonly meta?: Readonly<Record<string, unknown>>;
   /** Who may call it (from `authorize`). Runs on every call, before validation. */
   readonly authorize?: Policy<never>;
@@ -120,7 +94,7 @@ export interface Fn<K extends Kind = Kind, I = unknown, O = unknown, A extends b
   readonly [types]?: { input: I; output: O; authorized: A; init: (config: C) => void };
 }
 /**
- * A function that says who may call it (`authorize`), so an adapter may publish it: `toORPCProcedure(fn)`,
+ * A function that says who may call it (`authorize`), so an integration may publish it: `toORPCProcedure(fn)`,
  * `toAITool(caller, fn)`. Everyone is a decision too: `authorize: anyone`, with `const anyone = () => true`.
  */
 export type PublishableFn<K extends Kind = Kind, I = unknown, O = unknown, C extends Config = any> = Fn<K, I, O, true, C>;
@@ -487,7 +461,7 @@ type Def<C extends Config, K extends Kind, IS, OS, R, P, A> = {
    * types come from it. Without it, the handler's return type, all of it.
    */
   output?: OS;
-  meta?: FunctionMetaOf<C>;
+  meta?: MetaOf<C>;
   handler: (ctx: CtxOf<C, K, Guarded<P, ScopeOf<C>>>, input: Out<IS>) => Promise<[OS] extends [Schema] ? In<OS> : R>;
 };
 /**
@@ -602,6 +576,11 @@ export interface JobsAdapter {
    * and so is `unique` on an adapter that holds jobs.
    */
   replaces?: true;
+  /**
+   * It runs each job right after commit, in this process (`inProcess()`): no job waits with a scope saved, so
+   * `createRegistry` doesn't ask for `jobs.scope.load`. Any other adapter must have one.
+   */
+  runsNow?: true;
   /**
    * It keeps jobs of different queues apart: any name (`true`), or only these (a queue per binding). Without it,
    * `createRegistry` refuses `jobs.queues`; with a list, a declared queue (or `"default"`) it doesn't have.
@@ -773,17 +752,7 @@ export interface JobScope<S = object, T = any, Db = any, Cf = any> {
   load?: (ctx: LoadCtx<Db, Cf>, stored: T) => S | null | Promise<S | null>;
 }
 
-/** Marks `inProcess()` for TypeScript: the one adapter that keeps no jobs, so needs no `jobs.scope`. */
-export const RUNS_NOW: unique symbol = Symbol.for("logic-sdk.runsNow");
-/** What `inProcess()` returns. */
-export interface InProcess extends JobsAdapter {
-  readonly [RUNS_NOW]: true;
-}
-
-/**
- * `createRegistry({ jobs })`: where background work goes, and what every adapter applies. `load` inside `scope` is
- * checked at startup: requiring it here would report a missing one as a wrong `store`.
- */
+/** `createRegistry({ jobs })`: where background work goes, and what every adapter applies. */
 export type JobsOptions<S = object, T = any, Db = any, Cf = any> = {
   /**
    * Where failed jobs are kept when your adapter can't keep them itself (a queue on its own), like Laravel's `failed`
@@ -802,20 +771,15 @@ export type JobsOptions<S = object, T = any, Db = any, Cf = any> = {
    * declared here is refused, at `createRegistry` or at the call.
    */
   queues?: readonly string[];
-} & (
-  | {
-      /** `inProcess()` (default), or a durable one like `databaseQueue()`. Its own options go in its factory. */
-      adapter?: InProcess;
-      /** Applied by the registry in every adapter, `inProcess()` and tests included. */
-      scope?: JobScope<S, T, Db, Cf>;
-    }
-  | {
-      /** An adapter that keeps jobs to run later, like `databaseQueue()`. */
-      adapter?: JobsAdapter;
-      /** Required: such a job runs as the scope `load` rebuilds, with today's roles. */
-      scope: JobScope<S, T, Db, Cf>;
-    }
-);
+  /** `inProcess()` (default), or a durable one like `databaseQueue()`. Its own options go in its factory. */
+  adapter?: JobsAdapter;
+  /**
+   * How a job gets its scope, applied in every adapter, `inProcess()` and tests included. Required with an adapter that
+   * keeps jobs to run later (`createRegistry` refuses one without `load`): such a job runs as the scope `load` rebuilds,
+   * with today's roles.
+   */
+  scope?: JobScope<S, T, Db, Cf>;
+};
 
 export interface Call<M = unknown> {
   id: string;
@@ -854,11 +818,18 @@ export interface RegistryOptions<Mods extends Record<string, object>> {
   now?: () => Date;
 }
 
-/** A registry bound to who is calling: `const caller = registry.as(scope)`. */
-export interface Caller<S extends object = object, E = AppError> {
-  readonly scope: S;
+/**
+ * What runs any function as a scope: a `Caller`, or the ctx of an action, listener or cron (a mutation's or a query's
+ * can't run actions). Integrations take this, so `toAITool(ctx, fn)` works inside an action.
+ */
+export interface CallerLike<S extends object = object> {
   /** Run any function as this caller: `await caller.run(bookings.cancel, input, { signal: request.signal })`. */
   run<F extends Fn>(fn: F, ...args: RunArgs<F, S>): Promise<FnOut<F>>;
+}
+
+/** A registry bound to who is calling: `const caller = registry.as(scope)`. */
+export interface Caller<S extends object = object, E = AppError> extends CallerLike<S> {
+  readonly scope: S;
   /**
    * Run it, and get a refusal back instead of a throw: `{ ok: true, value }` or `{ ok: false, error }`, the error typed
    * by its code (`switch (r.error.code)`). Only expected failures (`AppError`) come back; anything else still throws.

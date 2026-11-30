@@ -1,7 +1,8 @@
 // Calls: input and output, kinds, scope, actions, ctx errors, private functions, nesting.
 import { z } from "zod";
 import { expect, test } from "bun:test";
-import { createRegistry, isAppError, type AppError } from "../../src/index.ts";
+import { isAppError, type AppError } from "../../src/index.ts";
+import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
 import { action, add, error, items, locale, log, mutation, query, setup, signedIn, type Scope } from "../support/app.ts";
 import { memoryDatabase } from "../support/memory-db.ts";
 

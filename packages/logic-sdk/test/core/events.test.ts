@@ -1,7 +1,8 @@
 // Events and listeners: after commit, as the emitter's scope, plain JSON, `when`, loops.
 import { z } from "zod";
 import { expect, test } from "bun:test";
-import { createRegistry, type Envelope, type Job, type JobsAdapter } from "../../src/index.ts";
+import { type Envelope, type Job, type JobsAdapter } from "../../src/index.ts";
+import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
 import { createTestRegistry } from "../../src/testing.ts";
 import { add, deliveriesIn, event, items, listener, log, mutation, reg, regSetup, setup, stampedSeen, type Scope } from "../support/app.ts";
 import { memoryDatabase } from "../support/memory-db.ts";

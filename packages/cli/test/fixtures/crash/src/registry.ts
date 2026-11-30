@@ -1,4 +1,4 @@
-import { createRegistry } from "logic-sdk";
+import { init } from "logic-sdk";
 import * as orders from "./orders";
 
-export const registry = createRegistry({ modules: { orders } });
+export const registry = init().createRegistry({ modules: { orders } });

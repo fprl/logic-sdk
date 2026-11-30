@@ -1,11 +1,10 @@
-import type { InProcess, JobsAdapter } from "./types.ts";
-import { RUNS_NOW } from "./types.ts";
+import type { JobsAdapter } from "./types.ts";
 
 /** The last job of each key, in this process: the next one starts after it. */
 const lastOfKey = new Map<string, Promise<unknown>>();
 
-const IN_PROCESS: InProcess = {
-  [RUNS_NOW]: true,
+const IN_PROCESS: JobsAdapter = {
+  runsNow: true,
   name: "inProcess()",
   orders: true,
   queues: true, // nothing waits, so there's nothing to keep apart
@@ -33,6 +32,4 @@ const IN_PROCESS: InProcess = {
  * Default adapter: runs each job right after commit, in this process, one try (like Laravel's sync queue). It can't
  * hold a job for later, so a `delay` or a waiting `ctx.schedule` is refused. Lost on crash: use `databaseQueue` when that matters.
  */
-export const inProcess = (): InProcess => IN_PROCESS;
-/** `inProcess()`: runs each job right after commit, in this process, so no scope waits at rest. */
-export const runsNow = (adapter: JobsAdapter) => RUNS_NOW in adapter;
+export const inProcess = (): JobsAdapter => IN_PROCESS;

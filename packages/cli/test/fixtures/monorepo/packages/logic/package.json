@@ -1,1 +1,1 @@
-{ "name": "@acme/logic", "private": true, "type": "module", "exports": { "./*": "./src/*/index.ts" } }
+{ "name": "@acme/logic", "private": true, "type": "module", "exports": { "./init": "./src/init.ts", "./*": "./src/*/index.ts" } }
