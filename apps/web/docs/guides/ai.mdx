@@ -1,0 +1,58 @@
+---
+title: AI tools
+description: Give an AI SDK model a named tool that runs as a caller.
+---
+
+`toAITool` exposes one authorized function as an AI SDK tool.
+
+<Steps>
+<Step title="Choose the function and scope">
+
+Use AI SDK 7 and schemas that convert to JSON Schema, such as Zod 4. Choose a function with `authorize`. Build the caller from the request's scope.
+
+</Step>
+<Step title="Give the model the tool">
+
+```ts
+import { generateText, isStepCount } from "ai";
+import { toAITool } from "logic-sdk/ai";
+
+const caller = registry.as(await scopeFrom(request));
+const result = await generateText({
+  model,
+  prompt: "Confirm Ana's booking for July.",
+  tools: {
+    confirmBooking: toAITool(caller, bookings.confirm, {
+      description: "Confirm a pending booking by ID.",
+    }),
+  },
+  stopWhen: isStepCount(5),
+});
+```
+
+- **Policy.** The tool uses `caller.run`. The same policies, transaction rules, and events apply.
+- **Description.** Use `meta.ai.description` for a default. Include `AIMeta` in the `init` meta type. The tool option overrides it.
+- **Tool options.** Spread the result to add AI SDK options such as `toModelOutput`. Use AI SDK's `toolApproval` when a person must approve a tool call.
+- **Schemas.** The model sees JSON Schema. The integration checks input and passes the raw value to `run` so transforms get the expected input.
+
+</Step>
+</Steps>
+
+The model can use `confirmBooking` when the caller's policy permits it.
+
+## Running as an agent
+
+Use `toAITool(ctx, fn)` inside an action, listener, or cron. A helper can take `CallerLike<Scope>`. To change identity, run an action with an agent scope and build tools inside that action. Include a field in the scope if policies or logs need to identify the agent.
+
+## Tool errors
+
+| Failure | What the model gets |
+|---|---|
+| Invalid input | `invalidInput` and a list of issues |
+| App error | Code, message, and details |
+| Unexpected error from the call | `internal_error`. The integration reports the error through its `onError`, which defaults to `console.error`. |
+
+## See also
+
+- [Authorization](/docs/concepts/authorization)
+- [Meta](/docs/concepts/meta)
