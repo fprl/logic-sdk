@@ -53,14 +53,10 @@ const client: RouterClient<typeof router> = createORPCClient(link);
 const booking = await client.bookings.confirm({ bookingId });
 ```
 
-The client gets the confirmed booking with the function's output type.
+The client gets the confirmed booking with the function's output type. For failures, see [oRPC codes and response shape](/docs/reference/errors#kinds-and-statuses).
 
 </Step>
 </Steps>
-
-## Error codes
-
-See [oRPC codes and response shape](/docs/reference/errors#kinds-and-statuses).
 
 ## See also
 

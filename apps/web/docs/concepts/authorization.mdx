@@ -42,15 +42,17 @@ export const memberId = query({
 
 ## Publishing
 
-Set `authorize` on every published function, including functions reachable from routes or Server Actions. AI and oRPC check it at build time and runtime. To allow anyone, use a policy that returns `true`. Set an [output schema](/docs/concepts/output).
+Set `authorize` on every published function, including functions reachable from routes or Server Actions. AI and oRPC check it at build time and runtime. To allow anyone, use a policy that returns `true`:
+
+```ts
+export const anyone = () => true;
+```
+
+Set an [output schema](/docs/concepts/output).
 
 ## Internal functions
 
-Keep [internal functions](/docs/concepts/functions#private-functions) off the public API. Their policies still apply.
-
-### Callbacks from other libraries
-
-For signed-out webhooks and authentication callbacks, see [Callbacks](/docs/guides/callbacks).
+Keep [internal functions](/docs/concepts/functions#internal-functions) off the public API. Their policies still apply. For signed-out webhooks and authentication callbacks, see [Callbacks](/docs/guides/callbacks).
 
 ## Record rules (`can*`)
 

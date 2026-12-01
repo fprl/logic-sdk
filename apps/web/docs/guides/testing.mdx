@@ -42,7 +42,6 @@ test("confirming a booking sends one email", async () => {
   const booking = await requestBooking(t);
   await t.as(staffScope).run(bookings.confirm, { bookingId: booking.id });
 
-  expect(t.events.map((event) => event.name)).toContain("bookings.confirmed");
   expect(mailer.sent).toHaveLength(1);
 });
 ```

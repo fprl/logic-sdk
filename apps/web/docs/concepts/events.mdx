@@ -24,13 +24,16 @@ import { z } from "zod";
 type Scope = { actor: string | null };
 type Services = { mailer: { sendConfirmation: (id: string) => Promise<void> } };
 const { event, mutation, listener } = init<{ scope: Scope; services: Services }>();
+declare function confirmBooking(ctx: unknown, bookingId: string): Promise<{ id: string }>;
 // ---cut---
 export const confirmed = event({ payload: z.object({ bookingId: z.uuid() }) });
 
 export const confirm = mutation({
-  input: confirmed.payload,
+  input: z.object({ bookingId: z.uuid() }),
   async handler(ctx, { bookingId }) {
-    ctx.emit(confirmed, { bookingId });
+    const booking = await confirmBooking(ctx, bookingId);
+    ctx.emit(confirmed, { bookingId: booking.id });
+    return booking;
   },
 });
 

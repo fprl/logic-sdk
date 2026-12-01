@@ -37,9 +37,11 @@ export { jobsTable, cronRunsTable } from "logic-sdk/drizzle/pg";
 // registry.ts
 import { databaseQueue, drizzleAdapter } from "logic-sdk/drizzle/pg";
 
-const database = drizzleAdapter(db);
-const jobs = { adapter: databaseQueue(), scope: { store, load } };
-const registry = createRegistry({ modules, database: { adapter: database }, jobs });
+const registry = createRegistry({
+  modules,
+  database: { adapter: drizzleAdapter(db) },
+  jobs: { adapter: databaseQueue(), scope: { store, load } },
+});
 ```
 
 - **Drivers.** Use Drizzle 1.0 with interactive transactions. Examples include node-postgres, postgres.js, PGlite, Neon over WebSocket, and Hyperdrive.
@@ -54,10 +56,9 @@ import { drizzle } from "drizzle-orm/node-sqlite";
 import { databaseQueue, drizzleAdapter } from "logic-sdk/drizzle/sqlite";
 
 const open = () => drizzle("app.db");
-const database = drizzleAdapter(open);
 const registry = createRegistry({
   modules,
-  database: { adapter: database },
+  database: { adapter: drizzleAdapter(open) },
   jobs: { adapter: databaseQueue(), scope: { store, load } },
 });
 ```

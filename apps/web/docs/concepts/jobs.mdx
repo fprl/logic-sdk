@@ -24,15 +24,19 @@ A job is one listener delivery, scheduled call, or cron run.
 import { init } from "logic-sdk";
 import { z } from "zod";
 
-const { event, listener } = init<{ scope: { actor: string | null } }>();
+const { event, listener, mutation } = init<{ scope: { actor: string | null } }>();
 const confirmed = event({ payload: z.object({ bookingId: z.string() }) });
-declare function prepareKeys(bookingId: string): Promise<void>;
+const create = mutation({
+  input: z.object({ title: z.string(), bookingId: z.string() }),
+  async handler() {},
+});
+const tasks = { create };
 // ---cut---
 export const prepareStay = listener({
   event: () => confirmed,
   attempts: 3,
-  async handler(_ctx, { bookingId }) {
-    await prepareKeys(bookingId);
+  async handler(ctx, { bookingId }) {
+    await ctx.run(tasks.create, { title: "Prepare keys", bookingId });
   },
 });
 ```
@@ -64,16 +68,45 @@ Use either `key` or `unique`. Both read parsed payload at commit. Empty values o
 
 ## Scope
 
+`store` saves IDs from the scope with the job. `load` rebuilds the scope when the job runs, and reads today's role through `ctx.db`.
+
+```ts twoslash
+import { init, type DatabaseAdapter } from "logic-sdk";
+import { databaseQueue } from "logic-sdk/drizzle/pg";
+
+type Scope = { accountId: string; actor: { id: string; role: string } | null };
+type Db = { roleOf(accountId: string, userId: string): Promise<string | null> };
+const { createRegistry } = init<{ scope: Scope; db: Db }>();
+declare const database: DatabaseAdapter<Db>;
+// ---cut---
+createRegistry({
+  modules: {},
+  database: { adapter: database },
+  jobs: {
+    adapter: databaseQueue(),
+    scope: {
+      store: (scope) => ({ accountId: scope.accountId, actorId: scope.actor?.id ?? null }),
+      async load(ctx, saved) {
+        const { accountId, actorId } = saved;
+        if (!actorId) return { accountId, actor: null };
+        const role = await ctx.db.roleOf(accountId, actorId);
+        return role ? { accountId, actor: { id: actorId, role } } : null;
+      },
+    },
+  },
+});
+```
+
 - **Default.** Deliveries and scheduled calls inherit the mutation's scope. Each `ctx.run` checks policy.
 - **Override.** A listener's `scope(payload)` picks a whole scope at commit. Take account IDs from the emitter's `ctx.scope`.
 - **Store.** Save plain JSON with `jobs.scope.store`. Keep enough to rebuild system scopes. Omit `store` to save the whole scope.
-- **Load.** Set `jobs.scope.load(ctx, saved)` if you set `store` or the adapter lacks `runsNow`. Rebuild membership and roles through `ctx.db`. Return `null` to discard. A throw or `undefined` fails the attempt.
+- **Load.** Set `jobs.scope.load(ctx, saved)` when you set `store`, or when the jobs adapter keeps jobs to run later. Every adapter except `inProcess()` keeps them, and `createRegistry` refuses a registry without `load`. Rebuild membership and roles through `ctx.db`. Return `null` to discard. A throw or `undefined` fails the attempt.
 - **Order.** Put `store` first for type inference. The loader runs before handlers and again for a listener's `failed`, even in tests. Crons use their declared scope.
 
 ## Scheduled calls
 
 ```ts
-ctx.schedule(guests.remind, { bookingId }, { delay: 600, replace: true });
+ctx.schedule(tasks.create, { title: "Collect keys", bookingId }, { at: checkOut, replace: true });
 ```
 
 - **Target.** In a mutation, schedule a registered mutation or action. The registry checks input at commit and input and policy at run time.

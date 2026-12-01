@@ -11,11 +11,11 @@ description: Run due jobs and tick crons in a long-running Node or Bun process.
 Add the jobs table to your migrations. Add the cron runs table if you define crons.
 
 ```ts
-import { databaseQueue } from "logic-sdk/drizzle/pg";
+import { databaseQueue, drizzleAdapter } from "logic-sdk/drizzle/pg";
 
 export const registry = createRegistry({
   modules,
-  database: { adapter: database },
+  database: { adapter: drizzleAdapter(db) },
   jobs: { adapter: databaseQueue(), scope: { store, load } },
 });
 ```
@@ -51,7 +51,7 @@ Run a mutation that queues a job. The worker takes it and the request returns wi
 </Step>
 </Steps>
 
-With the default `runIn` and no local worker, the request runs due-now jobs or hands them to `waitUntil`. [Sweep regularly](/docs/concepts/jobs#operations) if no worker polls the table.")
+With the default `runIn` and no local worker, the request runs due-now jobs or hands them to `waitUntil`. [Sweep regularly](/docs/concepts/jobs#operations) if no worker polls the table.
 
 ## See also
 

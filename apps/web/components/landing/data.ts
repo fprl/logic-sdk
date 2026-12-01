@@ -109,7 +109,7 @@ export const proofFunction = [
   "",
   "    const lines = await ctx.run(catalog.reserve, input);",
   "    const [order] = await ctx.db",
-  "      .insert(orders).values({ ... }).returning();",
+  "      .insert(orders).values({ items: lines, ... }).returning();",
   "    ctx.emit(placed, {",
   "      orderId: order.id,",
   "      customerId: order.customerId,",
@@ -412,7 +412,7 @@ export const platforms = [
   {
     label: "Hono on Node",
     file: "src/node.ts",
-    config: "DATABASE_URL · jobs in a Postgres table",
+    note: "DATABASE_URL · jobs in a Postgres table",
     code: [
       "import { serve } from \"@hono/node-server\";",
       "import { work } from \"logic-sdk/node\";",
@@ -432,7 +432,7 @@ export const platforms = [
   {
     label: "Hono on Workers",
     file: "src/worker.ts",
-    config: "wrangler.jsonc · HYPERDRIVE, a JOBS queue, a one-minute cron trigger",
+    note: "wrangler.jsonc · HYPERDRIVE, a JOBS queue, a one-minute cron trigger",
     code: [
       "import { handleQueue, handleScheduled } from \"logic-sdk/cloudflare\";",
       "import { app } from \"./routes\"; // the same routes",
@@ -448,7 +448,7 @@ export const platforms = [
   {
     label: "Next.js on Vercel",
     file: "src/app/tick/route.ts",
-    config: "vercel.json · a schedule that runs /tick every minute",
+    note: "vercel.json · a schedule that runs /tick every minute",
     code: [
       "// Server Actions run your functions: no routes to write.",
       "// src/app/shop.ts runs listeners after the response:",

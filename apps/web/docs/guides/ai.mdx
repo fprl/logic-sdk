@@ -34,6 +34,7 @@ const result = await generateText({
 - **Tool options.** Spread the result to add AI SDK options such as `toModelOutput`. Use AI SDK's `toolApproval` when a person must approve a tool call.
 - **Schemas.** The model sees JSON Schema. The tool checks input before approval and passes the raw value to `run`, which applies transforms.
 - **Invalid input.** The AI SDK refuses the tool call. No person sees an approval request. The model gets the issues and can try again.
+- **Errors.** See [tool error results](/docs/reference/errors#kinds-and-statuses). Unexpected exceptions reach the tool's `onError`, which defaults to `console.error`.
 
 </Step>
 </Steps>
@@ -43,10 +44,6 @@ The model can use `confirmBooking` when policy allows it.
 ## Running as an agent
 
 Use `toAITool(ctx, fn)` inside an action, listener, or cron. A helper can take `CallerLike<Scope>`. To change identity, run an action with an agent scope and build tools inside that action. Include a field in the scope if policies or logs need to identify the agent.
-
-## Tool errors
-
-See [tool error results](/docs/reference/errors#kinds-and-statuses). Unexpected exceptions reach the tool's `onError`, which defaults to `console.error`.
 
 ## See also
 
