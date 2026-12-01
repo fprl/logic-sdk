@@ -1,0 +1,18 @@
+---
+// Write the logic first: the function, and the test that proves it on a real database, before any route.
+import CodeWindow from "./CodeWindow.astro";
+import Section from "./Section.astro";
+import SectionHead from "./SectionHead.astro";
+import { proofFunction, proofTest } from "./data";
+---
+
+<Section id="proof">
+  <SectionHead
+    title="Prove it works before you add a route."
+    lede="Start with what your app does. Define the input, the policy and the handler in TypeScript, then test the function on a real database. The route, the tool and the host can wait."
+  />
+  <div class="grid gap-4 xl:grid-cols-2">
+    <CodeWindow title="src/orders/mutations.ts" note="The function" lines={proofFunction} />
+    <CodeWindow title="test/shop.test.ts" note="Postgres, rolled back after each test" lines={proofTest} />
+  </div>
+</Section>

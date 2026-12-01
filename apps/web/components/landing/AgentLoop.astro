@@ -1,0 +1,34 @@
+---
+// Built for agents that write code: one shape for every module, a contract to read, types and tests to check the work.
+import Code from "./Code.astro";
+import Section from "./Section.astro";
+import SectionHead from "./SectionHead.astro";
+import { agentLoop } from "./data";
+---
+
+<Section id="agents">
+  <SectionHead
+    title="Give your coding agent a way to build."
+    lede="Every module has the same shape, and a skill in the package tells the agent where each piece goes. The CLI shows what a change touches. Types and real-database tests check the result."
+  />
+  <div class="flex flex-col gap-3">
+    <p class="text-subtitle">
+      <span class="font-semibold">"Add a configurable item limit to orders."</span>{" "}
+      <span class="text-faint">A walkthrough of the shop's code. Every step is a real command or file.</span>
+    </p>
+    <ol class="grid gap-4 md:grid-cols-2">
+      {agentLoop.map((step, i) => (
+        <li class="flex min-w-0 flex-col gap-3 rounded-2xl border border-border bg-card p-5">
+          <div class="flex items-baseline gap-3">
+            <span class="text-caption text-faint tabular-nums">{i + 1}</span>
+            <h3 class="text-heading font-semibold">{step.step}</h3>
+          </div>
+          <p class="text-subtitle text-muted-foreground">{step.text}</p>
+          <div class="mt-auto rounded-xl bg-hover p-4">
+            <Code lines={step.code} />
+          </div>
+        </li>
+      ))}
+    </ol>
+  </div>
+</Section>
