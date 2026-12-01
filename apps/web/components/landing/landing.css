@@ -1,0 +1,196 @@
+/* The homepage's shared pieces: colors, sections, headings, buttons, cards and tabs. Each section styles the rest.
+   Selectors sit under :where(.lsdk), so a section's own scoped styles always win over these. */
+
+.lsdk {
+  --ink: #1d1d1f;
+  --ink-2: #6e6e73;
+  --night: #0a0a0b;
+  --panel: #111113;
+  --panel-2: #161618;
+  --panel-3: #1c1c1e;
+  --code-bg: #0d0d0f;
+  --hairline: rgba(255, 255, 255, 0.08);
+  --frame: rgba(255, 255, 255, 0.1);
+  --on-dark: #f5f5f7;
+  --on-dark-2: #a1a1a6;
+  --on-dark-3: #86868b;
+  --blue: #0069e5;
+  --blue-dark: #5ba2ff;
+  --green: #30d158;
+  --mono: var(--blume-font-mono), ui-monospace, Menlo, monospace;
+  -webkit-font-smoothing: antialiased;
+}
+
+:where(.lsdk) section {
+  padding: clamp(72px, 10vw, 112px) 16px;
+}
+
+:where(.lsdk) .dark {
+  background: var(--night);
+  color: var(--on-dark);
+}
+
+:where(.lsdk) .light {
+  background: #ffffff;
+  color: var(--ink);
+}
+
+:where(.lsdk) .light.alt {
+  background: #f5f5f7;
+}
+
+:where(.lsdk) .wrap {
+  max-width: 1200px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 44px;
+}
+
+:where(.lsdk) h1,
+:where(.lsdk) h2 {
+  margin: 0;
+  font-weight: 700;
+  text-wrap: balance;
+}
+
+:where(.lsdk) h2 {
+  font-size: clamp(32px, 4.4vw, 52px);
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+}
+
+:where(.lsdk) .lede {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+:where(.lsdk) .dark .lede {
+  color: var(--on-dark-2);
+}
+
+:where(.lsdk) .muted {
+  color: var(--on-dark-3);
+}
+
+:where(.lsdk) button {
+  font: inherit;
+  cursor: pointer;
+}
+
+/* Buttons */
+:where(.lsdk) .actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+
+:where(.lsdk) .button {
+  min-height: 48px;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 26px;
+  border-radius: 999px;
+  font-size: 16px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+:where(.lsdk) .button.primary {
+  background: var(--blue);
+  color: #ffffff;
+}
+
+:where(.lsdk) .button.primary:hover {
+  background: #0058c2;
+}
+
+:where(.lsdk) .button.secondary {
+  background: #f5f5f7;
+  color: var(--ink);
+}
+
+:where(.lsdk) .button.secondary:hover {
+  background: #e8e8ed;
+}
+
+/* Cards and code */
+:where(.lsdk) .card {
+  min-width: 0;
+  padding: clamp(22px, 3vw, 32px);
+  border-radius: 22px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.05);
+}
+
+:where(.lsdk) .snippet {
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--hairline);
+  border-radius: 14px;
+  background: var(--code-bg);
+}
+
+/* A pill of options: the hero's runs, the platforms */
+:where(.lsdk) .segmented {
+  max-width: 100%;
+  display: inline-flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--panel-3);
+}
+
+:where(.lsdk) .segmented button {
+  flex: none;
+  min-height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--on-dark-2);
+  font-size: 13px;
+  font-weight: 600;
+  transition: background-color 0.25s, color 0.25s;
+}
+
+:where(.lsdk) .segmented [aria-pressed="true"],
+:where(.lsdk) .segmented [aria-selected="true"] {
+  background: var(--on-dark);
+  color: var(--night);
+}
+
+:where(.lsdk) [role="tabpanel"] {
+  animation: lsdk-fade 0.35s;
+}
+
+/* a hidden tab panel stays hidden, whatever display its section gives it */
+:where(.lsdk) [hidden] {
+  display: none !important;
+}
+
+@keyframes lsdk-fade {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :where(.lsdk) *,
+  :where(.lsdk) *::before,
+  :where(.lsdk) *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

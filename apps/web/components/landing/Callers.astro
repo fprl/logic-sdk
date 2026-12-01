@@ -1,0 +1,84 @@
+---
+// One function, every caller: a route, an AI agent, oRPC and another module.
+import Code from "./Code.astro";
+import SectionHead from "./SectionHead.astro";
+import { callers } from "./data";
+---
+
+<section class="light alt">
+  <div class="wrap">
+    <SectionHead
+      eyebrow="One function, every caller"
+      title="Your API, your agent and your tests call the same thing."
+      lede="Bind who is calling, then run. No second implementation for the AI tool, and no mock for the test."
+    />
+    <div class="callers">
+      {callers.map((caller) => (
+        <article class="card">
+          <header>
+            <h3>{caller.name}</h3>
+            <code>{caller.pkg}</code>
+          </header>
+          <p>{caller.blurb}</p>
+          <div class="snippet"><Code lines={caller.code} /></div>
+        </article>
+      ))}
+    </div>
+  </div>
+</section>
+
+<style>
+  .callers {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr));
+    gap: 16px;
+  }
+
+  .callers .card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 24px;
+    border-radius: 20px;
+  }
+
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 12px;
+  }
+
+  h3 {
+    margin: 0;
+    font-size: 21px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  header code {
+    padding: 0;
+    background: none;
+    color: var(--ink-2);
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+
+  p {
+    margin: 0 0 4px;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--ink-2);
+  }
+
+  .card .snippet {
+    flex: 1;
+    min-height: 150px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    border: 0;
+    border-radius: 12px;
+  }
+</style>

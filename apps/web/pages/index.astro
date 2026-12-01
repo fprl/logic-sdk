@@ -1,21 +1,15 @@
 ---
 import PageLayout from "blume/components/layout/PageLayout.astro";
 import data from "blume:data";
-import Check from "../components/diagram/Check.astro";
-import Diagram from "../components/diagram/Diagram.astro";
-import Fan from "../components/diagram/Fan.astro";
-import Flow from "../components/diagram/Flow.astro";
-import Group from "../components/diagram/Group.astro";
-import Node from "../components/diagram/Node.astro";
+import Agents from "../components/landing/Agents.astro";
+import Callers from "../components/landing/Callers.astro";
+import Deploy from "../components/landing/Deploy.astro";
+import Features from "../components/landing/Features.astro";
+import Hero from "../components/landing/Hero.astro";
+import Problem from "../components/landing/Problem.astro";
+import "../components/landing/landing.css";
 
 const { config } = data;
-
-const points = [
-  { title: "One transaction", code: "ctx.run(hold, …)" },
-  { title: "Events after commit", code: "ctx.emit(confirmed, …)" },
-  { title: "Policies on every call", code: "authorize: staff" },
-  { title: "Tests with a real database", code: "createTestRegistry(…)" },
-];
 ---
 
 <PageLayout
@@ -35,151 +29,84 @@ const points = [
   themeMode={config.theme.mode}
   ui={data.ui}
 >
-  <main class="home">
-    <header class="hero">
-      <h1>Write your business logic once.</h1>
-      <p>Run the same TypeScript functions from a route, an AI agent, a job, or a test.</p>
-      <div class="actions">
-        <a class="primary" href="/docs/quickstart">Quickstart</a>
-        <a href="/docs">Introduction</a>
+  <main class="lsdk">
+    <Hero />
+    <Problem />
+    <Features />
+    <Deploy />
+    <Callers />
+    <Agents />
+
+    <section class="light cta">
+      <div class="wrap">
+        <h2>Start with one module.</h2>
+        <p class="lede">Add it next to the code you have. Move the rest when it pays off.</p>
+        <div class="actions">
+          <a class="button primary" href="/docs/quickstart">Read the quickstart</a>
+          <a class="button secondary" href="https://github.com/fprl/logic-sdk/tree/main/examples">See the examples</a>
+        </div>
       </div>
-    </header>
-
-    <Diagram caption="The database (1) commits changes before listeners (2) receive events.">
-      <Flow>
-        <Node title="Caller" subtitle="Runs as a scope" tone="muted">
-          <Check>Route</Check>
-          <Check>AI agent</Check>
-          <Check>Job</Check>
-          <Check>Test</Check>
-        </Node>
-        <Fan>
-          <Group slot="from" label="Registry">
-            <Node title="query" subtitle="Reads from the database" tone="accent" />
-            <Node title="mutation" subtitle="Changes data in a transaction" tone="accent" />
-            <Node title="action" subtitle="Uses services for side effects" tone="accent" />
-          </Group>
-          <Node title="Database" subtitle="Reads and saves data" />
-          <Node title="Listener" subtitle="Receives events after commit" />
-        </Fan>
-      </Flow>
-    </Diagram>
-
-    <ul class="points" aria-label="What you get">
-      {points.map(({ title, code }) => (
-        <li>
-          <strong>{title}</strong>
-          <code>{code}</code>
-        </li>
-      ))}
-    </ul>
+    </section>
   </main>
+
+  <footer slot="footer" class="footer">
+    <span>Logic SDK · MIT license</span>
+    <nav aria-label="Footer">
+      <a href="/docs">Docs</a>
+      <a href="/docs/reference/glossary">Glossary</a>
+      <a href="https://github.com/fprl/logic-sdk">GitHub</a>
+      <a href="https://www.npmjs.com/package/logic-sdk">npm</a>
+    </nav>
+  </footer>
 </PageLayout>
 
-<style>
-  .home {
-    max-width: 67rem;
-    margin-inline: auto;
-    padding: clamp(2.75rem, 7vh, 5rem) 1.5rem 2.5rem;
-  }
+<script>
+  import { setUpTabs } from "../components/landing/tabs";
 
-  .hero {
+  setUpTabs();
+</script>
+
+<style>
+  .cta .wrap {
+    max-width: 900px;
+    align-items: center;
+    gap: 22px;
     text-align: center;
   }
 
-  h1 {
-    font-size: clamp(2.4rem, 6vw, 4.25rem);
-    font-weight: 650;
-    letter-spacing: -0.03em;
-    line-height: 1.05;
-    text-wrap: balance;
+  .cta h2 {
+    font-size: clamp(40px, 5vw, 64px);
+    letter-spacing: -0.035em;
   }
 
-  .hero p {
-    max-width: 35rem;
-    margin: 1rem auto 0;
-    color: var(--blume-muted-foreground);
-    font-size: clamp(1rem, 2vw, 1.2rem);
-    text-wrap: balance;
+  .cta .lede {
+    max-width: 560px;
+    font-size: 19px;
   }
 
-  .actions {
+  .footer {
+    max-width: 1200px;
+    margin: 0 auto;
     display: flex;
     flex-wrap: wrap;
-    justify-content: center;
-    gap: 0.75rem;
-    margin-block: 1.5rem 2rem;
-  }
-
-  .actions a {
-    padding: 0.65rem 1rem;
-    border: 1px solid var(--blume-border);
-    border-radius: 999px;
-    font-size: 0.875rem;
-    font-weight: 600;
-  }
-
-  .actions a:hover {
-    background: var(--blume-muted);
-  }
-
-  .actions .primary {
-    border-color: transparent;
-    background: var(--blume-foreground);
-    color: var(--blume-background);
-  }
-
-  .actions .primary:hover {
-    opacity: 0.85;
-  }
-
-  .home :global(.sdk-diagram) {
-    max-width: 53rem;
-    margin-inline: auto;
-  }
-
-  .home :global(.sdk-diagram-group > .sdk-diagram-node) {
-    padding-block: 0.5rem;
-  }
-
-  .points {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 1rem;
-    margin: 1.75rem 0 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  @media (max-width: 56rem) {
-    .points {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-
-  @media (max-width: 30rem) {
-    .points {
-      grid-template-columns: minmax(0, 1fr);
-    }
-  }
-
-  .points li {
-    display: grid;
-    align-content: start;
-    gap: 0.35rem;
-    padding-block-start: 0.85rem;
-    border-block-start: 1px solid var(--blume-border);
-    font-size: 0.875rem;
-  }
-
-  .points code {
-    justify-self: start;
-    padding: 0.2rem 0.45rem;
-    border-radius: 0.35rem;
-    background: var(--blume-code-background);
+    justify-content: space-between;
+    gap: 16px;
+    padding: 24px 16px;
+    font-size: 13px;
     color: var(--blume-muted-foreground);
-    font-family: var(--blume-font-mono);
-    font-size: 0.75rem;
-    white-space: nowrap;
+  }
+
+  nav {
+    display: flex;
+    gap: 20px;
+  }
+
+  .footer a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .footer a:hover {
+    color: var(--blume-foreground);
   }
 </style>

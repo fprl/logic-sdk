@@ -1,0 +1,200 @@
+---
+// Built for agents: the skill that ships in the package, what TypeScript checks, and the CLI's three commands.
+import CheckList from "./CheckList.astro";
+import SectionHead from "./SectionHead.astro";
+import { cli, skillExcerpt, typedPoints } from "./data";
+---
+
+<section class="dark" id="cli">
+  <div class="wrap">
+    <SectionHead
+      eyebrow="Built for you and your agents"
+      title="One shape your agent can follow. A CLI that shows the whole app."
+      lede="Coding agents write better code when every module looks the same, and when they can see the whole app without reading every file."
+    />
+    <div class="columns">
+      <div class="side">
+        <div class="box">
+          <h3>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"></path><path d="M14 3v5h5"></path><path d="M9 13h6M9 17h4"></path></svg>
+            A skill ships in the package
+          </h3>
+          <p>The package includes <code>skills/logic-sdk/SKILL.md</code> for coding agents. It says where each piece goes.</p>
+          <pre>{skillExcerpt}</pre>
+        </div>
+        <div class="box">
+          <h3>Checked by TypeScript</h3>
+          <CheckList items={typedPoints} />
+        </div>
+      </div>
+
+      <div class="terminal" data-tabs>
+        <div class="terminal-bar">
+          <span class="lamp"></span><span class="lamp"></span><span class="lamp"></span>
+          <div class="commands" role="tablist" aria-label="CLI commands">
+            {cli.map((c, i) => <button type="button" role="tab" data-tab={i} aria-selected={String(i === 0)}>{c.label}</button>)}
+          </div>
+        </div>
+        {cli.map((c, i) => (
+          <div class="output" role="tabpanel" data-panel={i} hidden={i !== 0}>
+            <pre><span class="cwd">examples/bookings</span> <span class="muted">$</span> {c.cmd}{"\n\n"}{c.out}</pre>
+            <p class="note">{c.note}</p>
+          </div>
+        ))}
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  .columns {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+
+  @media (min-width: 960px) {
+    .columns {
+      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    }
+  }
+
+  .side {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .box {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 22px 24px;
+    border: 1px solid var(--hairline);
+    border-radius: 20px;
+    background: var(--panel-2);
+  }
+
+  .box:last-child {
+    flex: 1;
+  }
+
+  h3 {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+  }
+
+  h3 svg {
+    color: var(--blue-dark);
+  }
+
+  .box p {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--on-dark-2);
+  }
+
+  .box p code {
+    padding: 0;
+    background: none;
+    color: var(--on-dark);
+    font-family: var(--mono);
+  }
+
+  pre {
+    margin: 0;
+    padding: 14px 16px;
+    overflow-x: auto;
+    border-radius: 12px;
+    background: var(--code-bg);
+    color: #d2d2d7;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.6;
+  }
+
+  .terminal {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--frame);
+    border-radius: 20px;
+    background: var(--code-bg);
+  }
+
+  .terminal-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .lamp {
+    width: 11px;
+    height: 11px;
+    border-radius: 99px;
+    background: #3a3a3c;
+  }
+
+  .commands {
+    display: flex;
+    gap: 4px;
+    margin-left: 12px;
+  }
+
+  .commands button {
+    min-height: 32px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--on-dark-3);
+    font-family: var(--mono);
+    font-size: 12.5px;
+  }
+
+  .commands [aria-selected="true"] {
+    background: #2c2c2e;
+    color: var(--on-dark);
+  }
+
+  .output {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .output pre {
+    flex: 1;
+    padding: 18px 22px;
+    border-radius: 0;
+    font-size: 11.5px;
+    line-height: 1.65;
+  }
+
+  @media (min-width: 960px) {
+    .output pre {
+      min-height: 440px;
+    }
+  }
+
+  .cwd {
+    color: var(--green);
+  }
+
+  .note {
+    margin: 0;
+    padding: 14px 22px;
+    border-top: 1px solid var(--hairline);
+    font-size: 13px;
+    color: var(--on-dark-2);
+  }
+</style>

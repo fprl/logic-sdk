@@ -1,0 +1,512 @@
+---
+// The hero: placing an order and emailing a receipt, step by step, next to the code that runs each step.
+import Code from "./Code.astro";
+import { heroCode, runs } from "./data";
+
+const [first] = runs;
+---
+
+<section class="dark hero">
+  <div class="wrap">
+    <div class="intro">
+      <div class="pill"><span class="dot"></span>Business logic for TypeScript</div>
+      <h1>Write your logic once.<br /><span class="dim">Run it anywhere.</span></h1>
+      <p>Transactions, events after commit, retries and policies, built in. The same functions run from a route, an AI agent, a job or a test, on Node, Workers or Vercel.</p>
+      <div class="actions">
+        <a class="button primary" href="/docs/quickstart">Get started</a>
+        <button type="button" class="install" data-copy="npm i logic-sdk">
+          <span class="muted">$</span>npm i logic-sdk<span class="copy-label">Copy</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="stage" data-stage>
+      <div class="bar">
+        <div class="bar-title">
+          <span class="live"></span>
+          <strong>Place an order, email a receipt</strong>
+          <span class="muted">the part you usually wire by hand</span>
+        </div>
+        <div class="controls">
+          <div class="segmented" role="group" aria-label="Scenario">
+            {runs.map((run, i) => <button type="button" data-run={i} aria-pressed={String(i === 0)}>{run.label}</button>)}
+          </div>
+          <button type="button" class="replay" data-replay>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path></svg>
+            Replay
+          </button>
+        </div>
+      </div>
+
+      <div class="body">
+        <div class="flow">
+          <ol class="nodes">
+            {first.steps.map((step, i) => (
+              <li class="node" data-node={i} data-state={i === 0 ? "active" : "pending"}>
+                <span class="mark">{i + 1}</span>
+                <span class="text">
+                  <span class="title">{step.title}</span>
+                  <span class="sub">{step.sub}</span>
+                </span>
+                <span class="tag">{i === 0 ? "now" : ""}</span>
+              </li>
+            ))}
+          </ol>
+          <p class="caption" aria-live="polite">
+            <span class="caption-n">1/6</span>
+            <span class="caption-text">{first.captions[0]}</span>
+          </p>
+        </div>
+        <div class="code">
+          <Code lines={heroCode} />
+        </div>
+      </div>
+    </div>
+  </div>
+  <script type="application/json" data-runs set:html={JSON.stringify(runs)} />
+</section>
+
+<script>
+  import type { Run } from "./data";
+
+  const STEP_MS = 1300;
+  const PHASES = 9; // six steps, the done caption, and a pause before it starts again
+
+  const stage = document.querySelector<HTMLElement>("[data-stage]");
+  const json = document.querySelector("[data-runs]")?.textContent;
+
+  if (stage && json) {
+    const runs = JSON.parse(json) as Run[];
+    const nodes = [...stage.querySelectorAll<HTMLElement>("[data-node]")];
+    const lines = [...stage.querySelectorAll<HTMLElement>(".line")];
+    const runButtons = [...stage.querySelectorAll<HTMLButtonElement>("[data-run]")];
+    const captionNumber = stage.querySelector<HTMLElement>(".caption-n")!;
+    const captionText = stage.querySelector<HTMLElement>(".caption-text")!;
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    let run = 0;
+    let phase = still ? 6 : 0;
+
+    const render = () => {
+      const { steps, captions } = runs[run];
+      const fails = steps.some((s) => s.result === "fail");
+      const active = phase < steps.length ? phase : -1;
+
+      nodes.forEach((node, i) => {
+        const step = steps[i];
+        const state = i < phase ? (step.result ?? "ok") : i === active ? "active" : "pending";
+        node.dataset.state = state;
+        node.dataset.link = i < phase ? (fails && i >= 2 ? "warn" : "ok") : "";
+        node.querySelector(".mark")!.textContent = { ok: "✓", fail: "✕", skip: "–" }[state as string] ?? String(i + 1);
+        node.querySelector(".title")!.textContent = step.title;
+        node.querySelector(".sub")!.textContent = step.sub;
+        node.querySelector(".tag")!.textContent = state === "pending" ? "" : state === "active" ? "now" : step.tag;
+      });
+
+      for (const line of lines) {
+        const step = Number(line.dataset.step ?? 0);
+        const running = step > 0 && step === active + 1;
+        line.classList.toggle("is-running", running);
+        line.classList.toggle("is-failing", running && steps[step - 1].result === "fail");
+        line.classList.toggle("is-skipped", phase > 2 && steps[step - 1]?.result === "skip");
+      }
+
+      const c = Math.min(phase, steps.length);
+      captionNumber.textContent = c < steps.length ? `${c + 1}/${steps.length}` : "✓";
+      captionText.textContent = captions[c];
+      captionText.getAnimations().forEach((a) => a.play());
+    };
+
+    const restart = () => {
+      phase = still ? 6 : 0;
+      render();
+    };
+
+    for (const button of runButtons) {
+      button.addEventListener("click", () => {
+        run = Number(button.dataset.run);
+        for (const b of runButtons) b.setAttribute("aria-pressed", String(b === button));
+        restart();
+      });
+    }
+    stage.querySelector("[data-replay]")?.addEventListener("click", restart);
+
+    render();
+    if (!still) {
+      setInterval(() => {
+        if (document.hidden) return;
+        phase = (phase + 1) % PHASES;
+        render();
+      }, STEP_MS);
+    }
+  }
+
+  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+    const label = button.querySelector(".copy-label")!;
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(button.dataset.copy!);
+        label.textContent = "Copied";
+      } catch {
+        label.textContent = "Select to copy";
+      }
+    });
+  }
+</script>
+
+<style>
+  .hero {
+    padding-top: clamp(56px, 9vw, 88px);
+  }
+
+  .hero .wrap {
+    gap: 56px;
+  }
+
+  .intro {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 22px;
+    text-align: center;
+  }
+
+  h1 {
+    font-size: clamp(42px, 6.4vw, 80px);
+    line-height: 1.02;
+    letter-spacing: -0.035em;
+  }
+
+  .dim {
+    color: var(--on-dark-3);
+  }
+
+  .intro p {
+    max-width: 700px;
+    margin: 0;
+    font-size: clamp(17px, 2vw, 20px);
+    line-height: 1.45;
+    color: var(--on-dark-2);
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    font-size: 13px;
+    color: var(--on-dark-2);
+  }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--blue-dark);
+  }
+
+  .install {
+    min-height: 48px;
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 22px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    background: var(--panel-3);
+    color: var(--on-dark);
+    font-family: var(--mono);
+    font-size: 15px;
+  }
+
+  .copy-label {
+    font-family: var(--blume-font-body), system-ui, sans-serif;
+    font-size: 12px;
+    color: var(--on-dark-2);
+  }
+
+  /* The stage */
+  .stage {
+    overflow: hidden;
+    border: 1px solid var(--frame);
+    border-radius: 22px;
+    background: var(--panel);
+    box-shadow: 0 40px 120px rgba(0, 0, 0, 0.6);
+  }
+
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 16px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .bar-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    font-size: 14px;
+  }
+
+  .bar-title .muted {
+    font-size: 13px;
+  }
+
+  .live {
+    width: 8px;
+    height: 8px;
+    border-radius: 99px;
+    background: var(--green);
+    animation: pulse 1.6s infinite;
+  }
+
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .replay {
+    flex: none;
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--on-dark-2);
+    font-size: 13px;
+  }
+
+  .replay:hover {
+    color: var(--on-dark);
+  }
+
+  .body {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  }
+
+  .flow {
+    min-width: 0;
+    padding: 22px;
+    border-right: 1px solid var(--hairline);
+  }
+
+  .code {
+    min-width: 0;
+    padding: 22px 0;
+    background: var(--code-bg);
+    --code-pad: 24px;
+  }
+
+  .code :global(.line.is-running) {
+    background: rgba(91, 162, 255, 0.14);
+  }
+
+  .code :global(.line.is-failing) {
+    background: rgba(255, 69, 58, 0.16);
+  }
+
+  .code :global(.line.is-skipped) {
+    opacity: 0.32;
+  }
+
+  /* The six steps */
+  .nodes {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .node {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 12px 14px;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 14px;
+    background: var(--panel-2);
+    transition: background-color 0.35s, border-color 0.35s, opacity 0.35s, box-shadow 0.35s;
+  }
+
+  /* the line to the next step */
+  .node:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    top: 100%;
+    left: 27px;
+    width: 2px;
+    height: 15px;
+    background: var(--hairline);
+    transition: background-color 0.35s;
+  }
+
+  .node[data-link="ok"]::after {
+    background: rgba(48, 209, 88, 0.5);
+  }
+
+  .node[data-link="warn"]::after {
+    background: rgba(255, 159, 10, 0.5);
+  }
+
+  .mark {
+    flex: none;
+    width: 26px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    border-radius: 99px;
+    background: #2c2c2e;
+    color: var(--on-dark-3);
+    font-size: 12px;
+    font-weight: 700;
+    transition: background-color 0.35s;
+  }
+
+  .text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .title {
+    font-family: var(--mono);
+    font-size: 13.5px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .sub {
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--on-dark-2);
+  }
+
+  .tag {
+    flex: none;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .node[data-state="pending"] {
+    opacity: 0.55;
+  }
+
+  .node[data-state="active"] {
+    border-color: rgba(91, 162, 255, 0.7);
+    background: #13233b;
+    box-shadow: 0 0 0 4px rgba(91, 162, 255, 0.14), 0 12px 30px rgba(0, 0, 0, 0.4);
+  }
+
+  .node[data-state="active"] .mark {
+    background: var(--blue);
+    color: #ffffff;
+  }
+
+  .node[data-state="active"] .tag {
+    color: var(--blue-dark);
+  }
+
+  .node[data-state="ok"] {
+    border-color: rgba(48, 209, 88, 0.4);
+    background: #122a1b;
+  }
+
+  .node[data-state="ok"] .mark {
+    background: var(--green);
+    color: var(--night);
+  }
+
+  .node[data-state="ok"] .tag {
+    color: var(--green);
+  }
+
+  .node[data-state="fail"] {
+    border-color: rgba(255, 69, 58, 0.55);
+    background: #2c1414;
+  }
+
+  .node[data-state="fail"] .mark {
+    background: #ff453a;
+    color: #ffffff;
+  }
+
+  .node[data-state="fail"] .tag {
+    color: #ff6961;
+  }
+
+  .node[data-state="skip"] {
+    opacity: 0.6;
+  }
+
+  .node[data-state="skip"] .mark {
+    background: #3a3a3c;
+    color: var(--on-dark-2);
+  }
+
+  .node[data-state="skip"] .title {
+    text-decoration: line-through;
+  }
+
+  .node[data-state="skip"] .tag {
+    color: #ff9f0a;
+  }
+
+  .caption {
+    min-height: 48px;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin: 22px 0 0;
+    padding: 14px 16px;
+    border: 1px solid var(--hairline);
+    border-radius: 14px;
+    background: var(--code-bg);
+    font-size: 14px;
+    line-height: 1.5;
+    color: #d2d2d7;
+  }
+
+  .caption-n {
+    flex: none;
+    padding-top: 1px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--blue-dark);
+  }
+
+  .caption-text {
+    display: block;
+    animation: lsdk-fade 0.35s;
+  }
+
+  @keyframes pulse {
+    0% {
+      box-shadow: 0 0 0 0 rgba(48, 209, 88, 0.45);
+    }
+    70% {
+      box-shadow: 0 0 0 10px rgba(48, 209, 88, 0);
+    }
+    100% {
+      box-shadow: 0 0 0 0 rgba(48, 209, 88, 0);
+    }
+  }
+</style>
