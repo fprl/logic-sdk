@@ -29,7 +29,7 @@ await caller.run(getLocale);
 ```
 
 - **Binding.** Bind once per request, script, or test. Use `CallerOf<typeof registry>` for helpers that take the caller.
-- **Inheritance (1).** Pass `{ scope }` as the third argument to `ctx.run`. This replaces the whole scope for the call and its descendants.
+- **Inheritance (1).** A nested call gets the caller's scope. To replace it, pass `{ scope }` as the third argument to `ctx.run`. The new scope is whole, not merged, and applies to that call and every call it runs.
 - **Listeners (2).** See [Job scope](/docs/concepts/jobs#scope) for listener overrides and how `jobs.scope.load` rebuilds scope.
 
 ## The system

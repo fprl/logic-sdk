@@ -27,7 +27,7 @@ export async function POST(request: Request) {
 </Step>
 <Step title="Choose the response for failures">
 
-- **App errors.** Share the mapping in your framework's error handler.
+- **App errors.** Share the mapping in your framework's error handler. See [HTTP statuses and response shape](/docs/reference/errors#kinds-and-statuses).
 - **Unexpected errors.** `toResponse` throws them again. Configure your framework to log them and return a generic 500.
 - **Signed out.** Use the signed-out scope on a public route. A function policy can reject it with 403. On a session-only route, throw `unauthenticated()` from `logic-sdk` before you bind the caller.
 
@@ -35,10 +35,6 @@ export async function POST(request: Request) {
 </Steps>
 
 A staff request with a valid booking ID returns the confirmed booking.
-
-## Status codes
-
-See [HTTP statuses and response shape](/docs/reference/errors#kinds-and-statuses).
 
 ## See also
 

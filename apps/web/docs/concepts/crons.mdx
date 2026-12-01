@@ -20,14 +20,14 @@ import { init } from "logic-sdk";
 
 const { cron, query } = init<{ scope: { kind: "system"; job: string; actor: null } }>();
 const list = query({ async handler() { return ["Prepare keys"]; } });
-declare function sendDigest(tasks: string[]): Promise<void>;
+declare function emailDigest(tasks: string[]): Promise<void>;
 // ---cut---
-export const sendTaskDigest = cron({
+export const sendDigest = cron({
   schedule: "0 8 * * MON-FRI",
   timezone: "Europe/Madrid",
-  scope: { kind: "system", job: "tasks.sendTaskDigest", actor: null },
+  scope: { kind: "system", job: "tasks.sendDigest", actor: null },
   async handler(ctx) {
-    await sendDigest(await ctx.run(list));
+    await emailDigest(await ctx.run(list));
   },
 });
 ```
@@ -52,14 +52,22 @@ Use an IANA `timezone`. The default is UTC. A skipped local minute never matches
 
 ## Manual runs and tests
 
+In production, run a cron now with `registry.jobs.invoke`.
+
 ```ts
-await registry.jobs.invoke(tasks.sendTaskDigest);
-await t.jobs.tick("2026-12-01T07:00:00Z");
+await registry.jobs.invoke(tasks.sendDigest);
 ```
 
 - **Manual run.** Pass a registered cron or ID to `invoke` and use `{ at }` to pick a minute. The normal tick stays in place. Handoff errors reach the caller.
+
+In tests, tick the clock with `t.jobs.tick`.
+
+```ts
+await t.jobs.tick("2026-12-01T07:00:00Z");
+```
+
 - **Tick test.** `t.jobs.tick(at)` runs due crons inline and throws on failure. Omit `at` to use the test clock.
-- **One cron.** `t.jobs.perform(tasks.sendTaskDigest, { at })` runs it regardless of schedule.
+- **One cron.** `t.jobs.perform(tasks.sendDigest, { at })` runs it regardless of schedule.
 
 ## See also
 

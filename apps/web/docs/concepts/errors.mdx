@@ -24,26 +24,26 @@ import { z } from "zod";
 const { error, query, createRegistry } = init<{ scope: { actor: string | null } }>();
 // ---cut---
 export const minNights = error({
-  details: z.object({ min: z.number() }),
-  message: "Stay at least $min nights",
+  details: z.object({ minNights: z.number(), nights: z.number() }),
+  message: "Stay at least $minNights nights",
 });
 
-export const quote = query({
+export const priceStay = query({
   input: z.object({ nights: z.number() }),
   async handler(ctx, { nights }) {
-    if (nights < 3) throw ctx.error(minNights, { min: 3 });
+    if (nights < 3) throw ctx.error(minNights, { minNights: 3, nights });
     return { total: nights * 120 };
   },
 });
 
-const registry = createRegistry({ modules: { bookings: { minNights, quote } } });
+const registry = createRegistry({ modules: { pricing: { minNights, priceStay } } });
 const caller = registry.as({ actor: null });
-const result = await caller.try(quote, { nights: 2 });
+const result = await caller.try(priceStay, { nights: 2 });
 
 if (!result.ok) {
   switch (result.error.code) {
-    case "bookings.minNights":
-      console.log(result.error.details.min);
+    case "pricing.minNights":
+      console.log(result.error.details.minNights);
       break;
     default:
       throw result.error;
@@ -56,13 +56,10 @@ if (!result.ok) {
 - **Forward (3).** Keep `default: throw result.error`. Use `caller.run` if you handle no cases.
 - **Identity.** Codes use `<module>.<export>` or `<module>.<id>`. See [reserved names](/docs/reference/errors#built-in-codes).
 - **Details.** Use a synchronous schema. Invalid details raise an unexpected exception.
-- **Messages.** Insert a detail with `"Stay at least $min nights"`, or compute it: `` message: (d) => `Stay at least ${d.min} nights` ``.
+- **Messages.** Insert a detail with `"Stay at least $minNights nights"`, or compute it: `` message: (d) => `Stay at least ${d.minNights} nights` ``.
 - **Types.** Use `AppErrorOf<typeof registry>` for a helper that switches on codes. Use `minNights.is(e)` to narrow details.
 - **Inspection.** Use `isAppError(e)` to check the class.
-
-## Kinds and default messages
-
-See [kinds, messages, and statuses](/docs/reference/errors#kinds-and-statuses).
+- **Kinds.** See [kinds, default messages, and statuses](/docs/reference/errors#kinds-and-statuses).
 
 ## Catching inside logic [#catching]
 
@@ -70,9 +67,7 @@ Catch in an action to compensate or continue. Translate known service failures w
 
 A failed nested mutation blocks commit. Catch it only to translate its error. Use a query first for a check you need to recover from.
 
-## Unexpected errors
-
-See [validation exceptions and integration behavior](/docs/reference/errors). Job failures reach `onError`.
+For unexpected errors, see [validation exceptions and integration behavior](/docs/reference/errors). Job failures reach `onError`.
 
 ## Database errors
 

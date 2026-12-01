@@ -121,9 +121,10 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
     const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     const pause = stage.querySelector<HTMLButtonElement>("[data-pause]")!;
+    const first = still ? runs[0].steps.length : 0; // reduced motion: show the finished run, no animation
     let run = 0;
     let from = 0;
-    let phase = still ? 6 : 0;
+    let phase = first;
     let paused = still;
 
     const stateOf = (step: Step, i: number, active: number): State => {
@@ -164,8 +165,16 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
       part(stage, "caption").textContent = c === 0 && run === 0 ? callers[from].caption : captions[c];
     };
 
+    // pause holds the current step; play goes on from there. Replay, a new caller or a new scenario starts over and plays.
+    const setPaused = (value: boolean) => {
+      paused = value;
+      pause.setAttribute("aria-pressed", String(paused));
+      pause.setAttribute("aria-label", paused ? "Play" : "Pause");
+      pause.title = paused ? "Play" : "Pause";
+    };
     const restart = () => {
-      phase = still ? 6 : 0;
+      if (!still) setPaused(false);
+      phase = first;
       render();
     };
 
@@ -173,12 +182,9 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
       button.addEventListener("click", () => {
         from = Number(button.dataset.from);
         for (const b of fromButtons) b.setAttribute("aria-pressed", String(b === button));
-        if (!still) setPaused(false);
-        phase = still ? 6 : 0;
-        render();
+        restart();
       });
     }
-
     for (const button of runButtons) {
       button.addEventListener("click", () => {
         run = Number(button.dataset.run);
@@ -186,19 +192,9 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
         restart();
       });
     }
-    // pause holds the current step; play goes on from there, and replay starts over and plays
-    const setPaused = (value: boolean) => {
-      paused = value;
-      pause.setAttribute("aria-pressed", String(paused));
-      pause.setAttribute("aria-label", paused ? "Play" : "Pause");
-      pause.title = paused ? "Play" : "Pause";
-    };
     pause.addEventListener("click", () => setPaused(!paused));
-    if (still) pause.hidden = true;
-    stage.querySelector("[data-replay]")?.addEventListener("click", () => {
-      if (!still) setPaused(false);
-      restart();
-    });
+    pause.hidden = still;
+    stage.querySelector("[data-replay]")?.addEventListener("click", restart);
     new ResizeObserver(() => render(false)).observe(stage);
 
     render(false);

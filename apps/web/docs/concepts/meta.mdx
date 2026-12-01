@@ -17,6 +17,7 @@ Meta is app-defined data about a definition, such as a tag or an AI tool descrip
 import { init } from "logic-sdk";
 import type { AIMeta } from "logic-sdk/ai";
 
+const anyone = () => true;
 // ---cut---
 const { query, createRegistry } = init<{
   scope: { accountId: string };
@@ -25,7 +26,7 @@ const { query, createRegistry } = init<{
 
 /** List the guest's bookings. */
 const list = query({
-  authorize: () => true,
+  authorize: anyone,
   meta: { tags: ["bookings"], ai: { description: "Use when asked to list bookings" } },
   async handler() {
     return [];

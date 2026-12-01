@@ -20,15 +20,16 @@ import { init } from "logic-sdk";
 import { z } from "zod";
 
 const { query } = init<{ scope: { accountId: string } }>();
-const findBooking = async (accountId: string, id: string) => ({ id, accountId });
+const anyone = () => true;
+const findBooking = async (ctx: { scope: { accountId: string } }, id: string) => ({ id, accountId: ctx.scope.accountId });
 // ---cut---
 /** Get a booking. */
 export const get = query({
   input: z.object({ bookingId: z.uuid() }),
-  authorize: () => true,
+  authorize: anyone,
   output: z.object({ id: z.uuid() }),
   async handler(ctx, { bookingId }) {
-    return findBooking(ctx.scope.accountId, bookingId);
+    return findBooking(ctx, bookingId);
   },
 });
 ```

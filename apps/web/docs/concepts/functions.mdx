@@ -26,18 +26,26 @@ import { init } from "logic-sdk";
 import { z } from "zod";
 
 const { query } = init<{ scope: { accountId: string } }>();
+const get = query({
+  input: z.object({ propertyId: z.uuid() }),
+  async handler() {
+    return { nightlyRate: 120 };
+  },
+});
+const properties = { get };
 // ---cut---
-/** Quote the base price of a stay. */
-export const quote = query({
-  input: z.object({ nights: z.number().int().positive() }),
-  async handler(_ctx, { nights }) {
-    return { total: nights * 120 };
+/** Price a stay at the property's nightly rate. */
+export const priceStay = query({
+  input: z.object({ propertyId: z.uuid(), nights: z.number().int().positive() }),
+  async handler(ctx, { propertyId, nights }) {
+    const property = await ctx.run(properties.get, { propertyId });
+    return { total: nights * property.nightlyRate };
   },
 });
 ```
 
 - **Context.** See [context members](/docs/reference/api#context-members). Read `ctx.now()` so tests can set the clock.
-- **Database.** Use `DrizzleDb<Db>` for a query's reader and a mutation's transaction.
+- **Database.** Declare `db: DrizzleDb<typeof db>` in the `init` config. A query's `ctx.db` reads only. A mutation's `ctx.db` is its transaction.
 - **Cancellation.** The registry checks a call's signal before starting. Pass `ctx.signal` to external work in an action.
 
 ## Input
@@ -47,7 +55,7 @@ Omit `input` for a function without input. Its `input` is `undefined`. Run it wi
 Use `Input<typeof fn>` and `Output<typeof fn>` for a function or its schema. Derive form fields when the shapes match.
 
 ```ts
-const fields = properties.update.input.pick({ name: true, city: true });
+const fields = properties.create.input.pick({ name: true, nightlyRate: true });
 ```
 
 `run` parses input itself. If parsing at the entry changes the input type, pass the original input. Use a separate schema and translate if the entry accepts different values.
@@ -56,15 +64,21 @@ const fields = properties.update.input.pick({ name: true, city: true });
 
 Put `ctx` first in helpers. A `QueryCtx` helper can read through a mutation's `ctx`.
 
-Use `ctx.run` for policy, validation, and tracing. Import across modules through their indexes. Use events to break write cycles. The registry reports the call path above 64 levels.
+Run other functions with `ctx.run`, not directly, so their policy, validation, and `wrap` apply.
+
+Import across modules through their indexes. Use events to break write cycles. The registry reports the call path above 64 levels.
 
 ## Private functions
 
-Keep a private function out of the index. Use this for a mutation that needs its action's checks. Put private functions shared across files in `data.ts`.
+A private function is a function that the module's index does not export. Only `ctx.run` can run it.
 
-The call uses the calling module's name with `(private)` or its `id`. Scheduling and direct runs by a registry or test caller require registration. Test a private function through the definition that runs it.
+Use a private function for a mutation that needs its action's checks. Put private functions shared across files in `data.ts`.
 
-An internal function is registered and stays off the public API.
+The call ID is the module name with `(private)`, or with the function's `id`. You cannot schedule a private function or run it from a registry or test caller. Test it through the definition that runs it.
+
+## Internal functions
+
+An internal function is a registered function that you do not publish. Other functions, listeners, and [verified callbacks](/docs/guides/callbacks) run it. Without `authorize`, the oRPC and AI integrations refuse to publish it.
 
 ## See also
 
