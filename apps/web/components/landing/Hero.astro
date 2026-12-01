@@ -5,7 +5,7 @@ import Code from "./Code.astro";
 import CopyField from "./CopyField.astro";
 import Surface from "./Surface.astro";
 import Tabs from "./Tabs.astro";
-import { heroCode, runs } from "./data";
+import { heroCallers, heroCode, runs } from "./data";
 
 const [first] = runs;
 const playback = "group grid size-8 cursor-pointer place-items-center rounded-lg text-muted-foreground hover:bg-hover hover:text-foreground active:bg-active motion-safe:transition-colors motion-safe:duration-80";
@@ -15,10 +15,13 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
 <section class="px-4 pt-16 pb-8 sm:px-6 sm:pt-28">
   <div class="mx-auto flex max-w-6xl flex-col gap-14 sm:gap-18">
     <div class="flex flex-wrap items-end justify-between gap-x-16 gap-y-8">
-      <h1 class="flex-auto text-headline font-semibold text-balance lg:flex-1">Write your logic once.<br /><span class="text-faint">Run it anywhere.</span></h1>
+      <div class="flex flex-auto flex-col gap-5 lg:flex-1">
+        <p class="text-subtitle font-semibold text-muted-foreground">The business logic SDK for TypeScript</p>
+        <h1 class="text-headline font-semibold text-balance">Write your logic first.<br /><span class="text-faint">Run it from anywhere.</span></h1>
+      </div>
       <div class="flex max-w-md flex-col gap-6 pb-1">
         <p class="text-lede text-muted-foreground">
-          One function for your API, your AI agent and your jobs. Transactions, events after commit, retries and policies are built in, on Node, Workers or Vercel. Your database stays yours.
+          Define typed functions with policies, transactions and events built in. Run them from APIs, AI tools, scripts or jobs. Change frameworks and hosts. Give coding agents contracts they can inspect.
         </p>
         <div class="flex flex-wrap items-center gap-2">
           <Button href="/docs/quickstart">Quickstart</Button>
@@ -41,6 +44,10 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
 
         <div class="grid lg:grid-cols-2">
           <div class="p-2">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 pt-1 pb-2">
+              <span class="text-caption text-muted-foreground">Run from</span>
+              <Tabs label="Run from" items={heroCallers.map((c) => c.label)} kind="toggle" name="from" />
+            </div>
             <div class="relative">
               <span data-pill="step" aria-hidden="true" class="pointer-events-none absolute top-0 left-0 rounded-lg bg-hover opacity-0 data-shown:opacity-100 motion-safe:transition-all motion-safe:duration-160 motion-safe:ease-out"></span>
               <ol>
@@ -82,6 +89,7 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
     </Surface>
   </div>
   <script type="application/json" data-runs set:html={JSON.stringify(runs)} />
+  <script type="application/json" data-callers set:html={JSON.stringify(heroCallers)} />
 </section>
 
 <script>
@@ -96,9 +104,12 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
 
   const stage = document.querySelector<HTMLElement>("[data-stage]");
   const json = document.querySelector("[data-runs]")?.textContent;
+  const callersJson = document.querySelector("[data-callers]")?.textContent;
 
-  if (stage && json) {
+  if (stage && json && callersJson) {
     const runs = JSON.parse(json) as Run[];
+    const callers = JSON.parse(callersJson) as { title: string; caption: string }[];
+    const fromButtons = [...stage.querySelectorAll<HTMLButtonElement>("[data-from]")];
     const nodes = [...stage.querySelectorAll<HTMLElement>("[data-node]")];
     const lines = [...stage.querySelectorAll<HTMLElement>("[data-step]")];
     const runButtons = [...stage.querySelectorAll<HTMLButtonElement>("[data-run]")];
@@ -108,6 +119,7 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
 
     const pause = stage.querySelector<HTMLButtonElement>("[data-pause]")!;
     let run = 0;
+    let from = 0;
     let phase = still ? 6 : 0;
     let paused = still;
 
@@ -121,7 +133,8 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
       const active = phase < steps.length ? phase : -1;
 
       nodes.forEach((node, i) => {
-        const step = steps[i];
+        // the first step is whoever runs the function: a route, an AI tool or a script
+        const step = i === 0 ? { ...steps[0], title: callers[from].title } : steps[i];
         const state = stateOf(step, i, active);
         for (const s of STATES) node.toggleAttribute(`data-${s}`, s === state);
         part(node, "mark").textContent = MARKS[state] ?? String(i + 1);
@@ -145,13 +158,23 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
 
       const c = Math.min(phase, steps.length);
       part(stage, "step").textContent = c < steps.length ? `${c + 1}/${steps.length}` : "✓";
-      part(stage, "caption").textContent = captions[c];
+      part(stage, "caption").textContent = c === 0 && run === 0 ? callers[from].caption : captions[c];
     };
 
     const restart = () => {
       phase = still ? 6 : 0;
       render();
     };
+
+    for (const button of fromButtons) {
+      button.addEventListener("click", () => {
+        from = Number(button.dataset.from);
+        for (const b of fromButtons) b.setAttribute("aria-pressed", String(b === button));
+        if (!still) setPaused(false);
+        phase = still ? 6 : 0;
+        render();
+      });
+    }
 
     for (const button of runButtons) {
       button.addEventListener("click", () => {

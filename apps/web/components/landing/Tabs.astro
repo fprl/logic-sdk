@@ -4,12 +4,14 @@
 interface Props {
   label: string;
   items: string[];
-  /** "tabs" switch their section's [data-panel]s; a "toggle" is read by its own script through [data-run]. */
+  /** "tabs" switch their section's [data-panel]s; a "toggle" is read by its own script through `data-<name>`. */
   kind?: "tabs" | "toggle";
+  /** A toggle's data attribute: `run` gives [data-run]. */
+  name?: string;
   mono?: boolean;
 }
 
-const { label, items, kind = "tabs", mono = false } = Astro.props;
+const { label, items, kind = "tabs", name = "run", mono = false } = Astro.props;
 const pill = "pointer-events-none absolute top-0 left-0 rounded-lg bg-active";
 ---
 
@@ -22,7 +24,7 @@ const pill = "pointer-events-none absolute top-0 left-0 rounded-lg bg-active";
       data-glide-item
       role={kind === "tabs" ? "tab" : undefined}
       data-tab={kind === "tabs" ? i : undefined}
-      data-run={kind === "toggle" ? i : undefined}
+      {...(kind === "toggle" ? { [`data-${name}`]: i } : {})}
       aria-selected={kind === "tabs" ? String(i === 0) : undefined}
       aria-pressed={kind === "toggle" ? String(i === 0) : undefined}
       class:list={[

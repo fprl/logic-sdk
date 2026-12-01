@@ -1,13 +1,13 @@
 ---
 import PageLayout from "blume/components/layout/PageLayout.astro";
 import data from "blume:data";
-import Agents from "../components/landing/Agents.astro";
+import AgentLoop from "../components/landing/AgentLoop.astro";
 import Button from "../components/landing/Button.astro";
 import Callers from "../components/landing/Callers.astro";
+import CodeIsData from "../components/landing/CodeIsData.astro";
 import Deploy from "../components/landing/Deploy.astro";
-import Features from "../components/landing/Features.astro";
 import Hero from "../components/landing/Hero.astro";
-import Problem from "../components/landing/Problem.astro";
+import Proof from "../components/landing/Proof.astro";
 import Section from "../components/landing/Section.astro";
 
 const { config } = data;
@@ -23,7 +23,7 @@ const { config } = data;
   logo={config.logo}
   navigation={data.navigation}
   ogEnabled={config.og.enabled}
-  page={{ title: "Logic SDK | Write your logic once. Run it anywhere.", description: config.description }}
+  page={{ title: "Logic SDK | Write your logic first. Run it from anywhere.", description: config.description }}
   searchEnabled={config.search.enabled}
   site={{ title: config.title, description: config.description }}
   siteUrl={config.site}
@@ -32,17 +32,20 @@ const { config } = data;
 >
   <main data-home>
     <Hero />
-    <Problem />
-    <Features />
-    <Deploy />
+    <Proof />
     <Callers />
-    <Agents />
+    <CodeIsData />
+    <AgentLoop />
+    <Deploy />
 
     <Section>
-      <h2 class="text-section font-semibold text-balance">Start with one module.<br /><span class="text-faint">Move the rest when it pays off.</span></h2>
-      <div class="flex flex-wrap gap-2">
+      <div class="flex flex-col gap-4">
+        <h2 class="text-section font-semibold text-balance">Start with one module.</h2>
+        <p class="max-w-2xl text-lede text-muted-foreground">Write your first function. Run it as a caller, and test it against your database.</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
         <Button href="/docs/quickstart">Read the quickstart</Button>
-        <Button href="https://github.com/fprl/logic-sdk/tree/main/examples" variant="ghost">See the examples</Button>
+        <Button href="https://github.com/fprl/logic-sdk/tree/main/examples/shop" variant="ghost">See the shop</Button>
       </div>
     </Section>
   </main>

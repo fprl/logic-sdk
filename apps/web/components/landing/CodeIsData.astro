@@ -1,0 +1,40 @@
+---
+// Your code is data: the registry lists every definition, and the CLI reads the contracts and what each one runs.
+import Code from "./Code.astro";
+import Section from "./Section.astro";
+import SectionHead from "./SectionHead.astro";
+import Surface from "./Surface.astro";
+import Tabs from "./Tabs.astro";
+import { cli, definitionsCode } from "./data";
+---
+
+<Section id="data">
+  <SectionHead
+    title="Your code is data."
+    lede="Functions are declarations, not handlers hidden in routes. Their schemas, policies, errors and links are there to read: by your code, by the CLI, and by the tools you build."
+  />
+  <div class="grid gap-4 lg:grid-cols-5">
+    <div class="flex min-w-0 flex-col gap-3 lg:col-span-2">
+      <h3 class="text-heading font-semibold">In your code</h3>
+      <p class="text-subtitle text-muted-foreground">The registry lists every function, event, listener, cron and error, with its id. The AI and oRPC integrations build their tools from the same list.</p>
+      <div class="rounded-2xl bg-hover p-5">
+        <Code lines={definitionsCode} />
+      </div>
+    </div>
+    <div data-tabs class="flex min-w-0 flex-col gap-3 lg:col-span-3">
+      <h3 class="text-heading font-semibold">In your terminal</h3>
+      <p class="text-subtitle text-muted-foreground">The CLI shows each contract and the links it can detect: what a function runs, emits and fails with. Add <span class="font-mono text-caption text-foreground">--json</span> for scripts and agents.</p>
+      <Surface>
+        <div class="border-b border-border p-2">
+          <Tabs label="CLI commands" items={cli.map((c) => c.label)} mono />
+        </div>
+        {cli.map((c, i) => (
+          <div role="tabpanel" data-panel={i} hidden={i !== 0}>
+            <pre class="m-0 overflow-x-auto p-5 font-mono text-caption/5"><span class="text-faint">examples/shop $</span> {c.cmd}{"\n\n"}{c.out}</pre>
+            <p class="border-t border-border px-5 py-2.5 text-caption text-faint">{c.note}</p>
+          </div>
+        ))}
+      </Surface>
+    </div>
+  </div>
+</Section>

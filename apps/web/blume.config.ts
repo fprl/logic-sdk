@@ -24,7 +24,7 @@ export default defineConfig({
   title: "Logic SDK",
   deployment: { site: "https://logic-sdk.dev" },
   description:
-    "Write your logic once. Run it anywhere. One function for your API, your AI agent and your jobs, on Node, Workers or Vercel.",
+    "Write your logic first. Run it from anywhere. Typed functions with policies, transactions and events, run from APIs, AI tools, scripts or jobs.",
   // Social cards in the homepage's colors: a dark mark on light gray
   seo: {
     og: {
