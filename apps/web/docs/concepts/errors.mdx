@@ -56,7 +56,7 @@ if (!result.ok) {
 - **Forward (3).** Keep `default: throw result.error`. Use `caller.run` if you handle no cases.
 - **Identity.** Codes use `<module>.<export>` or `<module>.<id>`. See [reserved names](/docs/reference/errors#built-in-codes).
 - **Details.** Use a synchronous schema. Invalid details raise an unexpected exception.
-- **Messages.** Use `$name` to insert a detail or compute the message from parsed details.
+- **Messages.** Insert a detail with `"Stay at least $min nights"`, or compute it: `` message: (d) => `Stay at least ${d.min} nights` ``.
 - **Types.** Use `AppErrorOf<typeof registry>` for a helper that switches on codes. Use `minNights.is(e)` to narrow details.
 - **Inspection.** Use `isAppError(e)` to check the class.
 
