@@ -326,13 +326,14 @@ export const agentLoop = [
   },
   {
     step: "Test",
-    text: "The shop's test runs the rule on a real database, then rolls back.",
+    text: "The test places orders on a real database and checks what the customer gets. Each test rolls back.",
     code: [
-      "npx vitest run test/config.test.ts",
+      "npx vitest run test/item-limit.test.ts",
       "",
-      "✓ test/config.test.ts > the item limit comes from config",
+      "✓ test/item-limit.test.ts > at the limit, the order goes through",
+      "✓ test/item-limit.test.ts > over the limit, the customer sees why",
       "",
-      "Test Files  1 passed (1)",
+      "Tests  2 passed (2)",
     ],
   },
 ];
