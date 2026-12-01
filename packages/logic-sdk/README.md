@@ -70,6 +70,7 @@ Change the entry file to change platforms. Your modules stay the same: see [one 
 - **Typed errors.** Declare each error once. Callers switch on its code.
 - **Any schema library.** Zod, Valibot, ArkType or any other Standard Schema library types the inputs, outputs and events.
 - **Tests without mocks.** Each test runs on a real database, in a transaction that rolls back.
+- **Zero runtime dependencies.** The one dependency, `@standard-schema/spec`, ships types only. The AI, oRPC and Drizzle integrations use the copies you already have, as optional peers.
 - **No magic.** No decorators, classes, codegen or build step.
 
 ## Adapters
