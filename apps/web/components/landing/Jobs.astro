@@ -15,11 +15,11 @@ import { jobSteps, jobsListener } from "./data";
     lede="Run jobs in memory. Add a jobs table to keep them after a crash. Use an outbox to signal a queue. Your listener stays where it is."
   />
   <Tabs label="Jobs setup" items={jobSteps.map((s) => s.label)} />
-  <div class="grid gap-4 lg:grid-cols-5">
-    <div class="min-w-0 lg:col-span-2">
+  <div class="grid gap-4 xl:grid-cols-5">
+    <div class="min-w-0 xl:col-span-2">
       <CodeWindow title="src/orders/listeners.ts" note="The same listener" lines={jobsListener} />
     </div>
-    <div class="min-w-0 lg:col-span-3">
+    <div class="min-w-0 xl:col-span-3">
       {jobSteps.map((step, i) => (
         <div role="tabpanel" data-panel={i} hidden={i !== 0} class="flex flex-col gap-4">
           <p class="text-subtitle text-muted-foreground">{step.lede}</p>
