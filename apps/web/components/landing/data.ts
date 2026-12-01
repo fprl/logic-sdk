@@ -304,8 +304,8 @@ export const platforms = [
 export const callers = [
   {
     label: "A route",
-    pkg: "logic-sdk/fetch",
-    blurb: "Errors become their HTTP status",
+    pkg: "src/routes.ts",
+    blurb: "Hono here. Any router works.",
     code: ["app.post(\"/orders\", async (c) => {", "  const input = await c.req.json();", "  const order = await c.var.caller", "    .run(placeOrder, input);", "  return c.json(order, 201);", "});"],
   },
   {
@@ -317,14 +317,20 @@ export const callers = [
   {
     label: "Your frontend",
     pkg: "logic-sdk/orpc",
-    blurb: "A typed client from your functions",
-    code: ["export const router = {", "  orders: {", "    place: toORPCProcedure(placeOrder),", "  },", "};"],
+    blurb: "A typed client, through oRPC",
+    code: ["// server: one oRPC procedure per function", "export const router = {", "  orders: { place: toORPCProcedure(placeOrder) },", "};", "", "// browser: the same function, typed", "const order = await client.orders.place({ items });"],
   },
   {
     label: "Another module",
     pkg: "ctx.run",
-    blurb: "In the same transaction",
-    code: ["// inside placeOrder", "await ctx.run(inventory.reserve, { items });"],
+    blurb: "One transaction across modules",
+    code: ["export const placeOrder = mutation({", "  async handler(ctx, { items }) {", "    // inventory is another module. It runs in this transaction,", "    // so if it throws, the order is not saved either.", "    await ctx.run(inventory.reserve, { items });", "    return ctx.db.insert(orders).values({ items });", "  },", "});"],
+  },
+  {
+    label: "A script",
+    pkg: "scripts/test-order.ts",
+    blurb: "Your own CLI or a one-off task",
+    code: ["// bun scripts/test-order.ts", "const caller = registry.as({ user: { id: \"ana\" } });", "const order = await caller.run(placeOrder, {", "  items: [{ sku: \"mug\", quantity: 1 }],", "});", "console.log(order.id);"],
   },
   {
     label: "A test",
@@ -349,7 +355,7 @@ export const skillExcerpt = [
 export const typedPoints = [
   "Error codes like inventory.outOfStock are a union, checked at every caller",
   "Queries get a read-only database: a write does not compile",
-  "Schemas type the inputs, the outputs and the event payloads",
+  "Any Standard Schema library (Zod, Valibot, ArkType) types the inputs, outputs and events",
 ];
 
 export const cli = [
