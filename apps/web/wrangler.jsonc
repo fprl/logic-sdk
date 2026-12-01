@@ -1,0 +1,12 @@
+// The docs on Cloudflare Workers, as static assets. Built and deployed by Workers Builds on push to main.
+{
+  "name": "logic-sdk-docs",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "html_handling": "drop-trailing-slash",
+    "not_found_handling": "404-page"
+  },
+  "routes": [{ "pattern": "logic-sdk.dev", "custom_domain": true }],
+  "preview_urls": true
+}
