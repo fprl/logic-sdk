@@ -1,48 +1,18 @@
 ---
-// A list with a check on each item, like the docs' diagrams.
+// A list with a green check on each item.
 interface Props {
   items: string[];
+  class?: string;
 }
 
-const { items } = Astro.props;
+const { items, class: className } = Astro.props;
 ---
 
-<ul class="checks">
+<ul class:list={["grid gap-2 text-sm", className]}>
   {items.map((item) => (
-    <li>
-      <span class="icon" aria-hidden="true">✓</span>
+    <li class="flex gap-2">
+      <svg class="mt-0.5 size-4 shrink-0 text-green-600 dark:text-green-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>
       <span>{item}</span>
     </li>
   ))}
 </ul>
-
-<style>
-  .checks {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    gap: 0.5rem;
-  }
-
-  li {
-    display: flex;
-    align-items: baseline;
-    gap: 0.5rem;
-    font-size: 0.875rem;
-    line-height: 1.5;
-  }
-
-  .icon {
-    flex: none;
-    display: inline-grid;
-    place-items: center;
-    width: 0.95rem;
-    height: 0.95rem;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--good) 12%, transparent);
-    color: var(--good);
-    font-size: 0.625rem;
-    line-height: 1;
-  }
-</style>

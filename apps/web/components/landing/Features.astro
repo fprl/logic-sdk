@@ -2,126 +2,44 @@
 // Policies, errors, crons and tests: one tab each, with a small diagram and the code.
 import CheckList from "./CheckList.astro";
 import Code from "./Code.astro";
+import Section from "./Section.astro";
 import SectionHead from "./SectionHead.astro";
+import Segmented from "./Segmented.astro";
 import { features } from "./data";
+
+const tone = {
+  accent: "border-accent/50",
+  good: "border-green-600/40",
+};
 ---
 
-<section id="features" data-tabs>
-  <div class="wrap">
-    <SectionHead eyebrow="More built in" title="Policies, errors, crons and tests, in the same shape.">
-      <div class="segmented" role="tablist" aria-label="Features">
-        {features.map((f, i) => <button type="button" role="tab" data-tab={i} aria-selected={String(i === 0)}>{f.label}</button>)}
-      </div>
-    </SectionHead>
-    {features.map((f, i) => (
-      <div class="panel feature" role="tabpanel" data-panel={i} hidden={i !== 0}>
-        <div class="side">
-          <div>
-            <h3>{f.title}</h3>
-            <p class="muted">{f.blurb}</p>
-          </div>
-          <ol class="steps">
-            {f.steps.map((step) => (
-              <li data-tone={step.tone}>
-                <span class="title">{step.title}</span>
-                <span class="sub">{step.sub}</span>
-              </li>
-            ))}
-          </ol>
-          <div class="points"><CheckList items={f.points} /></div>
+<Section id="features" tabs>
+  <SectionHead eyebrow="More built in" title="Policies, errors, crons and tests, in the same shape.">
+    <Segmented label="Features" items={features.map((f) => f.label)} />
+  </SectionHead>
+  {features.map((f, i) => (
+    <div role="tabpanel" data-panel={i} hidden={i !== 0} class="grid overflow-hidden rounded-2xl border border-border bg-muted/40 lg:grid-cols-2">
+      <div class="flex flex-col gap-6 border-border p-6 lg:border-r">
+        <div>
+          <h3 class="font-mono text-sm font-medium">{f.title}</h3>
+          <p class="mt-2 text-sm/6 text-muted-foreground">{f.blurb}</p>
         </div>
-        <div class="code"><Code lines={f.code} /></div>
+        <ol>
+          {f.steps.map((step, s) => (
+            <li>
+              <div class:list={["flex items-baseline justify-between gap-3 rounded-xl border bg-background px-3 py-2.5 shadow-xs", step.tone ? tone[step.tone] : "border-border"]}>
+                <span class="font-mono text-xs/5 font-medium">{step.title}</span>
+                <span class="text-right text-xs text-muted-foreground">{step.sub}</span>
+              </div>
+              {s < f.steps.length - 1 && <span aria-hidden="true" class="ml-5 block h-3 w-px bg-accent/50" />}
+            </li>
+          ))}
+        </ol>
+        <CheckList items={f.points} class="mt-auto" />
       </div>
-    ))}
-  </div>
-</section>
-
-<style>
-  .feature {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
-  }
-
-  .side {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 1.25rem;
-    padding: 1.25rem;
-    border-right: 1px solid var(--blume-border);
-  }
-
-  h3 {
-    font-family: var(--mono);
-    font-size: 0.875rem;
-    font-weight: 500;
-  }
-
-  .side p {
-    margin-top: 0.375rem;
-    font-size: 0.875rem;
-    line-height: 1.5;
-  }
-
-  .steps {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-  }
-
-  .steps li {
-    position: relative;
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.625rem 0.75rem;
-    border: 1px solid var(--blume-border);
-    border-radius: 0.625rem;
-    background: var(--card);
-    box-shadow: var(--shadow);
-  }
-
-  .steps li:not(:last-child)::after {
-    content: "";
-    position: absolute;
-    top: 100%;
-    left: 1.25rem;
-    width: 1px;
-    height: calc(0.75rem + 2px);
-    background: color-mix(in srgb, var(--accent) 60%, transparent);
-  }
-
-  .steps [data-tone="accent"] {
-    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  }
-
-  .steps [data-tone="good"] {
-    border-color: color-mix(in srgb, var(--good) 45%, transparent);
-  }
-
-  .title {
-    font-family: var(--mono);
-    font-size: 0.8125rem;
-    font-weight: 500;
-  }
-
-  .sub {
-    color: var(--blume-muted-foreground);
-    font-size: 0.75rem;
-    text-align: right;
-  }
-
-  .points {
-    margin-top: auto;
-  }
-
-  .code {
-    min-width: 0;
-    padding: 1.25rem;
-    background: var(--card);
-  }
-</style>
+      <div class="min-w-0 bg-background p-6">
+        <Code lines={f.code} />
+      </div>
+    </div>
+  ))}
+</Section>

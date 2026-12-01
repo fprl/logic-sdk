@@ -7,46 +7,18 @@ interface Props {
 }
 
 const { eyebrow, title, lede } = Astro.props;
-const aside = lede || Astro.slots.has("default");
+const aside = Boolean(lede) || Astro.slots.has("default");
 ---
 
-<header class:list={["head", { split: aside }]}>
+<header class:list={["grid gap-5", aside ? "items-end md:grid-cols-2 md:gap-12" : "max-w-2xl"]}>
   <div>
-    <div class="eyebrow">{eyebrow}</div>
-    <h2>{title}</h2>
+    <p class="text-sm font-semibold text-accent">{eyebrow}</p>
+    <h2 class="mt-2 text-3xl font-semibold tracking-tight text-balance sm:text-4xl">{title}</h2>
   </div>
   {aside && (
-    <div class="aside">
-      {lede && <p class="lede">{lede}</p>}
+    <div class="flex flex-col items-start gap-4">
+      {lede && <p class="text-base/7 text-pretty text-muted-foreground">{lede}</p>}
       <slot />
     </div>
   )}
 </header>
-
-<style>
-  .head {
-    max-width: 44rem;
-  }
-
-  .split {
-    max-width: none;
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
-    gap: 1.25rem 3rem;
-    align-items: end;
-  }
-
-  .eyebrow {
-    margin-bottom: 0.625rem;
-    color: var(--accent);
-    font-size: 0.875rem;
-    font-weight: 600;
-  }
-
-  .aside {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 1rem;
-  }
-</style>

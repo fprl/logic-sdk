@@ -1,68 +1,35 @@
 ---
-// A code block for the homepage, in the site's light or dark theme. A line can carry the hero's step number, which
-// the animation highlights.
-import { highlight } from "./highlight";
+// A code block for the homepage, in the site's light or dark theme. A line can carry the hero's step number; the
+// hero's script marks the lines that are running, failing or skipped.
+import { highlight, type Token } from "./highlight";
 
 type Line = string | { text: string; step: number };
 interface Props {
   lines: Line[];
+  /** Pad each line instead of the block, so a highlighted line spans the full width. */
+  inset?: boolean;
 }
 
-const { lines } = Astro.props;
+const { lines, inset = false } = Astro.props;
 const rows = lines.map((line) => (typeof line === "string" ? { text: line, step: 0 } : line));
+
+// Xcode's default themes, in Tailwind's palette
+const color: Record<Token["kind"], string> = {
+  kw: "text-fuchsia-700 dark:text-pink-400",
+  str: "text-red-700 dark:text-red-400",
+  com: "text-zinc-500 dark:text-zinc-400",
+  num: "text-blue-700 dark:text-amber-200",
+  fn: "text-teal-700 dark:text-teal-300",
+  plain: "",
+};
 ---
 
-<pre class="lsdk-code"><code>{rows.map(({ text, step }) => (
-  <span class="line" data-step={step || undefined}>{highlight(text).map((t) => <span class={t.kind}>{t.text}</span>)}</span>
+<pre class:list={["m-0 overflow-x-auto bg-transparent p-0 font-mono text-xs/5 text-foreground", inset && "py-5"]}><code class="block min-w-max">{rows.map(({ text, step }) => (
+  <span
+    class:list={[
+      "block min-h-5 whitespace-pre data-running:bg-accent/10 data-failing:bg-red-500/10 data-skipped:opacity-40 motion-safe:transition",
+      inset && "px-5",
+    ]}
+    data-step={step || undefined}
+  >{highlight(text).map((t) => <span class={color[t.kind]}>{t.text}</span>)}</span>
 ))}</code></pre>
-
-<style>
-  .lsdk-code {
-    margin: 0;
-    padding: 0;
-    overflow-x: auto;
-    background: none;
-    border: 0;
-    color: var(--syntax-plain);
-    font-family: var(--mono);
-    font-size: 0.8125rem;
-    line-height: 1.6;
-  }
-
-  code {
-    display: block;
-    min-width: max-content;
-    padding: 0;
-    border: 0;
-    background: none;
-    font: inherit;
-  }
-
-  .line {
-    display: block;
-    min-height: 1.6em;
-    padding-inline: var(--code-pad, 0);
-    white-space: pre;
-    transition: background-color 0.3s, opacity 0.3s;
-  }
-
-  .kw {
-    color: var(--syntax-keyword);
-  }
-
-  .str {
-    color: var(--syntax-string);
-  }
-
-  .com {
-    color: var(--syntax-comment);
-  }
-
-  .num {
-    color: var(--syntax-number);
-  }
-
-  .fn {
-    color: var(--syntax-function);
-  }
-</style>

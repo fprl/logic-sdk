@@ -1,0 +1,15 @@
+---
+// A homepage section: a top rule and the page's column. With `tabs`, its [data-tab] buttons switch its [data-panel]s.
+interface Props {
+  id?: string;
+  tabs?: boolean;
+}
+
+const { id, tabs = false } = Astro.props;
+---
+
+<section id={id} data-tabs={tabs || undefined} class="border-t border-border px-4 py-20 sm:px-6 sm:py-24">
+  <div class="mx-auto flex max-w-5xl flex-col gap-10">
+    <slot />
+  </div>
+</section>

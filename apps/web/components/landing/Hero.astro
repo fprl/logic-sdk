@@ -1,61 +1,66 @@
 ---
 // The hero: placing an order and emailing a receipt, step by step, next to the code that runs each step.
 import Code from "./Code.astro";
+import Segmented from "./Segmented.astro";
 import { heroCode, runs } from "./data";
 
 const [first] = runs;
 ---
 
-<section class="hero">
-  <div class="wrap">
-    <div class="intro">
-      <h1>Write your logic once.<br /><span class="dim">Run it anywhere.</span></h1>
-      <p class="lede">Transactions, events after commit, retries and policies, built in. The same functions run from a route, an AI agent, a job or a test, on Node, Workers or Vercel.</p>
-      <div class="actions">
-        <a class="button primary" href="/docs/quickstart">Quickstart</a>
-        <button type="button" class="button install" data-copy="npm i logic-sdk">
-          <code>npm i logic-sdk</code><span class="copy-label">Copy</span>
+<section class="px-4 pt-16 pb-20 sm:px-6 sm:pt-24 sm:pb-24">
+  <div class="mx-auto flex max-w-5xl flex-col gap-14">
+    <div class="flex flex-col items-center text-center">
+      <h1 class="text-5xl font-semibold tracking-tight text-balance sm:text-6xl">
+        Write your logic once.<br /><span class="text-muted-foreground">Run it anywhere.</span>
+      </h1>
+      <p class="mt-6 max-w-xl text-lg/8 text-balance text-muted-foreground">
+        Transactions, events after commit, retries and policies, built in. The same functions run from a route, an AI agent, a job or a test, on Node, Workers or Vercel.
+      </p>
+      <div class="mt-8 flex flex-wrap justify-center gap-3">
+        <a href="/docs/quickstart" class="rounded-full bg-foreground px-4 py-2 text-sm font-semibold text-background hover:opacity-80">Quickstart</a>
+        <button type="button" data-copy="npm i logic-sdk" class="inline-flex cursor-pointer items-center gap-3 rounded-full border border-border px-4 py-2 text-sm hover:bg-muted">
+          <span class="font-mono text-xs">npm i logic-sdk</span>
+          <span data-part="copy" class="text-xs text-muted-foreground">Copy</span>
         </button>
       </div>
     </div>
 
-    <figure class="stage" data-stage>
-      <div class="panel">
-        <div class="bar">
-          <figcaption>
-            <strong>Place an order, email a receipt</strong>
-            <span class="muted">The part you usually wire by hand</span>
-          </figcaption>
-          <div class="controls">
-            <div class="segmented" role="group" aria-label="Scenario">
-              {runs.map((run, i) => <button type="button" data-run={i} aria-pressed={String(i === 0)}>{run.label}</button>)}
-            </div>
-            <button type="button" class="replay" data-replay>Replay</button>
-          </div>
+    <figure data-stage class="m-0 overflow-hidden rounded-2xl border border-border bg-muted/40">
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
+        <figcaption class="text-sm">
+          <span class="font-semibold">Place an order, email a receipt</span>
+          <span class="text-muted-foreground">· the part you usually wire by hand</span>
+        </figcaption>
+        <div class="flex flex-wrap items-center gap-2">
+          <Segmented label="Scenario" items={runs.map((run) => run.label)} kind="toggle" />
+          <button type="button" data-replay class="cursor-pointer rounded-md px-2 py-1 text-sm font-medium text-accent hover:bg-muted">Replay</button>
         </div>
+      </div>
 
-        <div class="body">
-          <div class="flow">
-            <ol class="nodes">
-              {first.steps.map((step, i) => (
-                <li class="node" data-node={i} data-state={i === 0 ? "active" : "pending"}>
-                  <span class="mark">{i + 1}</span>
-                  <span class="text">
-                    <span class="title">{step.title}</span>
-                    <span class="sub">{step.sub}</span>
+      <div class="grid lg:grid-cols-2">
+        <div class="border-border p-5 lg:border-r">
+          <ol>
+            {first.steps.map((step, i) => (
+              <li data-node={i} data-pending={i > 0 || undefined} data-active={i === 0 || undefined} class="group">
+                <div class="flex items-center gap-3 rounded-xl border border-border bg-background px-3 py-2.5 shadow-xs motion-safe:transition group-data-pending:opacity-50 group-data-pending:shadow-none group-data-active:border-accent group-data-active:ring-4 group-data-active:ring-accent/10 group-data-failed:border-red-500/60 group-data-skipped:opacity-50 group-data-skipped:shadow-none">
+                  <span data-part="mark" class="grid size-6 shrink-0 place-items-center rounded-full border border-border text-xs font-medium text-muted-foreground group-data-active:border-accent group-data-active:bg-accent group-data-active:text-accent-foreground group-data-done:border-green-600/30 group-data-done:bg-green-600/10 group-data-done:text-green-700 group-data-failed:border-red-600 group-data-failed:bg-red-600 group-data-failed:text-white dark:group-data-done:text-green-400">{i + 1}</span>
+                  <span class="flex min-w-0 flex-1 flex-col">
+                    <span data-part="title" class="font-mono text-xs/5 font-medium group-data-skipped:line-through">{step.title}</span>
+                    <span data-part="sub" class="text-xs text-muted-foreground">{step.sub}</span>
                   </span>
-                  <span class="tag">{i === 0 ? "now" : ""}</span>
-                </li>
-              ))}
-            </ol>
-            <p class="caption" aria-live="polite">
-              <span class="caption-n">1/6</span>
-              <span class="caption-text">{first.captions[0]}</span>
-            </p>
-          </div>
-          <div class="code">
-            <Code lines={heroCode} />
-          </div>
+                  <span data-part="tag" class="shrink-0 text-xs font-medium text-muted-foreground group-data-active:text-accent group-data-done:text-green-700 group-data-failed:text-red-600 group-data-skipped:text-amber-600 dark:group-data-done:text-green-400">{i === 0 ? "now" : ""}</span>
+                </div>
+                {i < first.steps.length - 1 && <span data-part="link" aria-hidden="true" class="ml-6 block h-3 w-px bg-border data-done:bg-green-600 data-warn:bg-amber-500" />}
+              </li>
+            ))}
+          </ol>
+          <p aria-live="polite" class="mt-5 flex gap-3 text-sm/6">
+            <span data-part="step" class="w-7 shrink-0 font-medium text-accent tabular-nums">1/6</span>
+            <span data-part="caption">{first.captions[0]}</span>
+          </p>
+        </div>
+        <div class="min-w-0 bg-background">
+          <Code lines={heroCode} inset />
         </div>
       </div>
     </figure>
@@ -64,10 +69,13 @@ const [first] = runs;
 </section>
 
 <script>
-  import type { Run } from "./data";
+  import type { Run, Step } from "./data";
 
   const STEP_MS = 1300;
   const PHASES = 9; // six steps, the done caption, and a pause before it starts again
+  type State = "pending" | "active" | "done" | "failed" | "skipped";
+  const STATES: State[] = ["pending", "active", "done", "failed", "skipped"];
+  const MARKS: Partial<Record<State, string>> = { done: "✓", failed: "✕", skipped: "–" };
 
   const stage = document.querySelector<HTMLElement>("[data-stage]");
   const json = document.querySelector("[data-runs]")?.textContent;
@@ -75,14 +83,18 @@ const [first] = runs;
   if (stage && json) {
     const runs = JSON.parse(json) as Run[];
     const nodes = [...stage.querySelectorAll<HTMLElement>("[data-node]")];
-    const lines = [...stage.querySelectorAll<HTMLElement>(".line")];
+    const lines = [...stage.querySelectorAll<HTMLElement>("[data-step]")];
     const runButtons = [...stage.querySelectorAll<HTMLButtonElement>("[data-run]")];
-    const captionNumber = stage.querySelector<HTMLElement>(".caption-n")!;
-    const captionText = stage.querySelector<HTMLElement>(".caption-text")!;
+    const part = (root: ParentNode, name: string) => root.querySelector<HTMLElement>(`[data-part="${name}"]`);
     const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     let run = 0;
     let phase = still ? 6 : 0;
+
+    const stateOf = (step: Step, i: number, active: number): State => {
+      if (i < phase) return step.result === "fail" ? "failed" : step.result === "skip" ? "skipped" : "done";
+      return i === active ? "active" : "pending";
+    };
 
     const render = () => {
       const { steps, captions } = runs[run];
@@ -91,27 +103,28 @@ const [first] = runs;
 
       nodes.forEach((node, i) => {
         const step = steps[i];
-        const state = i < phase ? (step.result ?? "ok") : i === active ? "active" : "pending";
-        node.dataset.state = state;
-        node.dataset.link = i < phase ? (fails && i >= 2 ? "warn" : "ok") : "";
-        node.querySelector(".mark")!.textContent = { ok: "✓", fail: "✕", skip: "–" }[state as string] ?? String(i + 1);
-        node.querySelector(".title")!.textContent = step.title;
-        node.querySelector(".sub")!.textContent = step.sub;
-        node.querySelector(".tag")!.textContent = state === "pending" ? "" : state === "active" ? "now" : step.tag;
+        const state = stateOf(step, i, active);
+        for (const s of STATES) node.toggleAttribute(`data-${s}`, s === state);
+        part(node, "mark")!.textContent = MARKS[state] ?? String(i + 1);
+        part(node, "title")!.textContent = step.title;
+        part(node, "sub")!.textContent = step.sub;
+        part(node, "tag")!.textContent = state === "pending" ? "" : state === "active" ? "now" : step.tag;
+        const link = part(node, "link");
+        link?.toggleAttribute("data-done", i < phase && !(fails && i >= 2));
+        link?.toggleAttribute("data-warn", i < phase && fails && i >= 2);
       });
 
       for (const line of lines) {
-        const step = Number(line.dataset.step ?? 0);
-        const running = step > 0 && step === active + 1;
-        line.classList.toggle("is-running", running);
-        line.classList.toggle("is-failing", running && steps[step - 1].result === "fail");
-        line.classList.toggle("is-skipped", phase > 2 && steps[step - 1]?.result === "skip");
+        const n = Number(line.dataset.step);
+        const running = n === active + 1;
+        line.toggleAttribute("data-running", running);
+        line.toggleAttribute("data-failing", running && steps[n - 1].result === "fail");
+        line.toggleAttribute("data-skipped", phase > 2 && steps[n - 1].result === "skip");
       }
 
       const c = Math.min(phase, steps.length);
-      captionNumber.textContent = c < steps.length ? `${c + 1}/${steps.length}` : "✓";
-      captionText.textContent = captions[c];
-      captionText.getAnimations().forEach((a) => a.play());
+      part(stage, "step")!.textContent = c < steps.length ? `${c + 1}/${steps.length}` : "✓";
+      part(stage, "caption")!.textContent = captions[c];
     };
 
     const restart = () => {
@@ -139,7 +152,7 @@ const [first] = runs;
   }
 
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
-    const label = button.querySelector(".copy-label")!;
+    const label = button.querySelector('[data-part="copy"]')!;
     button.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(button.dataset.copy!);
@@ -150,298 +163,3 @@ const [first] = runs;
     });
   }
 </script>
-
-<style>
-  .hero {
-    padding-top: clamp(2.75rem, 7vh, 5rem);
-  }
-
-  .intro {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 1rem;
-    text-align: center;
-  }
-
-  h1 {
-    font-size: clamp(2.4rem, 6vw, 4.25rem);
-    line-height: 1.05;
-    letter-spacing: -0.03em;
-  }
-
-  .dim {
-    color: var(--blume-muted-foreground);
-  }
-
-  .lede {
-    max-width: 38rem;
-    font-size: clamp(1rem, 2vw, 1.2rem);
-    text-wrap: balance;
-  }
-
-  .actions {
-    margin-top: 0.5rem;
-  }
-
-  .install code {
-    padding: 0;
-    border: 0;
-    background: none;
-    font-family: var(--mono);
-    font-size: 0.8125rem;
-    font-weight: 500;
-  }
-
-  .copy-label {
-    color: var(--blume-muted-foreground);
-    font-size: 0.75rem;
-    font-weight: 500;
-  }
-
-  /* The stage */
-  .stage {
-    margin: 0;
-  }
-
-  .bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem 1rem;
-    padding: 0.75rem 1rem;
-    border-bottom: 1px solid var(--blume-border);
-  }
-
-  figcaption {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0.25rem 0.625rem;
-    font-size: 0.875rem;
-  }
-
-  figcaption strong {
-    font-weight: 650;
-  }
-
-  figcaption .muted {
-    font-size: 0.8125rem;
-  }
-
-  .controls {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem;
-  }
-
-  .replay {
-    padding: 0.35rem 0.6rem;
-    border: 0;
-    border-radius: 0.45rem;
-    background: transparent;
-    color: var(--accent);
-    font-size: 0.8125rem;
-    font-weight: 550;
-  }
-
-  .replay:hover {
-    background: var(--blume-muted);
-  }
-
-  .body {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
-  }
-
-  .flow {
-    min-width: 0;
-    padding: 1.25rem;
-    border-right: 1px solid var(--blume-border);
-  }
-
-  .code {
-    min-width: 0;
-    padding: 1.25rem 0;
-    background: var(--card);
-    --code-pad: 1.25rem;
-  }
-
-  .code :global(.line.is-running) {
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
-  }
-
-  .code :global(.line.is-failing) {
-    background: color-mix(in srgb, var(--bad) 10%, transparent);
-  }
-
-  .code :global(.line.is-skipped) {
-    opacity: 0.35;
-  }
-
-  /* The six steps, drawn like the docs' diagram nodes */
-  .nodes {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-  }
-
-  .node {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    padding: 0.625rem 0.75rem;
-    border: 1px solid var(--blume-border);
-    border-radius: 0.625rem;
-    background: var(--card);
-    box-shadow: var(--shadow);
-    transition: border-color 0.3s, box-shadow 0.3s, opacity 0.3s;
-  }
-
-  /* the line to the next step */
-  .node:not(:last-child)::after {
-    content: "";
-    position: absolute;
-    top: 100%;
-    left: calc(0.75rem + 0.6875rem - 0.5px);
-    width: 1px;
-    height: calc(0.75rem + 2px);
-    background: var(--blume-border);
-    transition: background-color 0.3s;
-  }
-
-  .node[data-link="ok"]::after {
-    background: var(--good);
-  }
-
-  .node[data-link="warn"]::after {
-    background: var(--warn);
-  }
-
-  .mark {
-    flex: none;
-    width: 1.375rem;
-    height: 1.375rem;
-    display: grid;
-    place-items: center;
-    border: 1px solid var(--blume-border);
-    border-radius: 50%;
-    color: var(--blume-muted-foreground);
-    font-size: 0.6875rem;
-    font-weight: 600;
-    transition: color 0.3s, border-color 0.3s, background-color 0.3s;
-  }
-
-  .text {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.125rem;
-  }
-
-  .title {
-    font-family: var(--mono);
-    font-size: 0.8125rem;
-    font-weight: 500;
-    overflow-wrap: anywhere;
-  }
-
-  .sub {
-    color: var(--blume-muted-foreground);
-    font-size: 0.75rem;
-    line-height: 1.4;
-  }
-
-  .tag {
-    flex: none;
-    color: var(--blume-muted-foreground);
-    font-size: 0.6875rem;
-    font-weight: 600;
-  }
-
-  .node[data-state="pending"] {
-    opacity: 0.5;
-    box-shadow: none;
-  }
-
-  .node[data-state="active"] {
-    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
-  }
-
-  .node[data-state="active"] .mark {
-    border-color: var(--accent);
-    background: var(--accent);
-    color: var(--blume-background);
-  }
-
-  .node[data-state="active"] .tag {
-    color: var(--accent);
-  }
-
-  .node[data-state="ok"] .mark {
-    border-color: color-mix(in srgb, var(--good) 40%, transparent);
-    background: color-mix(in srgb, var(--good) 12%, transparent);
-    color: var(--good);
-  }
-
-  .node[data-state="ok"] .tag {
-    color: var(--good);
-  }
-
-  .node[data-state="fail"] {
-    border-color: color-mix(in srgb, var(--bad) 50%, transparent);
-  }
-
-  .node[data-state="fail"] .mark {
-    border-color: var(--bad);
-    background: var(--bad);
-    color: #ffffff;
-  }
-
-  .node[data-state="fail"] .tag {
-    color: var(--bad);
-  }
-
-  .node[data-state="skip"] {
-    opacity: 0.55;
-    box-shadow: none;
-  }
-
-  .node[data-state="skip"] .title {
-    text-decoration: line-through;
-  }
-
-  .node[data-state="skip"] .tag {
-    color: var(--warn);
-  }
-
-  .caption {
-    min-height: 2.75rem;
-    display: flex;
-    align-items: baseline;
-    gap: 0.625rem;
-    margin-top: 1rem;
-    font-size: 0.875rem;
-    line-height: 1.5;
-  }
-
-  .caption-n {
-    flex: none;
-    color: var(--accent);
-    font-size: 0.75rem;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .caption-text {
-    animation: lsdk-fade 0.3s;
-  }
-</style>

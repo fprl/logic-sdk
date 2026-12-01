@@ -1,136 +1,43 @@
 ---
 // Built for agents: the skill that ships in the package, what TypeScript checks, and the CLI's three commands.
 import CheckList from "./CheckList.astro";
+import Section from "./Section.astro";
 import SectionHead from "./SectionHead.astro";
+import Segmented from "./Segmented.astro";
 import { cli, skillExcerpt, typedPoints } from "./data";
 ---
 
-<section id="cli">
-  <div class="wrap">
-    <SectionHead
-      eyebrow="Built for you and your agents"
-      title="One shape your agent can follow. A CLI that shows the whole app."
-      lede="Coding agents write better code when every module looks the same, and when they can see the whole app without reading every file."
-    />
-    <div class="columns">
-      <div class="side">
-        <div class="card">
-          <h3>A skill ships in the package</h3>
-          <p class="muted">The package includes <code>skills/logic-sdk/SKILL.md</code> for coding agents. It says where each piece goes.</p>
-          <pre class="snippet">{skillExcerpt}</pre>
-        </div>
-        <div class="card">
-          <h3>Checked by TypeScript</h3>
-          <CheckList items={typedPoints} />
-        </div>
+<Section id="cli">
+  <SectionHead
+    eyebrow="Built for you and your agents"
+    title="One shape your agent can follow. A CLI that shows the whole app."
+    lede="Coding agents write better code when every module looks the same, and when they can see the whole app without reading every file."
+  />
+  <div class="grid gap-4 lg:grid-cols-5">
+    <div class="flex min-w-0 flex-col gap-4 lg:col-span-2">
+      <div class="flex flex-col gap-3 rounded-2xl border border-border bg-background p-6">
+        <h3 class="font-semibold">A skill ships in the package</h3>
+        <p class="text-sm/6 text-muted-foreground">
+          The package includes <span class="font-mono text-xs text-foreground">skills/logic-sdk/SKILL.md</span> for coding agents. It says where each piece goes.
+        </p>
+        <pre class="m-0 overflow-x-auto rounded-xl border border-border bg-muted/40 p-4 font-mono text-xs/5">{skillExcerpt}</pre>
       </div>
-
-      <div class="panel terminal" data-tabs>
-        <div class="terminal-bar">
-          <div class="segmented" role="tablist" aria-label="CLI commands">
-            {cli.map((c, i) => <button type="button" role="tab" data-tab={i} aria-selected={String(i === 0)}>{c.label}</button>)}
-          </div>
-        </div>
-        {cli.map((c, i) => (
-          <div class="output" role="tabpanel" data-panel={i} hidden={i !== 0}>
-            <pre><span class="prompt">examples/bookings $</span> {c.cmd}{"\n\n"}{c.out}</pre>
-            <p class="note">{c.note}</p>
-          </div>
-        ))}
+      <div class="flex flex-1 flex-col gap-3 rounded-2xl border border-border bg-background p-6">
+        <h3 class="font-semibold">Checked by TypeScript</h3>
+        <CheckList items={typedPoints} />
       </div>
     </div>
+
+    <div data-tabs class="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-background lg:col-span-3">
+      <div class="border-b border-border bg-muted/40 px-3 py-2.5">
+        <Segmented label="CLI commands" items={cli.map((c) => c.label)} mono />
+      </div>
+      {cli.map((c, i) => (
+        <div role="tabpanel" data-panel={i} hidden={i !== 0} class="flex flex-1 flex-col">
+          <pre class="m-0 flex-1 overflow-x-auto p-5 font-mono text-xs/5"><span class="text-muted-foreground">examples/bookings $</span> {c.cmd}{"\n\n"}{c.out}</pre>
+          <p class="border-t border-border px-5 py-3 text-sm text-muted-foreground">{c.note}</p>
+        </div>
+      ))}
+    </div>
   </div>
-</section>
-
-<style>
-  .columns {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 1rem;
-  }
-
-  @media (min-width: 60rem) {
-    .columns {
-      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-    }
-  }
-
-  .side {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
-  }
-
-  .card {
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-  }
-
-  .card:last-child {
-    flex: 1;
-  }
-
-  .card p {
-    font-size: 0.875rem;
-    line-height: 1.5;
-  }
-
-  .card p code {
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--blume-foreground);
-    font-family: var(--mono);
-    font-size: 0.8125rem;
-  }
-
-  pre {
-    margin: 0;
-    overflow-x: auto;
-    font-family: var(--mono);
-    font-size: 0.75rem;
-    line-height: 1.6;
-  }
-
-  .terminal {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .terminal-bar {
-    padding: 0.625rem 0.75rem;
-    border-bottom: 1px solid var(--blume-border);
-  }
-
-  .terminal-bar .segmented button {
-    font-family: var(--mono);
-    font-size: 0.75rem;
-  }
-
-  .output {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    background: var(--card);
-  }
-
-  .output pre {
-    flex: 1;
-    padding: 1rem 1.25rem;
-    font-size: 0.6875rem;
-    line-height: 1.65;
-  }
-
-  .prompt {
-    color: var(--blume-muted-foreground);
-  }
-
-  .note {
-    padding: 0.75rem 1.25rem;
-    border-top: 1px solid var(--blume-border);
-    color: var(--blume-muted-foreground);
-    font-size: 0.8125rem;
-  }
-</style>
+</Section>
