@@ -1,90 +1,70 @@
 ---
 title: Events
-description: Emitted inside a mutation, delivered to listeners only after commit.
+description: A mutation emits an event, and its listeners run after commit.
 ---
 
-```ts
-// bookings/events.ts
-export const confirmed = event({
-  payload: z.object({ bookingId: z.uuid() }),
+An event records something that happened in a mutation so listeners can react to it.
+
+<Diagram caption="The registry prepares listener jobs in the transaction and delivers them only after commit.">
+  <Flow>
+    <Node title="Mutation" subtitle="Changes the app's data" />
+    <Arrow n={1} label="emit" />
+    <Node title="Event" subtitle="Holds a payload snapshot" />
+    <Arrow n={2} label="prepare" />
+    <Node title="Job" subtitle="One per matching listener" />
+    <Arrow n={3} label="after commit" />
+    <Node title="Listener" subtitle="Runs with its scope" tone="accent" />
+  </Flow>
+</Diagram>
+
+```ts twoslash
+import { init } from "logic-sdk";
+import { z } from "zod";
+
+type Scope = { actor: string | null };
+type Services = { mailer: { sendConfirmation: (id: string) => Promise<void> } };
+const { event, mutation, listener } = init<{ scope: Scope; services: Services }>();
+// ---cut---
+export const confirmed = event({ payload: z.object({ bookingId: z.uuid() }) });
+
+export const confirm = mutation({
+  input: confirmed.payload,
+  async handler(ctx, { bookingId }) {
+    ctx.emit(confirmed, { bookingId });
+  },
 });
 
-// bookings/mutations.ts, inside a mutation
-ctx.emit(confirmed, { bookingId });
-
-// tasks/listeners.ts
-/** Create the handover task and email the guest */
-export const prepareStay = listener({
-  event: () => bookings.confirmed,
-  async handler(ctx, payload) {
-    await ctx.run(tasks.create, { bookingId: payload.bookingId, title: "Prepare the house" });
-    await ctx.services.mailer.send(...);
+export const sendConfirmation = listener({
+  event: () => confirmed,
+  async handler(ctx, { bookingId }) {
+    await ctx.services.mailer.sendConfirmation(bookingId);
   },
 });
 ```
 
-- **Delivered only after commit.** A rolled-back mutation emits nothing.
-- **Each listener runs like an action**, so every mutation it runs commits on its own.
-- **A failing listener never fails the caller.** The error goes to `onError`. In tests it does fail the caller: see [Testing](/docs/testing#jobs-in-tests).
-- **`event` is a thunk** (`() => bookings.confirmed`), so two modules can import each other's index without an import-cycle crash.
-- **What you emit is what's delivered.** `emit` takes a snapshot of the payload.
-- **`emit` returns the event it queued:** `{ id, name, payload, occurredAt }`, the same `id` its listeners see as `ctx.event.id`. A row that must commit with the change (a timeline, an audit trail) can carry it, and a listener finds that row by `ctx.event.id`:
+- **Emit (1).** Pass plain JSON. `ctx.emit` takes a snapshot that the registry validates before commit.
+- **Prepare (2).** The registry makes a job per matching listener. See [`when`](/docs/concepts/jobs#listener-options).
+- **Deliver (3).** After commit, the listener gets the parsed payload. Each mutation it runs has its own transaction.
+- **Registration.** Export both definitions. Use `event: () => confirmed` to defer the reference.
+- **Idempotency.** Record processed `ctx.event.id` values per listener. All listeners of one event share its ID.
+- **Failures.** Production reports listener failures to `onError`. The call still succeeds. Inline tests make it throw.
 
-  ```ts
-  const event = ctx.emit(commented, { taskId: task.id, commentId: comment.id });
-  await ctx.run(timeline.add, { eventId: event.id, name: event.name, taskId: task.id });
-  ```
-- **A row that stores what `emit` returned is typed `EventOf<typeof registry>`:** `{ name, payload }`, by name, so a `switch (row.name)` types each payload. Rows aren't checked when read: a payload you change later, old rows are yours to upgrade.
-- **To check a stored row instead, reuse the event's own schema.** `event.payload` is the schema as you wrote it, so a union of the events a screen shows needs no copies and no cast:
+## Event records
 
-  ```ts
-  const shown = z.discriminatedUnion("name", [
-    z.object({ name: z.literal("tasks.escalated"), data: tasks.escalated.payload }),
-    z.object({ name: z.literal("tasks.waited"), data: tasks.waited.payload }),
-  ]);
-  ```
-- **Listeners must be idempotent.** They may run again; `ctx.event.id` is the key to dedupe on, in a record of that listener's own: two listeners of one event share its id, so a shared record would make one skip the other.
-- **Listeners run with the emitter's scope.** Have them run internal functions, not published ones. See [Authorization](/docs/concepts/authorization#nested-calls-and-listeners).
+`ctx.emit` returns `{ id, name, payload, occurredAt }`. Save the ID in the mutation to match a row to the event.
+
+`EventOf<typeof registry>` uses unparsed payload types. Reuse the event's `payload` schema to check stored rows. Upgrade old payloads in your app.
 
 ## Serverless
 
-On serverless platforms, give the registry `waitUntil` so the response returns right after commit and listeners finish afterwards. Without it, `run` waits for the listeners, which is what you want in tests and long-lived servers.
+Set `waitUntil` on the registry to continue delivery after the response. See [Frameworks](/docs/guides/frameworks).
 
-**Next.js:** create the registry once, and hand delivery to `after`:
+## Durability and loops
 
-```ts
-import { after } from "next/server";
+Use a [durable adapter](/docs/reference/adapters) to keep jobs if the process crashes after commit.
 
-export const registry = createRegistry({
-  modules,
-  database: { adapter: database },
-  waitUntil: (p) => after(() => p),
-});
-```
+`jobs.maxEventDepth` defaults to eight hops. Events and due-now calls count. Delayed calls start a new chain. The registry reports and skips work past the limit.
 
-**Cloudflare Workers:** with Hyperdrive, the database client is per request, so the registry is too. Take `waitUntil` from the execution context:
+## See also
 
-```ts
-export default {
-  async fetch(request, env, ctx) {
-    // Hyperdrive pools connections: a client per request is the recommended setup
-    const sql = postgres(env.HYPERDRIVE.connectionString, { max: 5 });
-    const registry = createRegistry({
-      modules,
-      database: { adapter: drizzleAdapter(drizzle({ client: sql })) },
-      waitUntil: (p) => ctx.waitUntil(p),
-    });
-    ...
-  },
-};
-```
-
-**Node:** create the registry once, with no `waitUntil`. A request waits for its listeners. To answer first, run [`work(registry)`](/docs/concepts/jobs#workers-on-node) with the [database queue](/docs/adapters/drizzle#database-queue).
-
-## Loops
-
-A listener whose mutation emits the event it listens to would loop forever. Delivery stops after **8** hops (`jobs: { maxEventDepth }`) and the loop is reported to `onError`. Real chains are 2 or 3 hops. A call `ctx.schedule` runs right away is a hop too, so a function that schedules itself with no delay stops the same way; one that waits starts a new chain.
-
-## Durability
-
-By default, a crash between commit and delivery loses listeners. When that matters, use a stored adapter: see [Jobs](/docs/concepts/jobs).
+[Transactions](/docs/concepts/transactions), [Jobs](/docs/concepts/jobs), [Testing](/docs/guides/testing)

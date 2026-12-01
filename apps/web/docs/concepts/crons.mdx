@@ -1,142 +1,68 @@
 ---
 title: Crons
-description: Work on a schedule, declared in code like a listener, the same on Node, Cloudflare and Vercel.
+description: Crons match the clock and run across servers.
 ---
 
-```ts
-// orders/crons.ts
-/** Weekday mornings, email staff how many orders wait to ship */
-export const sendDigest = cron({
-  schedule: "0 8 * * MON-FRI",             // weekdays at 8:00
-  timezone: "Europe/Madrid",               // optional, default UTC
-  scope: { kind: "system", job: "orders.sendDigest", actor: null }, // who it runs as: your scope, a cron has no caller
+A cron defines work on a schedule.
+
+<Diagram caption="The jobs table queues one run per due cron and minute across servers.">
+  <Flow>
+    <Node title="tick" subtitle="Receives the scheduled minute" />
+    <Arrow n={1} />
+    <Node title="Crons" subtitle="Match schedules to time" />
+    <Arrow n={2} />
+    <Node title="Job" subtitle="One per due cron" tone="accent" />
+  </Flow>
+</Diagram>
+
+```ts twoslash
+import { init } from "logic-sdk";
+
+const { cron, query } = init<{ scope: { kind: "system"; job: string; actor: null } }>();
+const list = query({ async handler() { return ["Prepare keys"]; } });
+declare function sendDigest(tasks: string[]): Promise<void>;
+// ---cut---
+export const sendTaskDigest = cron({
+  schedule: "0 8 * * MON-FRI",
+  timezone: "Europe/Madrid",
+  scope: { kind: "system", job: "tasks.sendTaskDigest", actor: null },
   async handler(ctx) {
-    const waiting = await ctx.run(toShip); // checks toShip's policy against that scope
-    if (waiting > 0) await ctx.services.mailer.send({ to: "staff", subject: `${waiting} orders to ship` });
+    await sendDigest(await ctx.run(list));
   },
 });
 ```
 
-- **A listener reacts to an event; a cron reacts to the clock.** Its `handler` gets an action's ctx. Define it with the `cron` that `init()` returns, and export it from its module, like a listener.
-- **Named after its work,** like a listener: `sendDigest`, not `morningDigest`. A cron that runs shared work (a function something else also calls) is named for when it runs: `export const nightly = cron({ …, handler: (ctx) => ctx.run(reports.rebuild) })`.
-- **What it runs checks its policy.** Every `ctx.run` checks the function's `authorize` against the cron's scope, as in a listener, so the work keeps its policy, validation and tracing.
-- **`scope` is required:** policies and data helpers read `ctx.scope`, and a cron has no caller to take it from. Use a [system scope](/docs/concepts/scope#the-system), a variant of your own `Scope` like `{ kind: "system", job: "orders.sendDigest", actor: null }`, not a fake user, and grant it in policies (`staffOrSystem`). In the handler, `ctx.scope` is typed as the scope you declared.
-- **`ctx.cron`** says which run this is: `id`, `scheduledAt` (the minute it's for, even when it runs late or again: which day a digest covers) and `attempt`.
-- **`attempts`** works like a listener's: default 1. A retry runs the whole handler again, so make it idempotent, like a listener. Work that must be all or nothing goes in one `ctx.run(mutation)`; each mutation it runs commits on its own, so a `try`/`catch` per row lets one row fail without the rest.
-- **`meta`** works like a listener's: `wrap` and plugins see the run as `kind: "cron"`.
-- **Its `scope` comes from your code on every run.** It's never stored, so `jobs.scope` doesn't apply to the cron itself. What it emits or schedules is stored as usual, so a [system scope](/docs/concepts/scope#the-system) must survive your `store` and `load`.
+- **Match (1).** `registry.jobs.tick(at)` selects crons due that minute. It defaults to the registry clock. Missed minutes stay missed.
+- **Queue (2).** Export each cron. The tick queues job ID `<cron id>@<minute>`.
+- **Scope.** Declare a system scope. Each `ctx.run` checks policy. The cron reads its scope from code. Follow-up jobs use `jobs.scope`.
+- **Context.** `ctx.cron` contains the ID, scheduled minute, and attempt. Retries keep the minute. Hooks see `kind: "cron"` and `meta`.
+- **Failure.** A retry repeats the handler. Make it idempotent. Put changes that must commit together in one mutation. The `failed` handler receives `ctx.cron`.
 
-## Ticking
+## Ticks and duplicate runs
 
-Your crons live in code. Something calls `registry.jobs.tick()`, which runs every cron due in that minute:
+Use [Node](/docs/guides/node) or [Cloudflare](/docs/guides/cloudflare). On other hosts, schedule `tick(at)` each minute and sweep stored jobs.
 
-**Node:** the [worker](/docs/concepts/jobs#workers-on-node) is the trigger: it ticks your crons and runs your jobs in one process:
+Migrate `cronRunsTable` alongside `jobsTable`. The table keeps tick records for one day to deduplicate runs. Without it, duplicate ticks queue duplicate runs. Runs from different minutes can overlap.
 
-```ts
-import { work } from "logic-sdk/node";
+## Schedule syntax
 
-const stop = work(registry); // ticks every minute, and runs the jobs that are due
-process.on("SIGTERM", async () => {
-  await stop(); // waits for the running jobs and ticks, 30 s at most: { timeout }
-  process.exit(0);
-});
-```
+Use minute, hour, day of month, month, and day of week. Use lists, ranges, steps, and names like `JAN` and `MON`. Sunday is `0` or `7`. If both day fields are restricted, either can match. The parser rejects seconds, aliases, `L`, `W`, and `#`.
 
-- **It ticks on the minute, without waiting for the last,** so a slow cron doesn't hold back the next.
-- **Ticks don't pile up:** with ten still running (stuck on an unreachable database, or ten slow crons overlapping), the next minute is skipped and reported to `onError`, so a backlog of stale minutes doesn't all run when the database comes back.
+Use an IANA `timezone`. The default is UTC. A skipped local minute never matches. A repeated local minute matches twice.
 
-**Cloudflare:** `"* * * * *"` for all of them, or one trigger per cron. Cloudflare numbers weekdays 1 = Sunday (we use classic cron's 1 = Monday), so write weekdays as names, in your code and in the trigger:
-
-```jsonc
-// wrangler.jsonc
-{ "triggers": { "crons": ["0 9 * * MON", "0 18 * * FRI"] } }
-```
+## Manual runs and tests
 
 ```ts
-async scheduled(controller, env, ctx) {
-  await handleScheduled(makeRegistry(env, ctx), controller); // tick at the trigger's time, then sweep
-}
+await registry.jobs.invoke(tasks.sendTaskDigest);
+await t.jobs.tick("2026-12-01T07:00:00Z");
 ```
 
-**Vercel:** a schedule per cron, or one every minute, all calling the same route:
+- **Manual run.** Pass a registered cron or ID to `invoke` and use `{ at }` to pick a minute. The normal tick stays in place. Handoff errors reach the caller.
+- **Tick test.** `t.jobs.tick(at)` runs due crons inline and throws on failure. Omit `at` to use the test clock.
+- **One cron.** `t.jobs.perform(tasks.sendTaskDigest, { at })` runs it regardless of schedule.
 
-```json
-{
-  "schedules": {
-    "weekly-report": { "schedule": "0 9 * * 1", "path": "/api/tick" },
-    "friday-digest": { "schedule": "0 18 * * 5", "path": "/api/tick" }
-  }
-}
-```
+## See also
 
-```ts
-// app/api/tick/route.ts
-export async function POST(request: Request) {
-  const secret = process.env.CRON_SECRET;
-  // without the first check, an unset secret would let `Bearer undefined` in
-  if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`) {
-    return new Response("Unauthorized", { status: 401 });
-  }
-  const at = request.headers.get("ce-vssscheduledat"); // the scheduled time, without jitter
-  await registry.jobs.tick(at ? new Date(at) : undefined);
-  await registry.jobs.sweep();
-  return new Response(null, { status: 204 });
-}
-```
-
-- **A trigger only says when to tick;** `tick` matches the time, not which trigger fired. So one trigger per cron and one every minute both work.
-- **With `databaseQueue`, keep a regular trigger.** Retries, delayed jobs and crash leftovers wait for a sweep. That trigger also ticks your crons.
-- **Every minute never needs touching:** one `* * * * *` trigger covers every cron you add.
-- **One trigger per cron calls less,** but keep the lists in step: a cron with no trigger never runs, and nothing can tell you, since logic-sdk doesn't read `wrangler.jsonc` or `vercel.json`.
-- **The platform's own limits apply:**
-  - Cloudflare's triggers are UTC, so a cron with a `timezone` needs a trigger that covers it: every minute, or every hour when its time falls on the hour in UTC too (Madrid yes, India's half-hour offset no).
-  - Vercel refuses names in its schedules, and a day-of-month together with a day-of-week, so copy those crons as numbers or use one every-minute schedule. On Hobby, a schedule runs at most once every 15 minutes.
-
-## Once, on several servers
-
-**`databaseQueue` and `outbox` run a cron once when several servers tick it.** With `inProcess()`, each server runs it. `cloudflareQueue` alone runs it once per tick: a trigger delivered twice runs it twice.
-
-Each tick is a job with the id `<cron id>@<minute>`, through your [jobs adapter](/docs/concepts/jobs):
-
-- **With `databaseQueue` or `outbox`, re-export the runs table** next to the jobs table:
-
-```ts
-// db/schema.ts
-export { jobsTable, cronRunsTable } from "logic-sdk/drizzle/pg";
-```
-
-- **`inProcess()` is fine for one server,** or for a platform trigger. Use `databaseQueue` for more.
-- **Failures** are the same as a listener's: retried while `attempts` are left, kept as `failed` by `databaseQueue`, `outbox` or a `failedJobs` store, reported to `onError` with the cron's id.
-
-## Schedules
-
-Five fields, `minute hour day-of-month month day-of-week`: lists, ranges and steps (`1,15`, `9-17`, `*/5`, `1-30/5`), names (`JAN`, `MON`) and `7` for Sunday. When both day fields are set (`0 0 13 * 5`), either one matching is enough, like classic cron.
-
-- **Not supported:** seconds, `@daily`-style aliases, and `L`, `W`, `#`. `createRegistry` fails with what to write instead.
-- **Time zones:** an IANA name, matched on the clock there. A time skipped when clocks go forward doesn't run that day, and one that happens twice when they go back runs twice. Avoid 1:00 to 3:00 in a time zone with DST, or use UTC.
-- **A tick runs what's due now.** A minute nobody ticked (the server was down, a deploy) is skipped, not caught up. Rerun one with `invoke` (below). Runs may overlap.
-
-## Running one now
-
-```ts
-await registry.jobs.invoke(orders.sendDigest);                                          // now, from a staff button
-await registry.jobs.invoke("orders.sendDigest", { at: new Date("2026-11-24T07:00Z") }); // a minute a deploy missed, from a script
-```
-
-- **Through your jobs adapter, like a tick,** with the cron's scope and `attempts`. Its schedule and the next tick don't change.
-- **Its own job id,** `orders.sendDigest@20261124T0700Z-<uuid>`, so the real tick for that minute still runs, and so does a second invoke. It resolves the id; a failure is kept under it, for `failed`, `retry` and `forget` ([Jobs](/docs/concepts/jobs#failed-jobs-and-running-a-cron-now)).
-- **`at` is the minute the run is for,** what the handler reads as `ctx.cron.scheduledAt`. Default now. It isn't checked against the schedule.
-- **The cron, or its id** from a script: an id that isn't registered throws, naming the ones that are.
-- **Unlike a tick, it throws when the hand-off fails** (a queue that's down), so whoever pressed the button sees it.
-- **Outside your functions:** guard the route that calls it, like any operator action.
-
-## Testing
-
-```ts
-test("weekday mornings, staff get a digest", async () => {
-  await t.jobs.tick("2026-12-01T07:00:00Z"); // 8:00 in Madrid, a Tuesday
-  expect(mailer.sent).toHaveLength(1);
-});
-```
-
-`t.jobs.tick(at)` runs the crons due at that minute, here and now, and throws a failure. Without `at` it uses the test's `now`. To run one cron, due or not, use `t.jobs.perform(orders.sendDigest, { at })`: it runs as the cron's own scope, for that minute.
+- [Jobs](/docs/concepts/jobs)
+- [Adapters](/docs/reference/adapters)
+- [Testing](/docs/guides/testing)

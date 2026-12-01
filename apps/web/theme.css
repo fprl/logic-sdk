@@ -1,0 +1,25 @@
+:root {
+  --blume-font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, "Segoe UI", Roboto, sans-serif;
+  --blume-font-display: var(--blume-font-body);
+  --blume-foreground: #171717;
+  --blume-muted: #f5f5f5;
+  --blume-muted-foreground: #626262;
+  --blume-border: #e5e5e5;
+  --blume-code-background: #f6f6f6;
+}
+
+:root[data-theme="dark"] {
+  --blume-foreground: #ededed;
+  --blume-muted: #171717;
+  --blume-muted-foreground: #a3a3a3;
+  --blume-border: #292929;
+  --blume-code-background: #111111;
+}
+
+/* Glossary: a compact dictionary, one row per term */
+.glossary { display: grid; grid-template-columns: minmax(8rem, 11rem) 1fr; margin: 0.5rem 0 2rem; }
+.glossary > dt, .glossary > dd { margin: 0 !important; padding: 0.55rem 0; border-top: 1px solid var(--blume-border, rgba(127,127,127,0.18)); line-height: 1.5; align-self: stretch; }
+.glossary > dt { font-weight: 600; scroll-margin-top: 5rem; padding-right: 1.5rem; }
+.glossary > dd { color: var(--blume-muted-foreground, inherit); }
+.glossary > dd > p { margin: 0 !important; }
+@media (max-width: 560px) { .glossary { grid-template-columns: 1fr; } .glossary > dd { border-top: 0; padding-top: 0; } }

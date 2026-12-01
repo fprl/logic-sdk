@@ -1,184 +1,70 @@
 ---
 title: Authorization
-description: Who you are, what you can see, what you may do. Three steps, one place for each.
+description: Policies control who may run a function, and record rules control what they may do.
 ---
 
-Every call answers three questions, in this order, each in one place:
+Authorization checks the scope before the handler runs and checks record access inside the handler.
 
-| Question | Where it's answered | Fails with |
-|---|---|---|
-| **Who are you?** | The [scope](/docs/concepts/scope), built at the entry | `unauthenticated` (401), only on session-only mounts |
-| **What can you see?** | Account-scoped loading in `data.ts` | `not_found` (404) |
-| **What may you do?** | `authorize` for the function, `can*` for the record | `forbidden` (403) |
+<Diagram caption="To publish a function through oRPC or AI, give it an authorize policy that returns true for allowed calls.">
+  <Flow>
+    <Node title="Call" subtitle="Supplies the current scope" />
+    <Fan>
+      <Node slot="from" title="authorize" subtitle="Checks only the scope" tone="accent" />
+      <Node title="handler" subtitle="True allows the call" />
+      <Node title="forbidden" subtitle="Policy returns another value" tone="muted" />
+    </Fan>
+  </Flow>
+</Diagram>
+
+```ts twoslash
+import { init } from "logic-sdk";
+
+type Member = { actor: { id: string } };
+type Scope = Member | { actor: null };
+const { query } = init<{ scope: Scope }>();
+// ---cut---
+const member = (scope: Scope): scope is Member => scope.actor !== null;
+
+/** Read the current member's ID. */
+export const memberId = query({
+  authorize: member,
+  async handler(ctx) {
+    return ctx.scope.actor.id;
+  },
+});
+```
 
 ## Policies
 
-A policy is a plain, sync function over the scope. Write them once, in `policies.ts`, as type guards:
+- **Timing.** The policy runs on every call, including nested calls, before input validation or a new transaction.
+- **Access (1).** Return exactly `true` to allow the call to proceed. A type guard narrows `ctx.scope` in the handler.
+- **Denial (2).** Every other return value gives `forbidden`, including a Promise. Policies are synchronous and read only the scope.
 
-```ts
-// src/policies.ts
-export type Actor = { id: string; role: "guest" | "agent" | "owner" | "admin" };
-type Base = { accountId: string; locale: string };
+## Publishing
 
-export type SignedOutScope = Base & { actor: null };
-export type MemberScope = Base & { actor: Actor };
-export type StaffScope = Base & { actor: Actor & { role: "agent" | "owner" | "admin" } };
-export type AdminScope = Base & { actor: Actor & { role: "admin" } };
-export type SystemScope = { kind: "system"; job: string; actor: null; accountId?: string }; // see Scope
-// Signed in or not: a union, so guards can narrow it
-export type Scope = SignedOutScope | MemberScope | SystemScope;
-
-export const anyone = () => true;
-export const member = (s: Scope): s is MemberScope => s.actor !== null;
-export const staff = (s: Scope): s is StaffScope => s.actor !== null && s.actor.role !== "guest";
-export const admin = (s: Scope): s is AdminScope => s.actor?.role === "admin";
-```
-
-A union lets guards narrow `ctx.scope`. Write `s is ...` on each guard that looks inside the actor (`staff`, `admin`). Inside `handler`, `ctx.scope` has the narrowed type.
-
-## `authorize`: who may call the function
-
-```ts
-/** Block dates on a property's calendar */
-export const block = mutation({
-  input: BlockInput,
-  authorize: member,
-
-  async handler(ctx, input) {
-    // No null check: member guarantees an actor
-    const blockedBy = ctx.scope.actor.id;
-    ...
-  },
-});
-```
-
-- **Runs on every call**: from HTTP, from an agent, from another function, from your own job. Nested calls too.
-- **Runs first**, before input validation, before any transaction opens.
-- **Must return exactly `true`.** Anything else is `forbidden` (403), even when nobody is signed in.
-- **Sync, and reads only the scope.** No database, no input. An async policy is a type error. At runtime its Promise is `forbidden`.
-
-## Publishing: your routes, not a flag
-
-A function is published by passing it to an integration (your oRPC router, an AI tool) or by calling it from your own route. That list is your API surface, in one file you review:
-
-```ts
-// src/rpc.ts
-export const router = {
-  bookings: { cancel: toORPCProcedure(bookings.cancel), list: toORPCProcedure(bookings.list) },
-};
-```
-
-Integrations need `authorize`. Everyone is a decision too: `authorize: anyone`. Without one, `toORPCProcedure` and `toAITool` are a type error, and throw if a cast gets through. Add an [`output`](/docs/concepts/output) too: it decides what leaves.
-
-Nothing is reachable until you list it.
+Set `authorize` on every published function, including functions reachable from routes or Server Actions. AI and oRPC check it at build time and runtime. To allow anyone, use a policy that returns `true`. Set an [output schema](/docs/concepts/output).
 
 ## Internal functions
 
-A function you don't publish is internal: other functions `run` it, and your own server code (jobs, webhooks, scripts) calls it with `caller.run`. `authorize` is optional there, and still runs if you set it. Internal is not the same as [private](/docs/concepts/functions#private-functions): a private function is one its module's index doesn't export.
+Keep [internal functions](/docs/concepts/functions#private-functions) off the public API. Their policies still apply.
 
 ### Callbacks from other libraries
 
-An auth library's "send the reset email", a payment provider's webhook: nobody is signed in, and what proves the call is the library's token or the provider's signature. Check that proof where the callback arrives, then run an internal function with your signed-out scope and the identity as input:
+For signed-out webhooks and authentication callbacks, see [Callbacks](/docs/guides/callbacks).
+
+## Record rules (`can*`)
+
+Load through a helper that filters by `ctx.scope.accountId`. For a missing or out-of-account record, throw `ctx.error.notFound()`. Apply the same account filter to writes.
 
 ```ts
-// the auth library calls this with the user and a link it signed
-onResetPassword: ({ user, url }) => registry.as(signedOut).run(accounts.requestReset, { userId: user.id, url }),
+const booking = await findBooking(ctx, input.bookingId);
+if (!canCancel(ctx.scope.actor, booking)) throw ctx.error.deny();
 ```
 
-The function owns the effect: it emits, and a listener sends the email after commit, so the response doesn't wait on it (or tell, by its timing, whether the address exists). Never a system scope: a request doesn't build one.
+Make `canCancel` a synchronous predicate. Use it in list queries for UI flags such as `can.cancel`, and check it again in the mutation.
 
-## Record rules: `can*`
+If a rule must hold at commit, put it in the write's `WHERE` clause or re-select the row `FOR UPDATE` and check again.
 
-`authorize` can't see the booking, so "only its creator or an admin may cancel it" goes in `handler`, after loading the record. Two steps:
+## See also
 
-1. **Load through an account-scoped helper.** It filters by `ctx.scope.accountId` and throws `notFound`, so another account's id is a 404, never a 403 that confirms it exists.
-2. **Ask a sync predicate named `can*`.** `false` is `ctx.error.deny()`, a 403.
-
-```ts
-// src/bookings/data.ts
-export const canCancel = (actor: Actor, booking: BookingRow) =>
-  actor.role === "admin" || booking.createdBy === actor.id;
-
-// src/bookings/mutations.ts
-async handler(ctx, input) {
-  const booking = await findBooking(ctx, input.bookingId); // other accounts: 404
-  if (!canCancel(ctx.scope.actor, booking)) throw ctx.error.deny(); // 403
-  ...
-}
-```
-
-The same predicate feeds your UI, so the button and the rule never disagree:
-
-```ts
-/** List the account's bookings */
-export const list = query({
-  output: z.array(Booking.extend({ can: z.object({ cancel: z.boolean() }) })),
-  authorize: member,
-
-  async handler(ctx) {
-    const rows = await listBookings(ctx);
-    return rows.map((b) => ({ ...b, can: { cancel: canCancel(ctx.scope.actor, b) } }));
-  },
-});
-```
-
-`logic-sdk show bookings.cancel` lists the predicates a function calls under `checks:`, next to its policy.
-
-## Nested calls and listeners
-
-- **Nested calls keep the scope**, and each callee's `authorize` runs against it.
-- **Listeners run with the emitter's scope.** A booking confirmed by a guest reaches `tasks.prepareStay` as that guest. A listener for work that belongs to the account declares its own [`scope`](/docs/concepts/jobs#running-as-the-account-scope).
-- So **listeners and jobs run internal functions**, which carry no `authorize` or one that fits the job. Keep published functions thin: check, then `run` the internal function that does the work.
-- **Acting as someone else on purpose** is a scope change for one call, and every check inside it sees the new one. `logic-sdk show` lists it on that run: `tasks.create (scope: kind, job, actor, accountId)`.
-
-```ts
-await ctx.run(tasks.create, { bookingId, title: "Prepare the house" }, {
-  scope: { kind: "system", job: "tasks.prepareStay", actor: null, accountId: ctx.scope.accountId },
-});
-```
-
-## `authorize` and `scope`: who may call, and who runs
-
-Something calls a query, mutation or action, so the function says who **may call** it: `authorize`. Nothing calls a request, a cron or a listener. They start the work, so they say who **runs**: a scope.
-
-```mermaid
-flowchart LR
-  R["Request: registry.as(scope)"] --> F["query, mutation, action: authorize checks the scope"]
-  C["Cron: scope"] --> F
-  L["Listener: the emitter's scope, or scope(p)"] --> F
-  F --> X["ctx.run(fn, input, { scope }): for one call"]
-```
-
-| | Something calls it? | It declares |
-|---|---|---|
-| Query, mutation, action | Yes: a request, a handler, an AI tool | `authorize`: who may call it |
-| Cron | No: the clock starts it | `scope`: who runs |
-| Listener | No: an event starts it | The emitter's scope, or its own [`scope`](/docs/concepts/jobs#running-as-the-account-scope) |
-
-A function never declares a scope. A mutation that always ran as the system would give the system's rights to every caller. To change who runs, change it at the call: `ctx.run(fn, input, { scope })`.
-
-## Recipes
-
-**A rule that must hold at commit**, not just when you checked, goes into the write itself. Put it in the `WHERE`:
-
-```ts
-const [updated] = await ctx.db
-  .update(bookings)
-  .set({ status: "cancelled" })
-  .where(and(eq(bookings.id, booking.id), eq(bookings.status, "pending")))
-  .returning();
-
-if (!updated) throw ctx.error(noLongerPending); // error({ kind: "conflict" })
-```
-
-Or re-select the row `FOR UPDATE`, so concurrent writers wait, then check:
-
-```ts
-const [row] = await ctx.db
-  .select()
-  .from(bookings)
-  .where(and(eq(bookings.accountId, ctx.scope.accountId), eq(bookings.id, bookingId)))
-  .for("update");
-```
-
-**Tenancy is yours.** The library guarantees the scope reaches every function and helper. Filtering by `ctx.scope.accountId`, reads and writes, is your helpers' job.
+[Scope](/docs/concepts/scope), [Functions](/docs/concepts/functions), [Errors](/docs/concepts/errors)

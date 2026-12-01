@@ -1,132 +1,53 @@
 ---
 title: Transactions
-description: One transaction per mutation, safe nesting, and retries when a transaction loses a race.
+description: A mutation and its nested mutations commit or roll back together.
 ---
 
-## One transaction per mutation
+A transaction groups the writes of a mutation into one commit.
 
-A top-level mutation opens a transaction. Every mutation it runs joins that same transaction, across modules:
+<Diagram caption="A top-level mutation and its nested mutations share one transaction and one outcome.">
+  <Fan>
+    <Node slot="from" title="Transaction" subtitle="Starts with one mutation" tone="accent">
+      <Check>Nested mutations join</Check>
+      <Check>Nested queries read its state</Check>
+    </Node>
+    <Node title="Commit" subtitle="Events go to listeners" />
+    <Node title="Roll back" subtitle="Discards writes and events" tone="muted" />
+  </Fan>
+</Diagram>
 
 ```ts
 async handler(ctx, input) {
   const booking = await findBooking(ctx, input.bookingId);
-
-  // Joins this transaction
   await ctx.run(availability.hold, rangeOf(booking));
-
-  // If this throws, the hold above rolls back too
   return setStatus(ctx, booking.id, "confirmed");
 }
 ```
 
-The policy is checked and the input validated **before** the transaction opens, so bad or denied calls never take a database connection.
+- **Entry.** The registry checks the top-level policy and validates input before it opens the transaction.
+- **Nesting.** Use `ctx.run` to share a mutation's transaction, including across modules.
+- **Commit (1).** [Delivery](/docs/concepts/events) starts after commit.
+- **Roll back (2).** An uncaught failure rolls back the mutation.
+- **Independent commits.** Run each mutation from an action, listener, or cron when one item must commit or fail on its own.
 
-## A failure rolls back everything
+## Caught failures
 
-If a nested mutation throws, the whole transaction is doomed, even if the caller catches the error. Partial writes can't commit.
+If a caller catches a nested mutation's error and returns, commit throws with the failure path and the original error as `cause`. You can catch a nested query's application error and still commit.
 
-```ts
-try {
-  await ctx.run(availability.hold, range);
-} catch {
-  // The transaction is already doomed: this write rolls back too
-  await ctx.run(notes.add, { text: "hold failed" });
-}
-```
-
-Postgres does the same after a failed statement. See [catching errors](/docs/concepts/errors#catching) for what you can do instead.
-
-If the caller catches the failure and returns, the commit fails. The error names the path to the failure and keeps it as `cause`:
-
-```text
-[logic-sdk] reminders.wake failed inside reminders.wakeDue's transaction (reminders.wakeDue → reminders.wake)
-and was caught, so reminders.wakeDue can't commit: a mutation shares its transaction with the mutations it runs.
-To let each one commit or fail on its own, run them from an action. The failure (this error's cause): …
-```
-
-## One commit per item
-
-Where the transaction ends depends on who calls. A mutation's nested mutations join its transaction. An action has none, so each mutation it runs commits on its own:
-
-| Caller | `ctx.run(mutation)` | One fails and is caught |
-| --- | --- | --- |
-| `mutation` | joins the caller's transaction | nothing commits |
-| `action`, listener, cron | its own transaction | the others commit |
-
-Work over many rows where each must succeed or fail alone, like a cron over every account, runs from a cron's handler (or an action):
-
-```ts
-/** Every minute: wake each due reminder in its own transaction */
-export const wakeDue = cron({
-  schedule: "* * * * *",
-  scope: { kind: "system", job: "reminders.wakeDue", actor: null },
-  async handler(ctx) {
-    for (const { id } of await ctx.run(dueReminders)) {
-      try {
-        await ctx.run(wake, { reminderId: id });
-      } catch (error) {
-        console.error(error); // one bad row doesn't block the rest
-      }
-    }
-  },
-});
-```
-
-Written as a mutation, one bad row would roll back every other row's work, every time it runs.
+Keep external effects in actions, listeners, and crons. A savepoint can roll back its writes and leave events queued in the outer transaction.
 
 ## Lost races are retried
 
-Sometimes Postgres aborts a transaction because it lost a race with another one: a deadlock (`40P01`) or a serialization failure (`40001`). The registry then runs the whole mutation again, in a fresh transaction.
+A retryable failure restarts the entire mutation in a fresh transaction and rebuilds events. Even a caught nested mutation failure can cause a retry.
 
-- Up to **3 attempts**, with a short random pause between them.
-- **Even when a caller caught it.** A nested mutation that lost the race dooms the transaction, so the whole mutation runs again, even if its caller went on and Postgres then failed the next statement (`25P02`).
-- **Safe**, because mutations have no side effects and their events are rebuilt on each attempt.
-- **Not a job retry**: a listener's `attempts` decide how often a job runs. Each of those runs can retry its own transactions.
+Postgres adapters retry deadlocks (`40P01`) and serialization failures (`40001`). The default is three attempts with a short random pause. Set `database.transactionAttempts` to `1` for one attempt. A job's `attempts` controls job retries separately.
 
-It goes in `createRegistry`, next to the database adapter:
+## Concurrent writes
 
-```ts
-createRegistry({
-  modules,
-  // 1 turns retries off
-  database: { adapter: drizzleAdapter(db), transactionAttempts: 5 },
-});
-```
+Lock rows in a consistent order, such as by ID, to avoid deadlocks.
 
-The adapter says what's worth retrying (`retryable`).
+If a rule depends on rows that do not exist yet, lock before you check. The bookings example takes a Postgres advisory lock per property. An exclusion constraint also stops overlapping stays.
 
-## Lock rows in one order
+## See also
 
-Two transactions that lock the same rows in opposite orders deadlock, and retries only make that rarer. Write them in one order, by key:
-
-```ts
-const items = input.items.toSorted((a, b) => (a.sku < b.sku ? -1 : 1));
-for (const item of items) await takeStock(ctx, item);
-```
-
-## Retries don't replace locks
-
-When a rule depends on rows that don't exist yet, like "no two bookings overlap", two transactions can both pass the check. Lock first, then check:
-
-```ts
-/** Reserve a date range on a property's calendar */
-export const hold = mutation({
-  input: HoldInput,
-
-  async handler(ctx, input) {
-    // One hold at a time per property. A concurrent confirm waits here,
-    // then sees the committed hold in the check below.
-    await ctx.db.execute(
-      sql`select pg_advisory_xact_lock(hashtext(${input.propertyId}))`,
-    );
-
-    const clashes = await overlapping(ctx, input);
-    if (clashes.length) throw ctx.error(datesUnavailable); // error({ kind: "conflict" })
-
-    const [hold] = await ctx.db.insert(holds).values(input).returning();
-    return hold;
-  },
-});
-```
-
-The `examples/bookings` app takes this lock, and a Postgres exclusion constraint backs it up. Its race test has three agents confirm overlapping dates on real Postgres: one wins, and the others get a clean `conflict`.
+[Events](/docs/concepts/events), [Errors](/docs/concepts/errors), [Adapters](/docs/reference/adapters)

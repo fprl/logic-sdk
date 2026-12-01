@@ -1,0 +1,14 @@
+---
+interface Props {
+  n?: number;
+  label?: string;
+}
+
+const { n, label } = Astro.props;
+---
+
+<span class="sdk-diagram-arrow" aria-hidden={n === undefined && !label ? "true" : undefined}>
+  <span class="sdk-diagram-arrow__line" aria-hidden="true"></span>
+  {n !== undefined && <span class="sdk-diagram-badge">{n}</span>}
+  {label && <span class="sdk-diagram-arrow__label">{label}</span>}
+</span>

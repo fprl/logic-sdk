@@ -1,28 +1,43 @@
 ---
 title: Output
-description: output is the contract for what a function returns to whoever calls it.
+description: An output schema controls the value a caller receives.
 ---
 
-```ts
-// What callers get back: the row without internal columns
-export const Booking = createSelectSchema(bookings).omit({
-  accountId: true,
-});
+An output schema checks a handler's return value and controls which fields reach the caller.
 
-/** Get a booking */
+<Diagram caption="The registry parses the handler's return value through output before it returns the result.">
+  <Flow>
+    <Node title="handler" subtitle="Returns the booking row" />
+    <Arrow n={1} />
+    <Node title="output" subtitle="Keeps the selected fields" tone="accent" />
+    <Arrow n={2} />
+    <Node title="Caller" subtitle="Receives the parsed result" />
+  </Flow>
+</Diagram>
+
+```ts twoslash
+import { init } from "logic-sdk";
+import { z } from "zod";
+
+const { query } = init<{ scope: { accountId: string } }>();
+const findBooking = async (accountId: string, id: string) => ({ id, accountId });
+// ---cut---
+/** Get a booking. */
 export const get = query({
   input: z.object({ bookingId: z.uuid() }),
-  output: Booking,
-  authorize: staff,
-
-  // Returns the whole row; accountId is stripped
-  handler: (ctx, input) => findBooking(ctx, input.bookingId),
+  authorize: () => true,
+  output: z.object({ id: z.uuid() }),
+  async handler(ctx, { bookingId }) {
+    return findBooking(ctx.scope.accountId, bookingId);
+  },
 });
 ```
 
-- **Declare it on what you publish.** What leaves your process, to a browser, an oRPC client or an AI agent, is a contract, and an oRPC client's types come from it.
-- **The result is parsed against it.** Unknown keys are stripped (Zod objects strip by default), so returning a whole row can't leak a column.
-- **It's optional.** Without it, callers get the handler's return value, all of it, typed as the handler's return type. Fine for internal functions, whose result only reaches your own code. For a published one, it's how a column you didn't mean to send gets out.
-- **Invalid output is a bug in your code**, not a bad request: it throws like any bug. `toResponse` and the AI integration never send it to a client as-is.
+- **Return value (1).** The handler returns the full row. The Zod object in this example strips unknown keys, including `accountId`.
+- **Parsed result (2).** Callers get the parsed value and type, or the handler's full result if you omit `output`.
+- **Public contract.** Set an output schema that keeps only the fields you intend to publish. For a Drizzle table, you can derive it with `createSelectSchema` from `drizzle-orm/zod`.
+- **Validation.** Any Standard Schema works. Invalid output throws an unexpected error. In a mutation, that failure rolls back the transaction.
 
-`createSelectSchema` comes from `drizzle-orm/zod`. Any Standard Schema works.
+## See also
+
+[Functions](/docs/concepts/functions), [Authorization](/docs/concepts/authorization), [oRPC](/docs/guides/orpc)

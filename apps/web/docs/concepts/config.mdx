@@ -1,87 +1,68 @@
 ---
-title: Config
-description: Settings every function reads, filled from your env in one place.
+title: Config and services
+description: The registry supplies settings and services that handlers use.
 ---
 
-Your app has settings: a base URL, a limit, a currency. Declare their shape once, fill them where your app starts, and read them in any function as `ctx.config`.
+Config holds the app's settings. Services hold clients that do external work.
 
-```ts
-// src/logic.ts
-type Config = {
-  scope: Scope;
-  db: DrizzleDb<Db>;
-  config: {
-    app: { url: string };
-    orders: { maxItems: number; currency: "EUR" | "USD" };
-  };
-};
+<Diagram caption="Create the registry at the entry with config for all handlers and services for actions, listeners, and crons.">
+  <Flow>
+    <Node title="env" subtitle="Read at the entry" />
+    <Fan>
+      <Node slot="from" title="createRegistry" subtitle="Receives config and services" tone="accent" />
+      <Node title="ctx.config" subtitle="Available in every handler" />
+      <Node title="ctx.services" subtitle="Actions, listeners, and crons" />
+    </Fan>
+  </Flow>
+</Diagram>
 
-export const { query, mutation, action, event, listener, cron, createRegistry } = init<Config>();
-```
+```ts twoslash
+import { init } from "logic-sdk";
 
-```ts
-// src/registry.ts, or wherever your app's entry is
+declare const env: { MAX_ITEMS?: string };
+declare const mailer: { sendConfirmation: (bookingId: string) => Promise<void> };
+// ---cut---
+const { query, createRegistry } = init<{
+  scope: { actor: string | null };
+  config: { bookings: { maxItems: number } };
+  services: { mailer: typeof mailer };
+}>();
+
+const maxItems = query({
+  async handler(ctx) {
+    return ctx.config.bookings.maxItems;
+  },
+});
+
 export const registry = createRegistry({
-  modules: { orders, catalog },
-  database: { adapter: drizzleAdapter(db) },
-  config: {
-    app: { url: process.env.APP_URL! },
-    orders: { maxItems: Number(process.env.MAX_ITEMS ?? 20), currency: "EUR" },
-  },
+  modules: { bookings: { maxItems } },
+  config: { bookings: { maxItems: Number(env.MAX_ITEMS ?? 20) } },
+  services: { mailer },
 });
 ```
 
-```ts
-// src/orders/mutations.ts
-export const place = mutation({
-  ...
-  async handler(ctx, input) {
-    if (input.items.length > ctx.config.orders.maxItems)
-      throw ctx.error(tooManyItems, { max: ctx.config.orders.maxItems });
-    ...
-    return { ...order, link: `${ctx.config.app.url}/orders/${order.id}` };
-  },
-});
-```
+- **Entry.** Read env and build clients at the entry. Declare shapes in `init`. Supply required fields to `createRegistry`.
+- **Config (1).** Each handler and `jobs.scope.load` reads `ctx.config` from its registry.
+- **Services (2).** Only actions, listeners, and crons get `ctx.services`. Keep client secrets inside the service.
+- **Plain data.** Use strings, finite numbers, booleans, null, arrays, and plain objects. The registry reports the path of invalid values, such as a `Date`.
+- **Read-only.** The registry copies and freezes config at creation. Test overrides merge object sections and replace arrays in the test registry.
+- **Inspection.** See [CLI show](/docs/reference/cli#show) for config keys.
 
-- **Everywhere.** Every function, listener and cron reads the same `ctx.config`, and so does `jobs.scope.load`. Policies don't: they read only the scope.
-- **Typed.** Once you declare `config`, `createRegistry` requires it, with that shape.
-- **Read-only.** It's copied and frozen when the registry is created. Changing the object you passed in later changes nothing.
-- **Plain data.** Strings, numbers, booleans, null, arrays and plain objects. Anything else (a function, a `Date`, a `Map`, a class instance) throws at startup with its path: `config.app.launch is Date`.
-- **Not in events.** Envelopes carry the scope, not config. A listener reads its own registry's config when it runs.
+## Feature flags
 
-## Env stays outside your modules
+Choose where to store a flag by who needs it and when its value must be current.
 
-Read `process.env`, `import.meta.env` or Cloudflare's `env` at the entry: the registry file, routes, scripts, a `env.ts` with t3-env. Inside a module, read `ctx.config`.
+| Location | Use it for |
+| --- | --- |
+| Scope | A per-account or per-actor flag you resolve at the entry. Policies read flags here. |
+| Service | A flag from an external provider. Resolve it in an action, listener, or cron. |
+| Database | A flag that must be read with the rest of the transaction. Filter by account. |
+| Config | A flag shared by every caller that changes when you create a new registry. |
 
-That keeps modules testable without touching globals, and the same code runs on Node, Workers and Vercel.
+For a job to use the original scope flag, save it in `jobs.scope.store` and carry it through `load`. To use the current value, resolve it again in `load` or read it from a service in the listener.
 
-## Config, services or scope?
+Pass a service flag to a query or mutation through input only if the function is internal. Clients can set the input of published functions.
 
-| | Holds | Read by | Example |
-|---|---|---|---|
-| **`config`** | Plain settings, the same for every call | Every function | A base URL, a limit, a currency |
-| **`services`** | Clients that talk to the network | Actions, listeners and crons | A Stripe client, a mailer |
-| **`scope`** | Who and where, per call | Every function and policy | The actor, the account, the locale |
+## See also
 
-A secret usually belongs inside a service: build `stripe(process.env.STRIPE_KEY)` at the entry and pass the client. Config can hold a secret if you need one as a value, but then every function can read it.
-
-## In tests
-
-Override any part of it per test registry. Sections merge, so you only write what changes:
-
-```ts
-const t = createTestRegistry(registry, {
-  config: { orders: { maxItems: 1 } }, // currency and app.url stay as they were
-});
-```
-
-The original registry isn't touched. Put a test registry with other settings in its own file: tests on one connection run one transaction at a time.
-
-## In the CLI
-
-`logic-sdk show` lists the config keys a function reads, never their values:
-
-```txt
-config      orders.maxItems, app.url
-```
+[Scope](/docs/concepts/scope), [Jobs](/docs/concepts/jobs), [Testing](/docs/guides/testing)

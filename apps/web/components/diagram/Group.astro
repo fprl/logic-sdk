@@ -1,0 +1,12 @@
+---
+interface Props {
+  label: string;
+}
+
+const { label } = Astro.props;
+---
+
+<div class="sdk-diagram-group" role="group" aria-label={label}>
+  <span class="sdk-diagram-group__label" aria-hidden="true">{label}</span>
+  <slot />
+</div>

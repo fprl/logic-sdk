@@ -3,11 +3,17 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "blume dev",
-    "build": "blume build",
+    "dev": "bun run --filter logic-sdk build && blume dev",
+    "build": "bun run --filter logic-sdk build && blume build",
+    "lint:prose": "bun scripts/lint-prose.ts",
+    "check:cli-output": "bun scripts/check-cli-output.ts",
     "preview": "blume preview"
   },
   "dependencies": {
     "blume": "^2.2.7"
+  },
+  "devDependencies": {
+    "logic-sdk": "workspace:*",
+    "zod": "^4.6.7"
   }
 }

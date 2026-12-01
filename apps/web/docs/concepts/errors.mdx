@@ -1,159 +1,83 @@
 ---
 title: Errors
-description: Defined in the module, raised with ctx.error, handled with a switch where it matters.
+description: An application error carries a kind, a code, and details of an expected failure.
 ---
 
-Define each expected failure in its module, and raise it with `ctx.error`:
+An application error is an `AppError` that a function throws for an expected failure.
 
-```ts
-// bookings/errors.ts
+<Diagram caption="The caller handles an AppError by code, and HTTP integrations map its kind to a status.">
+  <Flow>
+    <Node title="error" subtitle="Defines the expected failure" />
+    <Arrow n={1} />
+    <Node title="ctx.error" subtitle="Creates the error to throw" />
+    <Arrow n={2} />
+    <Node title="caller.try" subtitle="Switch on the code" tone="accent" />
+    <Arrow n={3} />
+    <Node title="toResponse" subtitle="Maps kind to status" />
+  </Flow>
+</Diagram>
+
+```ts twoslash
+import { init } from "logic-sdk";
 import { z } from "zod";
-import { error } from "../logic";
 
-export const notPending = error({ details: z.object({ status: z.string() }), message: "The booking is $status, not pending" });
-export const datesTaken = error({ kind: "conflict", message: "Those dates are taken" });
-```
+const { error, query, createRegistry } = init<{ scope: { actor: string | null } }>();
+// ---cut---
+export const minNights = error({
+  details: z.object({ min: z.number() }),
+  message: "Stay at least $min nights",
+});
 
-```ts
-// bookings/mutations.ts, inside confirm
-throw ctx.error(notPending, { status: b.status }); // "bookings.notPending", details checked by the schema
-throw ctx.error(datesTaken);                        // "bookings.datesTaken"
-throw ctx.error.notFound();                         // "bookings.notFound"
-throw ctx.error.deny();                             // "bookings.confirm.forbidden"
-```
+export const quote = query({
+  input: z.object({ nights: z.number() }),
+  async handler(ctx, { nights }) {
+    if (nights < 3) throw ctx.error(minNights, { min: 3 });
+    return { total: nights * 120 };
+  },
+});
 
-- **The code is the module and the export name.** Export errors from the module's index, like events. To keep a code when you rename the export, give it an `id`: `error({ id: "datesTaken", … })`. `notFound`, `forbidden` and `invalidInput` are the library's own, so `createRegistry` refuses an error with one of those names.
-- **`details` is a schema,** checked where the error is raised. Only what it keeps leaves your server. Bad details are a bug in your code, not the caller's refusal.
-- **`message`** is what people and logs read: `$name` takes that detail. Without one, it's a plain sentence for its kind, never the code (below). The built-ins have one too, so `ctx.error.notFound()` reads "Not found". For "Contact not found", define an error with `kind: "not_found"` and that message.
-- **A module raises its own errors.** To refuse with another module's, `ctx.run` its function and let it refuse.
-- **Throw what `ctx.error` returns.** TypeScript narrows after `throw`: below `if (!booking) throw ctx.error.notFound()`, `booking` is defined.
+const registry = createRegistry({ modules: { bookings: { minNights, quote } } });
+const caller = registry.as({ actor: null });
+const result = await caller.try(quote, { nights: 2 });
 
-Every expected failure is an `AppError`, with a `kind`, a `code`, its `details`, its `message`, and `trail`, the calls it was raised in (`["bookings.confirm", "availability.hold"]`).
-
-## Kinds
-
-| Kind | Means | Raised by | Message when none is given |
-|---|---|---|---|
-| `invalid` | The input doesn't match the schema | The library: `<function>.invalidInput` | Invalid input |
-| `unauthenticated` | There's no valid session | Your entry: `unauthenticated()` from `logic-sdk` | Not signed in |
-| `forbidden` | The caller may not do this | The library when `authorize` fails, `ctx.error.deny()` (both `<function>.forbidden`), or an error with `kind: "forbidden"` | You can't do that |
-| `not_found` | It doesn't exist here | `ctx.error.notFound()` (`<module>.notFound`), or an error with `kind: "not_found"` | Not found |
-| `conflict` | Someone got there first | An error with `kind: "conflict"` | Conflict |
-| `rejected` | A rule said no | An error with no `kind` (the default) | Not possible |
-
-Kinds are plain words, not status codes. Each integration maps them: see [HTTP](/docs/integrations/fetch#statuses) and [oRPC](/docs/integrations/orpc#errors). A job retries a `conflict` and fails any other kind at once; a listener or cron can say otherwise with [`retry`](/docs/concepts/jobs#which-failures-retry-retry).
-
-## Handling one at the edge: `caller.try`
-
-```ts
-// a form handler: what it returns is the form's to show
-const r = await caller.try(agents.update, { ...attrs, agentId });
-if (!r.ok) {
-  switch (r.error.code) {
-    case "agents.triggerTaken":
-      return { field: "trigger", message: `${r.error.details.by.name} already runs on this. Turn it off first.` };
-    case "agents.update.invalidInput":
-      return { issues: r.error.details.issues }; // { message, path }[], one per field
+if (!result.ok) {
+  switch (result.error.code) {
+    case "bookings.minNights":
+      console.log(result.error.details.min);
+      break;
     default:
-      throw r.error;
+      throw result.error;
   }
 }
 ```
 
-- **`{ ok: true, value }` or `{ ok: false, error }`.** Only expected failures come back; a bug still throws.
-- **Typed by code.** Each `case` gets that error's `details`, and a misspelt code doesn't compile, built-ins included: `agents.update.forbidden` is checked against your functions' names. The caller knows your registry's errors, so there's nothing to set up.
-- **A helper that switches takes `AppErrorOf<typeof registry>`,** the type `caller.try` gives back.
-- **End with `default: throw r.error`.** Without it, a refusal you didn't handle is lost, and the code after runs as if it worked.
-- **Handle only what needs a place of its own:** a form field, a redirect. Everything else goes to your error handler, which answers with the error's status and its `message`.
-- **Use `caller.run` when you handle nothing.** It throws, so nothing is lost.
+- **Raise (1).** Export errors from the module's index. Raise your module's own errors. Run another module's function to get its errors.
+- **Handle (2).** Use `caller.try` to handle an expected failure by code. Unexpected exceptions still throw.
+- **Forward (3).** Keep `default: throw result.error`. Use `caller.run` if you handle no cases.
+- **Identity.** Codes use `<module>.<export>` or `<module>.<id>`. See [reserved names](/docs/reference/errors#built-in-codes).
+- **Details.** Use a synchronous schema. Invalid details raise an unexpected exception.
+- **Messages.** Use `$name` to insert a detail or compute the message from parsed details.
+- **Types.** Use `AppErrorOf<typeof registry>` for a helper that switches on codes. Use `minNights.is(e)` to narrow details.
+- **Inspection.** Use `isAppError(e)` to check the class.
 
-## Catching inside your logic
+## Kinds and default messages
 
-Logic catches to change what happens; the edge catches to change what the user sees. Check for one error with its `.is()`, which types its details:
+See [kinds, messages, and statuses](/docs/reference/errors#kinds-and-statuses).
 
-```ts
-// in an action: undo what this action started, then let the refusal go on
-try {
-  await ctx.run(payments.charge, { orderId });
-} catch (e) {
-  if (payments.cardDeclined.is(e)) await ctx.run(orders.release, { orderId });
-  throw e;
-}
-```
+## Catching inside logic [#catching]
 
-- **In an action, catch to compensate, fall back, or carry on with the rest of a batch.** Each mutation it ran committed (or rolled back) on its own.
-- **In a mutation, catch only to translate.** A nested mutation shares your transaction, so its failure has already doomed it: you can't carry on. Catch the error you expect, throw your own, and rethrow anything else. A catch-all would turn a bug into a refusal.
+Catch in an action to compensate or continue. Translate known service failures where they occur. Rethrow the rest.
 
-```ts
-// in a mutation
-try {
-  await ctx.run(availability.hold, range);
-} catch (e) {
-  if (availability.datesTaken.is(e)) throw ctx.error(cannotConfirm);
-  throw e;
-}
-```
-
-- **To check before writing,** run a query: a nested query that refuses doesn't doom the transaction.
-- **To try again later,** don't catch: a job's [`retry`](/docs/concepts/jobs#which-failures-retry-retry) decides.
-
-## Another service's errors
-
-A service doesn't know about your errors. Translate its failures where you call it:
-
-```ts
-// payments/actions.ts
-try {
-  return await ctx.services.stripe.charge(input);
-} catch (e) {
-  if (e instanceof Stripe.errors.StripeCardError) throw ctx.error(cardDeclined, { code: e.code });
-  throw e; // an outage stays unexpected: a 500, and a job tries again
-}
-```
-
-A module you share between apps (a payments module in a package) brings its errors with it. Register it like your own, `modules: { payments }`, and check its errors with `payments.cardDeclined.is(e)` or by code, `"payments.cardDeclined"`.
+A failed nested mutation blocks commit. Catch it only to translate its error. Use a query first for a check you need to recover from.
 
 ## Unexpected errors
 
-Anything else that's thrown is a bug: a plain `Error`, invalid output, an invalid event payload. Clients get a generic 500 `internal` without details, and the error goes to `onError`. Unexpected errors aren't part of a function's contract.
-
-Bad input works the same way. From a client, it's `invalid` (400). From a nested `ctx.run`, it's your own code passing the wrong thing: a bug, so a 500.
-
-## Authentication lives at the entry
-
-Whether there's a valid session is decided before any function runs, in `scopeFrom(request)`, the code that builds the scope. Two cases:
-
-- **The mount serves public functions too:** return a scope with no actor. Functions that need one fail their policy with `forbidden` (403).
-- **The mount is entirely session-only** (an admin API, say): throw `unauthenticated()` where you build the scope, and `toResponse` makes it a 401.
-
-```ts
-import { unauthenticated } from "logic-sdk";
-
-async function scopeFrom(request: Request): Promise<Scope> {
-  const session = await auth.getSession(request);
-  if (!session) throw unauthenticated();
-  return { actor: session.user, accountId: session.accountId, locale: session.locale };
-}
-```
-
-With oRPC, throw `ORPCError("UNAUTHORIZED")` from your own middleware instead. Inside modules there's no 401: a caller who may not do something gets `forbidden`.
+See [validation exceptions and integration behavior](/docs/reference/errors). Job failures reach `onError`.
 
 ## Database errors
 
-Map the database errors you care about where you know what they mean. `sqlState` reads the SQLSTATE code, even when Drizzle wraps the error:
+Use `sqlState` from `logic-sdk/drizzle/pg` to read wrapped SQLSTATE codes. Translate a code only where you know its meaning.
 
-```ts
-import { sqlState } from "logic-sdk/drizzle/pg";
+## See also
 
-export const emailTaken = error({ message: "That email is taken" }); // a rule: retrying won't free it
-
-try {
-  await ctx.db.insert(users).values(input);
-} catch (error) {
-  // unique_violation
-  if (sqlState(error) === "23505") throw ctx.error(emailTaken);
-  throw error;
-}
-```
-
-`logic-sdk show bookings.confirm` lists the errors a function raises (`fails with`); `logic-sdk list --kind error` lists every error and what raises it.
+[Error reference](/docs/reference/errors), [Authorization](/docs/concepts/authorization), [HTTP](/docs/guides/http), [Jobs](/docs/concepts/jobs)
