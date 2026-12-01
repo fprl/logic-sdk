@@ -16,9 +16,9 @@ import { builtIn, byHand, writeCode } from "./data";
       <h3 class="pb-3 text-heading font-semibold">What you wire yourself</h3>
       <ol>
         {byHand.map((chore, i) => (
-          <li class="grid grid-cols-8 border-t border-border py-3 text-subtitle sm:grid-cols-12">
-            <span class="text-faint tabular-nums">{i + 1}</span>
-            <span class="col-span-7 sm:col-span-11">
+          <li class="flex border-t border-border py-3 text-subtitle">
+            <span class="w-7 shrink-0 text-faint tabular-nums">{i + 1}</span>
+            <span>
               {chore.what}
               <span class="block text-body text-faint">{chore.why}</span>
             </span>
