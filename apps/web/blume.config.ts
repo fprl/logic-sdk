@@ -24,7 +24,13 @@ export default defineConfig({
   title: "Logic SDK",
   deployment: { site: "https://logic-sdk.dev" },
   description:
-    "Queries, mutations, actions and events for TypeScript apps. Transactions across modules, side effects after commit, and tests without mocks.",
+    "Write your logic once. Run it anywhere. One function for your API, your AI agent and your jobs, on Node, Workers or Vercel.",
+  // Social cards in the homepage's colors: a dark mark on light gray
+  seo: {
+    og: {
+      palette: { accent: "#171717", background: "#fafafa", foreground: "#171717", muted: "#626262", border: "#e5e5e5" },
+    },
+  },
   theme: {
     mode: "system",
     // Local files from npm, so a build never fetches fonts from Google
