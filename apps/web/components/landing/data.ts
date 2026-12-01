@@ -216,24 +216,6 @@ export const callers = [
       "});",
     ],
   },
-  {
-    label: "A job",
-    file: "src/orders/crons.ts",
-    note: "A cron runs as the system, and policies still apply",
-    code: [
-      "export const sendDigest = cron({",
-      "  schedule: \"0 8 * * 1-5\",",
-      "  timezone: \"Europe/Madrid\",",
-      "  // a cron has no caller, so it runs as the system",
-      "  scope: { kind: \"system\", job: \"orders.sendDigest\" },",
-      "  async handler(ctx) {",
-      "    // toShip lets staff and the system run it",
-      "    const waiting = await ctx.run(toShip);",
-      "    if (waiting > 0) await ctx.services.mailer.send({ to: \"staff\", ... });",
-      "  },",
-      "});",
-    ],
-  },
 ];
 
 /** Section 4: definitions as data, read in code and by the CLI. */
