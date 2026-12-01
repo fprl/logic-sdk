@@ -1,0 +1,40 @@
+---
+// A code block for the homepage, in the site's light or dark theme. A line can carry the hero's step number; the
+// hero's script marks the lines that are running, failing or skipped.
+import { highlight, type Token } from "./highlight";
+
+type Line = string | { text: string; step: number };
+interface Props {
+  lines: Line[];
+  /** Pad each line instead of the block, so a highlighted line spans the full width. */
+  inset?: boolean;
+  /** Show line numbers. */
+  numbered?: boolean;
+  /** Pad with blank, unnumbered lines up to this many, so panels that swap keep one height. */
+  minLines?: number;
+}
+
+const { lines, inset = false, numbered = false, minLines = 0 } = Astro.props;
+const rows = lines.map((line) => (typeof line === "string" ? { text: line, step: 0 } : line));
+const padding = Math.max(0, minLines - rows.length);
+
+// Xcode's default themes, in Tailwind's palette
+const color: Record<Token["kind"], string> = {
+  kw: "text-fuchsia-700 dark:text-pink-400",
+  str: "text-red-700 dark:text-red-400",
+  com: "text-zinc-500 dark:text-zinc-400",
+  num: "text-blue-700 dark:text-amber-200",
+  fn: "text-teal-700 dark:text-teal-300",
+  plain: "",
+};
+---
+
+<pre class:list={["m-0 overflow-x-auto bg-transparent p-0 font-mono text-caption/5 text-foreground", inset && "py-5"]}><code class="block min-w-max">{rows.map(({ text, step }, i) => (
+  <span
+    class:list={[
+      "block min-h-5 whitespace-pre data-running:bg-hover data-failing:bg-red-500/10 data-skipped:opacity-40 motion-safe:transition motion-safe:duration-160",
+      inset && "px-5",
+    ]}
+    data-step={step || undefined}
+  >{numbered && <span aria-hidden="true" class="inline-block w-6 pr-4 text-right text-faint select-none">{i + 1}</span>}{highlight(text).map((t) => <span class={color[t.kind]}>{t.text}</span>)}</span>
+))}{Array.from({ length: padding }, () => <span aria-hidden="true" class="block min-h-5" />)}</code></pre>

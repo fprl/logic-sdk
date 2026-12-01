@@ -1,0 +1,40 @@
+---
+// A row of tabs, or a toggle: one selected pill glides to the chosen item and a hover pill follows the pointer
+// (see glide.ts). The chosen label turns semibold over an invisible semibold copy, so its neighbours never move.
+interface Props {
+  label: string;
+  items: string[];
+  /** "tabs" switch their section's [data-panel]s; a "toggle" is read by its own script through [data-run]. */
+  kind?: "tabs" | "toggle";
+  mono?: boolean;
+}
+
+const { label, items, kind = "tabs", mono = false } = Astro.props;
+const pill = "pointer-events-none absolute top-0 left-0 rounded-lg bg-active";
+---
+
+<div data-glide role={kind === "tabs" ? "tablist" : "group"} aria-label={label} class="relative flex max-w-full gap-0.5 overflow-x-auto">
+  <span data-pill="selected" aria-hidden="true" class:list={[pill, "motion-safe:transition-all motion-safe:duration-160 motion-safe:ease-out"]}></span>
+  <span data-pill="hover" aria-hidden="true" class:list={[pill, "opacity-0 data-shown:opacity-40 motion-safe:transition-all motion-safe:duration-80"]}></span>
+  {items.map((item, i) => (
+    <button
+      type="button"
+      data-glide-item
+      role={kind === "tabs" ? "tab" : undefined}
+      data-tab={kind === "tabs" ? i : undefined}
+      data-run={kind === "toggle" ? i : undefined}
+      aria-selected={kind === "tabs" ? String(i === 0) : undefined}
+      aria-pressed={kind === "toggle" ? String(i === 0) : undefined}
+      class:list={[
+        "group relative h-9 shrink-0 cursor-pointer rounded-lg px-3 whitespace-nowrap text-muted-foreground motion-safe:transition-colors motion-safe:duration-80",
+        "hover:text-foreground aria-selected:text-foreground aria-pressed:text-foreground",
+        mono ? "font-mono text-caption" : "text-body",
+      ]}
+    >
+      <span class="inline-grid">
+        <span class="col-start-1 row-start-1 group-aria-selected:font-semibold group-aria-pressed:font-semibold">{item}</span>
+        <span aria-hidden="true" class="invisible col-start-1 row-start-1 font-semibold">{item}</span>
+      </span>
+    </button>
+  ))}
+</div>

@@ -1,0 +1,29 @@
+---
+// One function, every caller: pick a caller, and see it run the same function.
+import CodeWindow from "./CodeWindow.astro";
+import Picker from "./Picker.astro";
+import Section from "./Section.astro";
+import SectionHead from "./SectionHead.astro";
+import { callers } from "./data";
+
+const longest = Math.max(...callers.map((c) => c.code.length));
+---
+
+<Section id="callers" tabs>
+  <SectionHead
+    title="One function. Every caller."
+    lede="A route, an AI agent, a frontend client, another module and a test run the same function. The policy applies every time. You do not write a second version."
+  />
+  <div class="flex flex-col-reverse gap-6 md:flex-row md:items-start">
+    <div class="min-w-0 flex-1">
+      {callers.map((c, i) => (
+        <div role="tabpanel" data-panel={i} hidden={i !== 0}>
+          <CodeWindow title={c.pkg} note={c.blurb} lines={c.code} minLines={longest} />
+        </div>
+      ))}
+    </div>
+    <div class="md:w-44 md:shrink-0">
+      <Picker label="Run it from" items={callers.map((c) => c.label)} />
+    </div>
+  </div>
+</Section>

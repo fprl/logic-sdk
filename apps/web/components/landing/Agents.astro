@@ -1,0 +1,49 @@
+---
+// Built for agents: the skill that ships in the package, what TypeScript checks, and the CLI's three commands.
+import Section from "./Section.astro";
+import SectionHead from "./SectionHead.astro";
+import Surface from "./Surface.astro";
+import Tabs from "./Tabs.astro";
+import { cli, skillExcerpt, typedPoints } from "./data";
+---
+
+<Section id="cli">
+  <SectionHead
+    title="Built for you and your agents."
+    lede="Every module has the same shape, so a coding agent knows where each piece goes. The CLI shows the whole app without a read of every file."
+  />
+  <div class="grid gap-12 md:grid-cols-2">
+    <div class="flex min-w-0 flex-col gap-3">
+      <h3 class="text-heading font-semibold">A skill ships in the package</h3>
+      <p class="text-subtitle text-muted-foreground">
+        <span class="font-mono text-caption text-foreground">skills/logic-sdk/SKILL.md</span> tells coding agents where each piece goes.
+      </p>
+      <pre class="m-0 overflow-x-auto rounded-2xl bg-hover p-5 font-mono text-caption/5">{skillExcerpt}</pre>
+    </div>
+    <div class="flex flex-col gap-3">
+      <h3 class="text-heading font-semibold">Checked by TypeScript</h3>
+      <ul>
+        {typedPoints.map((point) => (
+          <li class="flex gap-2.5 border-t border-border py-3 text-subtitle">
+            <span class="text-faint" aria-hidden="true">✓</span>
+            {point}
+          </li>
+        ))}
+      </ul>
+    </div>
+  </div>
+
+  <div data-tabs class="min-w-0">
+    <Surface>
+      <div class="border-b border-border p-2">
+        <Tabs label="CLI commands" items={cli.map((c) => c.label)} mono />
+      </div>
+      {cli.map((c, i) => (
+        <div role="tabpanel" data-panel={i} hidden={i !== 0}>
+          <pre class="m-0 overflow-x-auto p-5 font-mono text-caption/5"><span class="text-faint">examples/bookings $</span> {c.cmd}{"\n\n"}{c.out}</pre>
+          <p class="border-t border-border px-5 py-2.5 text-caption text-faint">{c.note}</p>
+        </div>
+      ))}
+    </Surface>
+  </div>
+</Section>

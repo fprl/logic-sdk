@@ -1,4 +1,4 @@
-// The docs on Cloudflare Workers, as static assets. Built and deployed by Workers Builds on push to main.
+// The docs on Cloudflare Workers, as static assets. Workers Builds deploys main to logic-sdk.dev and gives every other branch a preview.
 {
   "name": "logic-sdk-docs",
   "compatibility_date": "2026-12-01",
@@ -8,5 +8,7 @@
     "not_found_handling": "404-page"
   },
   "routes": [{ "pattern": "logic-sdk.dev", "custom_domain": true }],
-  "preview_urls": true
+  "preview_urls": true,
+  // Workers Builds runs `wrangler preview` for every branch other than main, which needs this block, even empty
+  "previews": {}
 }

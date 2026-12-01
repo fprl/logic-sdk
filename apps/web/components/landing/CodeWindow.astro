@@ -1,0 +1,24 @@
+---
+// A bordered code panel with a title bar: a file name on the left, a note on the right, and numbered lines.
+import Code from "./Code.astro";
+
+interface Props {
+  title: string;
+  note?: string;
+  lines: string[];
+  /** The longest sample in the group, so every panel has the same height. */
+  minLines?: number;
+}
+
+const { title, note, lines, minLines } = Astro.props;
+---
+
+<div class="min-w-0 overflow-hidden rounded-2xl border border-border bg-background">
+  <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border px-4 py-2.5 text-caption text-muted-foreground">
+    <span class="font-mono">{title}</span>
+    {note && <span>{note}</span>}
+  </div>
+  <div class="py-4 pr-4 pl-2">
+    <Code lines={lines} numbered minLines={minLines} />
+  </div>
+</div>

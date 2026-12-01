@@ -1,0 +1,21 @@
+---
+// A link that looks like a button. Pressing shrinks it by 1px on every side, whatever its width: a same-colour ring
+// fills the edge at rest and collapses on press, fast, then comes back slowly.
+interface Props {
+  href: string;
+  variant?: "primary" | "ghost";
+}
+
+const { href, variant = "primary" } = Astro.props;
+---
+
+<a
+  href={href}
+  class:list={[
+    "inline-flex h-9 items-center rounded-lg px-4 text-body font-semibold whitespace-nowrap ring-1 motion-safe:transition motion-safe:duration-180 active:ring-0 motion-safe:active:duration-80",
+    variant === "primary" && "bg-foreground text-background ring-foreground",
+    variant === "ghost" && "text-muted-foreground ring-transparent hover:bg-hover hover:text-foreground hover:ring-hover active:bg-active",
+  ]}
+>
+  <slot />
+</a>
