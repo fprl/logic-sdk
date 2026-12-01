@@ -5,6 +5,14 @@ import { section as guides } from "./docs/guides/meta";
 import { section as start } from "./docs/meta";
 import { section as reference } from "./docs/reference/meta";
 
+const local = (pkg: string, name: string) => ({
+  name,
+  variants: [400, 500, 600, 700].map((weight) => ({
+    src: `../../node_modules/@fontsource/${pkg}/files/${pkg}-latin-${weight}-normal.woff2`,
+    weight,
+  })),
+});
+
 const sections = [
   { ...start, path: "/docs" },
   { ...concepts, path: "/docs/concepts" },
@@ -14,11 +22,13 @@ const sections = [
 
 export default defineConfig({
   title: "Logic SDK",
+  deployment: { site: "https://logic-sdk.dev" },
   description:
     "Queries, mutations, actions and events for TypeScript apps. Transactions across modules, side effects after commit, and tests without mocks.",
   theme: {
     mode: "system",
-    fonts: { body: "geist", display: "geist" },
+    // Local files from npm, so a build never fetches fonts from Google
+    fonts: { body: local("geist-sans", "Geist"), display: local("geist-sans", "Geist"), mono: local("ibm-plex-mono", "IBM Plex Mono") },
     accent: { light: "#0069e5", dark: "#5ba2ff" },
     background: { light: "#ffffff", dark: "#0a0a0a" },
   },
