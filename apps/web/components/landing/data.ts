@@ -377,7 +377,6 @@ export const jobSteps = [
     lede: "The order and the receipt job commit together. Jobs retry with backoff, and failed jobs stay where you can list and retry them. Run them with a worker on Node, or from the request with after() and a scheduled /tick on Next.js.",
     code: [
       "import { databaseQueue, drizzleAdapter } from \"logic-sdk/drizzle/pg\";",
-      "import { work } from \"logic-sdk/node\";",
       "",
       "const shop = createRegistry({",
       "  modules,",
@@ -387,9 +386,6 @@ export const jobSteps = [
       "    scope: { load: (_ctx, saved) => saved }, // who runs the job",
       "  },",
       "});",
-      "",
-      "// Node: a worker in this process",
-      "const stop = work(shop);",
     ],
   },
   {
@@ -397,7 +393,7 @@ export const jobSteps = [
     lede: "The receipt job commits as a row with the order. After the commit, the queue signals the consumer, which claims the row. A scheduled sweep picks up jobs whose signal was lost.",
     code: [
       "import { drizzleAdapter, outbox } from \"logic-sdk/drizzle/pg\";",
-      "import { cloudflareQueue, handleQueue, handleScheduled } from \"logic-sdk/cloudflare\";",
+      "import { cloudflareQueue } from \"logic-sdk/cloudflare\";",
       "",
       "const shopFor = (env: Env, ctx: ExecutionContext) =>",
       "  createRegistry({",
@@ -406,11 +402,6 @@ export const jobSteps = [
       "    jobs: { adapter: outbox(cloudflareQueue(env.JOBS)), scope: { load } },",
       "    waitUntil: (promise) => ctx.waitUntil(promise),",
       "  });",
-      "",
-      "export default {",
-      "  queue: (batch, env, ctx) => handleQueue(shopFor(env, ctx), batch),",
-      "  scheduled: (ctl, env, ctx) => handleScheduled(shopFor(env, ctx), ctl),",
-      "};",
     ],
   },
 ];
