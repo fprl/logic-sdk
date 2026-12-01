@@ -34,6 +34,7 @@ const [first] = runs;
           </figcaption>
           <div class="flex items-center gap-0.5">
             <Tabs label="Scenario" items={runs.map((run) => run.label)} kind="toggle" />
+            <button type="button" data-pause aria-pressed="false" class="h-9 cursor-pointer rounded-lg px-3 text-body text-muted-foreground hover:bg-hover hover:text-foreground active:bg-active motion-safe:transition-colors motion-safe:duration-80">Pause</button>
             <button type="button" data-replay class="h-9 cursor-pointer rounded-lg px-3 text-body text-muted-foreground hover:bg-hover hover:text-foreground active:bg-active motion-safe:transition-colors motion-safe:duration-80">Replay</button>
           </div>
         </div>
@@ -93,8 +94,10 @@ const [first] = runs;
     const part = (root: ParentNode, name: string) => root.querySelector<HTMLElement>(`[data-part="${name}"]`)!;
     const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+    const pause = stage.querySelector<HTMLButtonElement>("[data-pause]")!;
     let run = 0;
     let phase = still ? 6 : 0;
+    let paused = still;
 
     const stateOf = (step: Step, i: number, active: number): State => {
       if (i < phase) return step.result === "fail" ? "failed" : step.result === "skip" ? "skipped" : "done";
@@ -145,13 +148,24 @@ const [first] = runs;
         restart();
       });
     }
-    stage.querySelector("[data-replay]")?.addEventListener("click", restart);
+    // pause holds the current step; play goes on from there, and replay starts over and plays
+    const setPaused = (value: boolean) => {
+      paused = value;
+      pause.setAttribute("aria-pressed", String(paused));
+      pause.textContent = paused ? "Play" : "Pause";
+    };
+    pause.addEventListener("click", () => setPaused(!paused));
+    if (still) pause.hidden = true;
+    stage.querySelector("[data-replay]")?.addEventListener("click", () => {
+      if (!still) setPaused(false);
+      restart();
+    });
     new ResizeObserver(() => render(false)).observe(stage);
 
     render(false);
     if (!still) {
       setInterval(() => {
-        if (document.hidden) return;
+        if (document.hidden || paused) return;
         phase = (phase + 1) % PHASES;
         render();
       }, STEP_MS);
