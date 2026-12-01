@@ -18,7 +18,7 @@ An `AppError` carries a kind, code, message, and optional details. Its `trail` l
 
 - **Fetch.** `toResponse` returns `{ error: { kind, code, message, details } }` for an `AppError`.
 - **oRPC.** `toORPCProcedure` throws an `ORPCError` with the mapped code, the message, and `data` with `kind`, `code`, and `details`.
-- **AI.** `toAITool` returns the code, message, and details to the model. Invalid input returns `invalidInput` with issues.
+- **AI.** `toAITool` returns the code, message, and details to the model. Invalid input is an invalid tool call, refused before approval, with `invalidInput` and the issues.
 
 ## Built-in codes
 

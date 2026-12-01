@@ -129,7 +129,7 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
         kind?: Exclude<ErrorKind, "invalid">;
         /** Its details' schema: checked when raised, and only what it keeps leaves your server. */
         details?: S;
-        /** Its message: `"Stay at least $min nights"` takes `details.min`, or a function of the details. Default: its code. */
+        /** Its message: `"Stay at least $min nights"` takes `details.min`, or a function of the details. Default: a sentence for its kind ("Not found"), never the code. */
         message?: string | ((details: S extends Schema ? Out<S> : undefined) => string);
         /** Yours, and integrations' (`meta.<name>`). */
         meta?: Readonly<Record<string, unknown>>;
