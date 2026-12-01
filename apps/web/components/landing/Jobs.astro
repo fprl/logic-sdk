@@ -14,7 +14,12 @@ import { jobSteps, jobsListener } from "./data";
     title="Start without a queue. Add one when you need it."
     lede="Run jobs in memory. Add a jobs table to keep them after a crash. Use an outbox to signal a queue. Your listener stays where it is."
   />
-  <Tabs label="Jobs setup" items={jobSteps.map((s) => s.label)} />
+  <div class="flex flex-col gap-4">
+    <Tabs label="Jobs setup" items={jobSteps.map((s) => s.label)} />
+    {jobSteps.map((step, i) => (
+      <p data-panel={i} hidden={i !== 0} class="max-w-3xl text-subtitle text-muted-foreground">{step.lede}</p>
+    ))}
+  </div>
   <div class="grid gap-4 xl:grid-cols-5">
     <div class="min-w-0 xl:col-span-2">
       <CodeWindow title="src/orders/listeners.ts" note="The same listener" lines={jobsListener} />
@@ -22,7 +27,6 @@ import { jobSteps, jobsListener } from "./data";
     <div class="min-w-0 xl:col-span-3">
       {jobSteps.map((step, i) => (
         <div role="tabpanel" data-panel={i} hidden={i !== 0} class="flex flex-col gap-4">
-          <p class="text-subtitle text-muted-foreground">{step.lede}</p>
           <CodeWindow title="src/shop.ts" note={step.label} lines={step.code} />
           {step.refusal && (
             <div class="flex flex-col gap-2">
