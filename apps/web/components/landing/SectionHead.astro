@@ -1,24 +1,14 @@
 ---
-// A section's eyebrow and title. With a lede, they sit side by side on wide screens; the slot goes under the lede.
+// A section's title and lede. Hierarchy comes from size and weight: no eyebrow, no uppercase.
 interface Props {
-  eyebrow: string;
   title: string;
   lede?: string;
 }
 
-const { eyebrow, title, lede } = Astro.props;
-const aside = Boolean(lede) || Astro.slots.has("default");
+const { title, lede } = Astro.props;
 ---
 
-<header class:list={["grid gap-5", aside ? "items-end md:grid-cols-2 md:gap-12" : "max-w-2xl"]}>
-  <div>
-    <p class="text-sm font-semibold text-accent">{eyebrow}</p>
-    <h2 class="mt-2 text-3xl font-semibold tracking-tight text-balance sm:text-4xl">{title}</h2>
-  </div>
-  {aside && (
-    <div class="flex flex-col items-start gap-4">
-      {lede && <p class="text-base/7 text-pretty text-muted-foreground">{lede}</p>}
-      <slot />
-    </div>
-  )}
+<header class="flex flex-col gap-1">
+  <h2 class="text-title font-semibold">{title}</h2>
+  {lede && <p class="max-w-xl text-body text-muted-foreground">{lede}</p>}
 </header>

@@ -1,74 +1,76 @@
 ---
 // The hero: placing an order and emailing a receipt, step by step, next to the code that runs each step.
+import Button from "./Button.astro";
 import Code from "./Code.astro";
-import Segmented from "./Segmented.astro";
+import CopyField from "./CopyField.astro";
+import Surface from "./Surface.astro";
+import Tabs from "./Tabs.astro";
 import { heroCode, runs } from "./data";
 
 const [first] = runs;
 ---
 
-<section class="px-4 pt-16 pb-20 sm:px-6 sm:pt-24 sm:pb-24">
-  <div class="mx-auto flex max-w-5xl flex-col gap-14">
-    <div class="flex flex-col items-center text-center">
-      <h1 class="text-5xl font-semibold tracking-tight text-balance sm:text-6xl">
-        Write your logic once.<br /><span class="text-muted-foreground">Run it anywhere.</span>
-      </h1>
-      <p class="mt-6 max-w-xl text-lg/8 text-balance text-muted-foreground">
+<section class="px-4 pt-16 pb-4 sm:px-6 sm:pt-24">
+  <div class="mx-auto flex max-w-4xl flex-col gap-10">
+    <div class="flex flex-col gap-2">
+      <h1 class="text-display font-bold">Write your logic once.<br /><span class="text-muted-foreground">Run it anywhere.</span></h1>
+      <p class="max-w-xl text-body text-muted-foreground">
         Transactions, events after commit, retries and policies, built in. The same functions run from a route, an AI agent, a job or a test, on Node, Workers or Vercel.
       </p>
-      <div class="mt-8 flex flex-wrap justify-center gap-3">
-        <a href="/docs/quickstart" class="rounded-full bg-foreground px-4 py-2 text-sm font-semibold text-background hover:opacity-80">Quickstart</a>
-        <button type="button" data-copy="npm i logic-sdk" class="inline-flex cursor-pointer items-center gap-3 rounded-full border border-border px-4 py-2 text-sm hover:bg-muted">
-          <span class="font-mono text-xs">npm i logic-sdk</span>
-          <span data-part="copy" class="text-xs text-muted-foreground">Copy</span>
-        </button>
+      <div class="mt-4 flex flex-wrap items-center gap-2">
+        <Button href="/docs/quickstart">Quickstart</Button>
+        <CopyField value="npm i logic-sdk" />
       </div>
     </div>
 
-    <figure data-stage class="m-0 overflow-hidden rounded-2xl border border-border bg-muted/40">
-      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
-        <figcaption class="text-sm">
-          <span class="font-semibold">Place an order, email a receipt</span>
-          <span class="text-muted-foreground">· the part you usually wire by hand</span>
-        </figcaption>
-        <div class="flex flex-wrap items-center gap-2">
-          <Segmented label="Scenario" items={runs.map((run) => run.label)} kind="toggle" />
-          <button type="button" data-replay class="cursor-pointer rounded-md px-2 py-1 text-sm font-medium text-accent hover:bg-muted">Replay</button>
+    <Surface>
+      <figure data-stage class="m-0">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border p-2">
+          <figcaption class="px-2 text-body">
+            <span class="font-semibold">Place an order, email a receipt</span>
+            <span class="text-muted-foreground">· the part you usually wire by hand</span>
+          </figcaption>
+          <div class="flex items-center gap-0.5">
+            <Tabs label="Scenario" items={runs.map((run) => run.label)} kind="toggle" />
+            <button type="button" data-replay class="h-9 cursor-pointer rounded-lg px-3 text-body text-muted-foreground hover:bg-hover hover:text-foreground active:bg-active motion-safe:transition-colors motion-safe:duration-80">Replay</button>
+          </div>
         </div>
-      </div>
 
-      <div class="grid lg:grid-cols-2">
-        <div class="border-border p-5 lg:border-r">
-          <ol>
-            {first.steps.map((step, i) => (
-              <li data-node={i} data-pending={i > 0 || undefined} data-active={i === 0 || undefined} class="group">
-                <div class="flex items-center gap-3 rounded-xl border border-border bg-background px-3 py-2.5 shadow-xs motion-safe:transition group-data-pending:opacity-50 group-data-pending:shadow-none group-data-active:border-accent group-data-active:ring-4 group-data-active:ring-accent/10 group-data-failed:border-red-500/60 group-data-skipped:opacity-50 group-data-skipped:shadow-none">
-                  <span data-part="mark" class="grid size-6 shrink-0 place-items-center rounded-full border border-border text-xs font-medium text-muted-foreground group-data-active:border-accent group-data-active:bg-accent group-data-active:text-accent-foreground group-data-done:border-green-600/30 group-data-done:bg-green-600/10 group-data-done:text-green-700 group-data-failed:border-red-600 group-data-failed:bg-red-600 group-data-failed:text-white dark:group-data-done:text-green-400">{i + 1}</span>
+        <div class="grid lg:grid-cols-2">
+          <div class="p-2">
+            <div class="relative">
+              <span data-pill="step" aria-hidden="true" class="pointer-events-none absolute top-0 left-0 rounded-lg bg-hover opacity-0 data-shown:opacity-100 motion-safe:transition-all motion-safe:duration-160 motion-safe:ease-out"></span>
+              <ol>
+              {first.steps.map((step, i) => (
+                <li data-node={i} data-pending={i > 0 || undefined} data-active={i === 0 || undefined} class="group relative flex items-start gap-3 rounded-lg px-3 py-2">
+                  <span data-part="mark" class="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full text-micro text-muted-foreground ring-1 ring-border motion-safe:transition motion-safe:duration-80 group-data-active:bg-foreground group-data-active:text-background group-data-active:ring-foreground group-data-done:text-foreground group-data-done:ring-0 group-data-failed:bg-red-600 group-data-failed:text-white group-data-failed:ring-red-600 group-data-skipped:ring-0">{i + 1}</span>
+                  {i < first.steps.length - 1 && <span aria-hidden="true" class="absolute top-7 -bottom-2 left-5 w-px bg-border" />}
                   <span class="flex min-w-0 flex-1 flex-col">
-                    <span data-part="title" class="font-mono text-xs/5 font-medium group-data-skipped:line-through">{step.title}</span>
-                    <span data-part="sub" class="text-xs text-muted-foreground">{step.sub}</span>
+                    <span data-part="title" class="font-mono text-caption/5 text-muted-foreground group-data-active:text-foreground group-data-done:text-foreground group-data-failed:text-foreground group-data-skipped:line-through">{step.title}</span>
+                    <span data-part="sub" class="text-caption text-muted-foreground">{step.sub}</span>
                   </span>
-                  <span data-part="tag" class="shrink-0 text-xs font-medium text-muted-foreground group-data-active:text-accent group-data-done:text-green-700 group-data-failed:text-red-600 group-data-skipped:text-amber-600 dark:group-data-done:text-green-400">{i === 0 ? "now" : ""}</span>
-                </div>
-                {i < first.steps.length - 1 && <span data-part="link" aria-hidden="true" class="ml-6 block h-3 w-px bg-border data-done:bg-green-600 data-warn:bg-amber-500" />}
-              </li>
-            ))}
-          </ol>
-          <p aria-live="polite" class="mt-5 flex gap-3 text-sm/6">
-            <span data-part="step" class="w-7 shrink-0 font-medium text-accent tabular-nums">1/6</span>
-            <span data-part="caption">{first.captions[0]}</span>
-          </p>
+                  <span data-part="tag" class="shrink-0 text-caption/5 text-muted-foreground group-data-failed:text-red-600">{i === 0 ? "now" : ""}</span>
+                </li>
+              ))}
+              </ol>
+            </div>
+            <p aria-live="polite" class="mt-2 flex gap-3 px-3 py-2 text-body">
+              <span data-part="step" class="w-7 shrink-0 text-muted-foreground tabular-nums">1/6</span>
+              <span data-part="caption">{first.captions[0]}</span>
+            </p>
+          </div>
+          <div class="min-w-0 border-t border-border lg:border-t-0 lg:border-l">
+            <Code lines={heroCode} inset />
+          </div>
         </div>
-        <div class="min-w-0 bg-background">
-          <Code lines={heroCode} inset />
-        </div>
-      </div>
-    </figure>
+      </figure>
+    </Surface>
   </div>
   <script type="application/json" data-runs set:html={JSON.stringify(runs)} />
 </section>
 
 <script>
+  import { place } from "./glide";
   import type { Run, Step } from "./data";
 
   const STEP_MS = 1300;
@@ -85,7 +87,8 @@ const [first] = runs;
     const nodes = [...stage.querySelectorAll<HTMLElement>("[data-node]")];
     const lines = [...stage.querySelectorAll<HTMLElement>("[data-step]")];
     const runButtons = [...stage.querySelectorAll<HTMLButtonElement>("[data-run]")];
-    const part = (root: ParentNode, name: string) => root.querySelector<HTMLElement>(`[data-part="${name}"]`);
+    const pill = stage.querySelector<HTMLElement>('[data-pill="step"]')!;
+    const part = (root: ParentNode, name: string) => root.querySelector<HTMLElement>(`[data-part="${name}"]`)!;
     const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     let run = 0;
@@ -96,35 +99,36 @@ const [first] = runs;
       return i === active ? "active" : "pending";
     };
 
-    const render = () => {
+    const render = (animate = true) => {
       const { steps, captions } = runs[run];
-      const fails = steps.some((s) => s.result === "fail");
       const active = phase < steps.length ? phase : -1;
 
       nodes.forEach((node, i) => {
         const step = steps[i];
         const state = stateOf(step, i, active);
         for (const s of STATES) node.toggleAttribute(`data-${s}`, s === state);
-        part(node, "mark")!.textContent = MARKS[state] ?? String(i + 1);
-        part(node, "title")!.textContent = step.title;
-        part(node, "sub")!.textContent = step.sub;
-        part(node, "tag")!.textContent = state === "pending" ? "" : state === "active" ? "now" : step.tag;
-        const link = part(node, "link");
-        link?.toggleAttribute("data-done", i < phase && !(fails && i >= 2));
-        link?.toggleAttribute("data-warn", i < phase && fails && i >= 2);
+        part(node, "mark").textContent = MARKS[state] ?? String(i + 1);
+        part(node, "title").textContent = step.title;
+        part(node, "sub").textContent = step.sub;
+        part(node, "tag").textContent = state === "pending" ? "" : state === "active" ? "now" : step.tag;
       });
+
+      // one highlight glides to the running step, and goes out when the run is done
+      if (active >= 0) place(pill, nodes[active], animate && pill.hasAttribute("data-shown"));
+      pill.toggleAttribute("data-shown", active >= 0);
 
       for (const line of lines) {
         const n = Number(line.dataset.step);
-        const running = n === active + 1;
-        line.toggleAttribute("data-running", running);
-        line.toggleAttribute("data-failing", running && steps[n - 1].result === "fail");
-        line.toggleAttribute("data-skipped", phase > 2 && steps[n - 1].result === "skip");
+        const step = steps[n - 1];
+        const here = n === active + 1;
+        line.toggleAttribute("data-running", here && step.result !== "fail");
+        line.toggleAttribute("data-failing", here && step.result === "fail");
+        line.toggleAttribute("data-skipped", phase > 2 && step.result === "skip");
       }
 
       const c = Math.min(phase, steps.length);
-      part(stage, "step")!.textContent = c < steps.length ? `${c + 1}/${steps.length}` : "✓";
-      part(stage, "caption")!.textContent = captions[c];
+      part(stage, "step").textContent = c < steps.length ? `${c + 1}/${steps.length}` : "✓";
+      part(stage, "caption").textContent = captions[c];
     };
 
     const restart = () => {
@@ -140,8 +144,9 @@ const [first] = runs;
       });
     }
     stage.querySelector("[data-replay]")?.addEventListener("click", restart);
+    new ResizeObserver(() => render(false)).observe(stage);
 
-    render();
+    render(false);
     if (!still) {
       setInterval(() => {
         if (document.hidden) return;
@@ -149,17 +154,5 @@ const [first] = runs;
         render();
       }, STEP_MS);
     }
-  }
-
-  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
-    const label = button.querySelector('[data-part="copy"]')!;
-    button.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(button.dataset.copy!);
-        label.textContent = "Copied";
-      } catch {
-        label.textContent = "Select to copy";
-      }
-    });
   }
 </script>

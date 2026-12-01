@@ -8,19 +8,18 @@ import { callers } from "./data";
 
 <Section>
   <SectionHead
-    eyebrow="One function, every caller"
     title="Your API, your agent and your tests call the same thing."
     lede="Bind who is calling, then run. No second implementation for the AI tool, and no mock for the test."
   />
-  <div class="grid gap-4 md:grid-cols-2">
+  <div class="grid gap-x-8 gap-y-8 md:grid-cols-2">
     {callers.map((caller) => (
-      <article class="flex flex-col gap-2 rounded-2xl border border-border bg-background p-6">
-        <header class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <h3 class="font-semibold">{caller.name}</h3>
-          <span class="font-mono text-xs text-muted-foreground">{caller.pkg}</span>
+      <article class="flex flex-col gap-2">
+        <header class="flex flex-wrap items-baseline justify-between gap-x-3">
+          <h3 class="text-subtitle font-semibold">{caller.name}</h3>
+          <span class="font-mono text-caption text-muted-foreground">{caller.pkg}</span>
         </header>
-        <p class="text-sm/6 text-muted-foreground">{caller.blurb}</p>
-        <div class="mt-2 flex flex-1 flex-col justify-center rounded-xl border border-border bg-muted/40 p-4">
+        <p class="text-body text-muted-foreground">{caller.blurb}</p>
+        <div class="mt-1 flex flex-1 flex-col justify-center rounded-xl bg-hover p-4">
           <Code lines={caller.code} />
         </div>
       </article>

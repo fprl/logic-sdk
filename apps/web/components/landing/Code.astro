@@ -24,10 +24,10 @@ const color: Record<Token["kind"], string> = {
 };
 ---
 
-<pre class:list={["m-0 overflow-x-auto bg-transparent p-0 font-mono text-xs/5 text-foreground", inset && "py-5"]}><code class="block min-w-max">{rows.map(({ text, step }) => (
+<pre class:list={["m-0 overflow-x-auto bg-transparent p-0 font-mono text-caption/5 text-foreground", inset && "py-5"]}><code class="block min-w-max">{rows.map(({ text, step }) => (
   <span
     class:list={[
-      "block min-h-5 whitespace-pre data-running:bg-accent/10 data-failing:bg-red-500/10 data-skipped:opacity-40 motion-safe:transition",
+      "block min-h-5 whitespace-pre data-running:bg-hover data-failing:bg-red-500/10 data-skipped:opacity-40 motion-safe:transition motion-safe:duration-160",
       inset && "px-5",
     ]}
     data-step={step || undefined}

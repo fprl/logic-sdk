@@ -8,27 +8,28 @@ import { builtIn, byHand, writeCode } from "./data";
 ---
 
 <Section>
-  <SectionHead eyebrow="The problem" title="That receipt is a week of plumbing in a plain TypeScript backend." />
-  <div class="grid gap-4 md:grid-cols-2">
-    <div class="rounded-2xl border border-border bg-background p-6">
-      <h3 class="text-sm font-semibold text-muted-foreground">What you wire yourself</h3>
-      <ol class="mt-4 grid list-decimal gap-3 pl-5 marker:text-sm marker:text-muted-foreground">
+  <SectionHead
+    title="That receipt is a week of plumbing in a plain TypeScript backend."
+    lede="You write a mutation that emits and a listener that reacts. The rest comes from the library, and behaves the same on every platform."
+  />
+  <div class="grid gap-8 md:grid-cols-2">
+    <div class="flex flex-col gap-3">
+      <h3 class="text-subtitle font-semibold">What you wire yourself</h3>
+      <ol class="grid list-decimal gap-2 pl-5 text-body marker:text-muted-foreground">
         {byHand.map((chore) => (
-          <li class="pl-1 text-sm/6">
-            <span class="block font-medium">{chore.what}</span>
-            <span class="text-muted-foreground">{chore.why}</span>
+          <li class="pl-1">
+            {chore.what}
+            <span class="block text-muted-foreground">{chore.why}</span>
           </li>
         ))}
       </ol>
     </div>
-    <div class="flex flex-col gap-4 rounded-2xl border border-border bg-background p-6">
-      <h3 class="text-sm font-semibold text-muted-foreground">What you write with Logic SDK</h3>
-      <p class="text-xl font-semibold tracking-tight">A mutation that emits. A listener that reacts.</p>
-      <p class="text-sm/6 text-muted-foreground">The transaction, the outbox, the worker, the retries, the policy and the test rollback come from the library. They behave the same on every platform.</p>
-      <div class="rounded-xl border border-border bg-muted/40 p-4">
+    <div class="flex flex-col gap-3">
+      <h3 class="text-subtitle font-semibold">What you write with Logic SDK</h3>
+      <div class="rounded-xl bg-hover p-4">
         <Code lines={writeCode} />
       </div>
-      <CheckList items={builtIn} class="mt-auto sm:grid-cols-2" />
+      <CheckList items={builtIn} class="mt-1 sm:grid-cols-2" />
     </div>
   </div>
 </Section>

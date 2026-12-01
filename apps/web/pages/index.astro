@@ -2,6 +2,7 @@
 import PageLayout from "blume/components/layout/PageLayout.astro";
 import data from "blume:data";
 import Agents from "../components/landing/Agents.astro";
+import Button from "../components/landing/Button.astro";
 import Callers from "../components/landing/Callers.astro";
 import Deploy from "../components/landing/Deploy.astro";
 import Features from "../components/landing/Features.astro";
@@ -38,21 +39,21 @@ const { config } = data;
     <Agents />
 
     <Section>
-      <div class="flex flex-col items-center text-center">
-        <h2 class="text-3xl font-semibold tracking-tight sm:text-4xl">Start with one module.</h2>
-        <p class="mt-4 text-base/7 text-muted-foreground">Add it next to the code you have. Move the rest when it pays off.</p>
-        <div class="mt-8 flex flex-wrap justify-center gap-3">
-          <a href="/docs/quickstart" class="rounded-full bg-foreground px-4 py-2 text-sm font-semibold text-background hover:opacity-80">Read the quickstart</a>
-          <a href="https://github.com/fprl/logic-sdk/tree/main/examples" class="rounded-full border border-border px-4 py-2 text-sm font-semibold hover:bg-muted">See the examples</a>
-        </div>
+      <div class="flex flex-col gap-1">
+        <h2 class="text-title font-semibold">Start with one module.</h2>
+        <p class="text-body text-muted-foreground">Add it next to the code you have. Move the rest when it pays off.</p>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <Button href="/docs/quickstart">Read the quickstart</Button>
+        <Button href="https://github.com/fprl/logic-sdk/tree/main/examples" variant="ghost">See the examples</Button>
       </div>
     </Section>
   </main>
 
-  <footer slot="footer" class="border-t border-border px-4 py-6 sm:px-6">
-    <div class="mx-auto flex max-w-5xl flex-wrap justify-between gap-4 text-sm text-muted-foreground">
+  <footer slot="footer" class="px-4 py-8 sm:px-6">
+    <div class="mx-auto flex max-w-4xl flex-wrap justify-between gap-4 border-t border-border pt-6 text-caption text-muted-foreground">
       <span>Logic SDK · MIT license</span>
-      <nav aria-label="Footer" class="flex gap-5">
+      <nav aria-label="Footer" class="flex gap-4">
         <a href="/docs" class="hover:text-foreground">Docs</a>
         <a href="/docs/reference/glossary" class="hover:text-foreground">Glossary</a>
         <a href="https://github.com/fprl/logic-sdk" class="hover:text-foreground">GitHub</a>
@@ -63,7 +64,9 @@ const { config } = data;
 </PageLayout>
 
 <script>
+  import { setUpGlide } from "../components/landing/glide";
   import { setUpTabs } from "../components/landing/tabs";
 
   setUpTabs();
+  setUpGlide();
 </script>

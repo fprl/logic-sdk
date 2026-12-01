@@ -1,45 +1,41 @@
 ---
-// Policies, errors, crons and tests: one tab each, with a small diagram and the code.
+// Policies, errors, crons and tests: one tab each, with the steps it takes and the code.
 import CheckList from "./CheckList.astro";
 import Code from "./Code.astro";
 import Section from "./Section.astro";
 import SectionHead from "./SectionHead.astro";
-import Segmented from "./Segmented.astro";
+import Surface from "./Surface.astro";
+import Tabs from "./Tabs.astro";
 import { features } from "./data";
-
-const tone = {
-  accent: "border-accent/50",
-  good: "border-green-600/40",
-};
 ---
 
 <Section id="features" tabs>
-  <SectionHead eyebrow="More built in" title="Policies, errors, crons and tests, in the same shape.">
-    <Segmented label="Features" items={features.map((f) => f.label)} />
-  </SectionHead>
+  <SectionHead title="Policies, errors, crons and tests, in the same shape." lede="Each one is a few lines next to the function it guards, schedules or tests." />
+  <Tabs label="Features" items={features.map((f) => f.label)} />
   {features.map((f, i) => (
-    <div role="tabpanel" data-panel={i} hidden={i !== 0} class="grid overflow-hidden rounded-2xl border border-border bg-muted/40 lg:grid-cols-2">
-      <div class="flex flex-col gap-6 border-border p-6 lg:border-r">
-        <div>
-          <h3 class="font-mono text-sm font-medium">{f.title}</h3>
-          <p class="mt-2 text-sm/6 text-muted-foreground">{f.blurb}</p>
+    <div role="tabpanel" data-panel={i} hidden={i !== 0}>
+      <Surface class="grid lg:grid-cols-2">
+        <div class="flex flex-col gap-4 p-5">
+          <div class="flex flex-col gap-1">
+            <h3 class="font-mono text-caption/5 font-semibold">{f.title}</h3>
+            <p class="text-body text-muted-foreground">{f.blurb}</p>
+          </div>
+          <ol>
+            {f.steps.map((step, s) => (
+              <li class="relative flex items-baseline gap-3 py-1.5">
+                <span class="relative top-px size-2 shrink-0 rounded-full bg-foreground" aria-hidden="true" />
+                {s < f.steps.length - 1 && <span aria-hidden="true" class="absolute top-5 -bottom-2 left-1 w-px bg-border" />}
+                <span class="font-mono text-caption/5">{step.title}</span>
+                <span class="ml-auto text-right text-caption text-muted-foreground">{step.sub}</span>
+              </li>
+            ))}
+          </ol>
+          <CheckList items={f.points} class="mt-auto" />
         </div>
-        <ol>
-          {f.steps.map((step, s) => (
-            <li>
-              <div class:list={["flex items-baseline justify-between gap-3 rounded-xl border bg-background px-3 py-2.5 shadow-xs", step.tone ? tone[step.tone] : "border-border"]}>
-                <span class="font-mono text-xs/5 font-medium">{step.title}</span>
-                <span class="text-right text-xs text-muted-foreground">{step.sub}</span>
-              </div>
-              {s < f.steps.length - 1 && <span aria-hidden="true" class="ml-5 block h-3 w-px bg-accent/50" />}
-            </li>
-          ))}
-        </ol>
-        <CheckList items={f.points} class="mt-auto" />
-      </div>
-      <div class="min-w-0 bg-background p-6">
-        <Code lines={f.code} />
-      </div>
+        <div class="min-w-0 border-t border-border p-5 lg:border-t-0 lg:border-l">
+          <Code lines={f.code} />
+        </div>
+      </Surface>
     </div>
   ))}
 </Section>

@@ -1,5 +1,5 @@
 ---
-// A list with a green check on each item.
+// A list with a check on each item.
 interface Props {
   items: string[];
   class?: string;
@@ -8,10 +8,10 @@ interface Props {
 const { items, class: className } = Astro.props;
 ---
 
-<ul class:list={["grid gap-2 text-sm", className]}>
+<ul class:list={["grid gap-1.5 text-body", className]}>
   {items.map((item) => (
     <li class="flex gap-2">
-      <svg class="mt-0.5 size-4 shrink-0 text-green-600 dark:text-green-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>
+      <svg class="mt-0.75 size-3.5 shrink-0 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>
       <span>{item}</span>
     </li>
   ))}

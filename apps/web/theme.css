@@ -23,3 +23,33 @@
 .glossary > dd { color: var(--blume-muted-foreground, inherit); }
 .glossary > dd > p { margin: 0 !important; }
 @media (max-width: 560px) { .glossary { grid-template-columns: 1fr; } .glossary > dd { border-top: 0; padding-top: 0; } }
+
+/* Fluid Functionalism's state fills and type roles (fluidfunctionalism.com, MIT), as Tailwind utilities:
+   bg-hover and bg-active for hover and pressed or selected, and text-display … text-micro, each a size and a line height. */
+:root {
+  --hover: rgb(0 0 0 / 0.04);
+  --active: rgb(0 0 0 / 0.07);
+}
+
+:root[data-theme="dark"] {
+  --hover: rgb(255 255 255 / 0.06);
+  --active: rgb(255 255 255 / 0.1);
+}
+
+@theme {
+  --color-hover: var(--hover);
+  --color-active: var(--active);
+
+  --text-display: 28px;
+  --text-display--line-height: 34px;
+  --text-title: 16px;
+  --text-title--line-height: 22px;
+  --text-subtitle: 14px;
+  --text-subtitle--line-height: 20px;
+  --text-body: 13px;
+  --text-body--line-height: 20px;
+  --text-caption: 12px;
+  --text-caption--line-height: 16px;
+  --text-micro: 11px;
+  --text-micro--line-height: 14px;
+}

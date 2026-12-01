@@ -1,0 +1,14 @@
+---
+// A framed area: a 4px hover-tint frame around the page background, with concentric corners (16px outside, 12px in).
+interface Props {
+  class?: string;
+}
+
+const { class: className } = Astro.props;
+---
+
+<div class="rounded-2xl bg-hover p-1">
+  <div class:list={["overflow-hidden rounded-xl bg-background", className]}>
+    <slot />
+  </div>
+</div>

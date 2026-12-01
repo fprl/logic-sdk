@@ -165,7 +165,7 @@ export const features: {
       "const placed = await caller.try(placeOrder, input);",
       "if (!placed.ok) switch (placed.error.code) {",
       "  case \"inventory.outOfStock\":",
-      "    return `Sorry, ${placed.error.details.sku} sold out`;",
+      "    return `${placed.error.details.sku} is sold out`;",
       "  case \"orders.placeOrder.invalidInput\":",
       "    return placed.error.details.issues;",
       "  default:",
