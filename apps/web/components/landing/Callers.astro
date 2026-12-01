@@ -5,7 +5,7 @@ import SectionHead from "./SectionHead.astro";
 import { callers } from "./data";
 ---
 
-<section class="light alt">
+<section>
   <div class="wrap">
     <SectionHead
       eyebrow="One function, every caller"
@@ -19,7 +19,7 @@ import { callers } from "./data";
             <h3>{caller.name}</h3>
             <code>{caller.pkg}</code>
           </header>
-          <p>{caller.blurb}</p>
+          <p class="muted">{caller.blurb}</p>
           <div class="snippet"><Code lines={caller.code} /></div>
         </article>
       ))}
@@ -30,16 +30,14 @@ import { callers } from "./data";
 <style>
   .callers {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr));
-    gap: 16px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+    gap: 1rem;
   }
 
-  .callers .card {
+  .card {
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    padding: 24px;
-    border-radius: 20px;
+    gap: 0.5rem;
   }
 
   header {
@@ -47,38 +45,28 @@ import { callers } from "./data";
     flex-wrap: wrap;
     align-items: baseline;
     justify-content: space-between;
-    gap: 4px 12px;
-  }
-
-  h3 {
-    margin: 0;
-    font-size: 21px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
+    gap: 0.25rem 0.75rem;
   }
 
   header code {
     padding: 0;
+    border: 0;
     background: none;
-    color: var(--ink-2);
+    color: var(--blume-muted-foreground);
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: 0.75rem;
   }
 
   p {
-    margin: 0 0 4px;
-    font-size: 14px;
+    font-size: 0.875rem;
     line-height: 1.5;
-    color: var(--ink-2);
   }
 
-  .card .snippet {
+  .snippet {
     flex: 1;
-    min-height: 150px;
     display: flex;
     flex-direction: column;
     justify-content: center;
-    border: 0;
-    border-radius: 12px;
+    margin-top: 0.5rem;
   }
 </style>

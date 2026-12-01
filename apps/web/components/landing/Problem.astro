@@ -1,41 +1,32 @@
 ---
 // The problem: what a plain TypeScript backend makes you wire for that receipt, next to what you write instead.
+import CheckList from "./CheckList.astro";
 import Code from "./Code.astro";
 import SectionHead from "./SectionHead.astro";
 import { builtIn, byHand, writeCode } from "./data";
 ---
 
-<section class="light alt">
+<section>
   <div class="wrap">
     <SectionHead eyebrow="The problem" title="That receipt is a week of plumbing in a plain TypeScript backend." />
     <div class="columns">
       <div class="card">
         <h3>What you wire yourself</h3>
         <ol class="chores">
-          {byHand.map((chore, i) => (
+          {byHand.map((chore) => (
             <li>
-              <span class="n">{i + 1}</span>
-              <span>
-                <strong>{chore.what}</strong>
-                <span class="why">{chore.why}</span>
-              </span>
+              <strong>{chore.what}</strong>
+              <span class="why">{chore.why}</span>
             </li>
           ))}
         </ol>
       </div>
       <div class="card answer">
         <h3>What you write with Logic SDK</h3>
-        <p class="big">A mutation that emits.<br />A listener that reacts.</p>
-        <p>The transaction, the outbox, the worker, the retries, the policy and the test rollback come from the library. They behave the same on every platform.</p>
+        <p class="big">A mutation that emits. A listener that reacts.</p>
+        <p class="muted">The transaction, the outbox, the worker, the retries, the policy and the test rollback come from the library. They behave the same on every platform.</p>
         <div class="snippet"><Code lines={writeCode} /></div>
-        <ul class="chips">
-          {builtIn.map((item) => (
-            <li>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>
-              {item}
-            </li>
-          ))}
-        </ul>
+        <div class="built-in"><CheckList items={builtIn} /></div>
       </div>
     </div>
   </div>
@@ -44,113 +35,69 @@ import { builtIn, byHand, writeCode } from "./data";
 <style>
   .columns {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
-    gap: 20px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+    gap: 1rem;
   }
 
   h3 {
-    margin: 0 0 16px;
-    font-size: 13px;
+    margin-bottom: 0.75rem;
+    color: var(--blume-muted-foreground);
+    font-size: 0.8125rem;
     font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--ink-2);
   }
 
   .chores {
-    list-style: none;
     margin: 0;
-    padding: 0;
+    padding-left: 1.25rem;
+    display: grid;
+    gap: 0.75rem;
   }
 
   .chores li {
-    display: flex;
-    align-items: flex-start;
-    gap: 14px;
-    padding: 12px 0;
-    border-top: 1px solid #f0f0f2;
+    padding-left: 0.25rem;
+    font-size: 0.9375rem;
+    line-height: 1.45;
   }
 
-  .n {
-    flex: none;
-    width: 22px;
-    height: 22px;
-    display: grid;
-    place-items: center;
-    border-radius: 99px;
-    background: #fff1e6;
-    color: #bf4800;
-    font-size: 12px;
-    font-weight: 700;
+  .chores li::marker {
+    color: var(--blume-muted-foreground);
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
   }
 
   strong {
     display: block;
-    font-size: 16px;
     font-weight: 600;
   }
 
   .why {
-    font-size: 14px;
-    line-height: 1.45;
-    color: var(--ink-2);
+    color: var(--blume-muted-foreground);
+    font-size: 0.875rem;
   }
 
   .answer {
     display: flex;
     flex-direction: column;
-    gap: 22px;
-    background: var(--night);
-    color: var(--on-dark);
-    box-shadow: none;
+    gap: 1rem;
   }
 
   .answer h3 {
     margin: 0;
-    color: var(--on-dark-3);
   }
 
-  .answer p {
-    margin: 0;
-    font-size: 16px;
+  .big {
+    font-size: 1.25rem;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    line-height: 1.3;
+  }
+
+  .answer .muted {
+    font-size: 0.9375rem;
     line-height: 1.55;
-    color: var(--on-dark-2);
   }
 
-  .answer .big {
-    font-size: clamp(24px, 3vw, 30px);
-    font-weight: 700;
-    line-height: 1.15;
-    letter-spacing: -0.02em;
-    color: var(--on-dark);
-  }
-
-  .answer .snippet {
-    background: var(--panel-2);
-  }
-
-  .chips {
-    list-style: none;
-    margin: auto 0 0;
-    padding: 0;
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
-    gap: 12px;
-  }
-
-  .chips li {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 12px 14px;
-    border: 1px solid var(--hairline);
-    border-radius: 12px;
-    background: var(--panel-2);
-    font-size: 14px;
-  }
-
-  .chips svg {
-    flex: none;
-    color: var(--green);
+  .built-in :global(.checks) {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
   }
 </style>

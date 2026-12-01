@@ -37,7 +37,7 @@ const { config } = data;
     <Callers />
     <Agents />
 
-    <section class="light cta">
+    <section class="cta">
       <div class="wrap">
         <h2>Start with one module.</h2>
         <p class="lede">Add it next to the code you have. Move the rest when it pays off.</p>
@@ -68,37 +68,31 @@ const { config } = data;
 
 <style>
   .cta .wrap {
-    max-width: 900px;
     align-items: center;
-    gap: 22px;
+    gap: 1rem;
     text-align: center;
   }
 
-  .cta h2 {
-    font-size: clamp(40px, 5vw, 64px);
-    letter-spacing: -0.035em;
-  }
-
-  .cta .lede {
-    max-width: 560px;
-    font-size: 19px;
+  .cta .actions {
+    margin-top: 0.5rem;
   }
 
   .footer {
-    max-width: 1200px;
+    max-width: 67rem;
     margin: 0 auto;
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
-    gap: 16px;
-    padding: 24px 16px;
-    font-size: 13px;
+    gap: 1rem;
+    padding: 1.5rem 1rem;
+    border-top: 1px solid var(--blume-border);
+    font-size: 0.8125rem;
     color: var(--blume-muted-foreground);
   }
 
   nav {
     display: flex;
-    gap: 20px;
+    gap: 1.25rem;
   }
 
   .footer a {

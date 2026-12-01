@@ -1,19 +1,19 @@
 ---
-// A dark code block for the homepage. A line can carry the hero's step number, which the animation highlights.
+// A code block for the homepage, in the site's light or dark theme. A line can carry the hero's step number, which
+// the animation highlights.
 import { highlight } from "./highlight";
 
 type Line = string | { text: string; step: number };
 interface Props {
   lines: Line[];
-  class?: string;
 }
 
-const { lines, class: className } = Astro.props;
+const { lines } = Astro.props;
 const rows = lines.map((line) => (typeof line === "string" ? { text: line, step: 0 } : line));
 ---
 
-<pre class:list={["lsdk-code", className]}><code>{rows.map(({ text, step }) => (
-  <span class="line" data-step={step || undefined}>{highlight(text).map((t) => <span class={`t-${t.kind}`}>{t.text}</span>)}</span>
+<pre class="lsdk-code"><code>{rows.map(({ text, step }) => (
+  <span class="line" data-step={step || undefined}>{highlight(text).map((t) => <span class={t.kind}>{t.text}</span>)}</span>
 ))}</code></pre>
 
 <style>
@@ -21,20 +21,21 @@ const rows = lines.map((line) => (typeof line === "string" ? { text: line, step:
     margin: 0;
     padding: 0;
     overflow-x: auto;
-    background: transparent;
-    font-family: var(--blume-font-mono), ui-monospace, Menlo, monospace;
-    font-size: 13px;
+    background: none;
+    border: 0;
+    color: var(--syntax-plain);
+    font-family: var(--mono);
+    font-size: 0.8125rem;
     line-height: 1.6;
-    color: #e5e5ea;
   }
 
-  .lsdk-code code {
+  code {
     display: block;
     min-width: max-content;
-    font: inherit;
-    background: none;
     padding: 0;
     border: 0;
+    background: none;
+    font: inherit;
   }
 
   .line {
@@ -45,9 +46,23 @@ const rows = lines.map((line) => (typeof line === "string" ? { text: line, step:
     transition: background-color 0.3s, opacity 0.3s;
   }
 
-  .t-kw { color: #ff7ab2; }
-  .t-str { color: #fc6a5d; }
-  .t-com { color: #7f8c98; }
-  .t-num { color: #d9c97c; }
-  .t-fn { color: #67b7a4; }
+  .kw {
+    color: var(--syntax-keyword);
+  }
+
+  .str {
+    color: var(--syntax-string);
+  }
+
+  .com {
+    color: var(--syntax-comment);
+  }
+
+  .num {
+    color: var(--syntax-number);
+  }
+
+  .fn {
+    color: var(--syntax-function);
+  }
 </style>

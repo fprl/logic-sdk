@@ -1,5 +1,5 @@
 ---
-// A list with a green check on each item.
+// A list with a check on each item, like the docs' diagrams.
 interface Props {
   items: string[];
 }
@@ -10,7 +10,7 @@ const { items } = Astro.props;
 <ul class="checks">
   {items.map((item) => (
     <li>
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>
+      <span class="icon" aria-hidden="true">✓</span>
       <span>{item}</span>
     </li>
   ))}
@@ -21,23 +21,28 @@ const { items } = Astro.props;
     list-style: none;
     margin: 0;
     padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
+    display: grid;
+    gap: 0.5rem;
   }
 
   li {
     display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    font-size: 14px;
+    align-items: baseline;
+    gap: 0.5rem;
+    font-size: 0.875rem;
     line-height: 1.5;
-    color: #d2d2d7;
   }
 
-  svg {
+  .icon {
     flex: none;
-    margin-top: 3px;
-    color: var(--green);
+    display: inline-grid;
+    place-items: center;
+    width: 0.95rem;
+    height: 0.95rem;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--good) 12%, transparent);
+    color: var(--good);
+    font-size: 0.625rem;
+    line-height: 1;
   }
 </style>
