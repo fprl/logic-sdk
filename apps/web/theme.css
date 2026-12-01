@@ -29,11 +29,13 @@
 :root {
   --hover: rgb(0 0 0 / 0.04);
   --active: rgb(0 0 0 / 0.07);
+  --faint: #8f8f8f;
 }
 
 :root[data-theme="dark"] {
   --hover: rgb(255 255 255 / 0.06);
   --active: rgb(255 255 255 / 0.1);
+  --faint: #737373;
 }
 
 @theme {
@@ -52,4 +54,26 @@
   --text-caption--line-height: 16px;
   --text-micro: 11px;
   --text-micro--line-height: 14px;
+}
+
+/* The homepage's marketing scale, after Apple and Vercel: a large size step between headlines and text, with tight
+   tracking on the large sizes. text-headline for the page title, text-section for a section, text-lead for a lead
+   paragraph, text-lede under a title, text-heading for a block inside a section. text-faint is a lighter gray. */
+@theme {
+  --color-faint: var(--faint);
+
+  --text-headline: clamp(2.75rem, 6vw, 4.25rem);
+  --text-headline--line-height: 1.02;
+  --text-headline--letter-spacing: -0.035em;
+  --text-section: clamp(2.125rem, 4vw, 3rem);
+  --text-section--line-height: 1.08;
+  --text-section--letter-spacing: -0.03em;
+  --text-lead: clamp(1.5rem, 3vw, 2.125rem);
+  --text-lead--line-height: 1.3;
+  --text-lead--letter-spacing: -0.015em;
+  --text-lede: 18px;
+  --text-lede--line-height: 28px;
+  --text-heading: 20px;
+  --text-heading--line-height: 28px;
+  --text-heading--letter-spacing: -0.01em;
 }

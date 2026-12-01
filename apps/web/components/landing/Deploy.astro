@@ -1,54 +1,29 @@
 ---
-// Deploy anywhere: pick a platform, and only the entry file changes.
-import Code from "./Code.astro";
+// Deploy anywhere: pick a platform, and see the one file that changes.
+import CodeWindow from "./CodeWindow.astro";
+import Picker from "./Picker.astro";
 import Section from "./Section.astro";
 import SectionHead from "./SectionHead.astro";
-import Surface from "./Surface.astro";
-import Tabs from "./Tabs.astro";
-import { platforms, sharedFiles } from "./data";
+import { platforms } from "./data";
+
+const longest = Math.max(...platforms.map((p) => p.code.length));
 ---
 
 <Section id="deploy" tabs>
   <SectionHead
     title="Change platforms by changing one file."
-    lede="Your modules never import a platform. The entry file picks the database, the jobs adapter and the host. Functions, policies, events and tests stay as they are."
+    lede="Your modules never import a platform. The entry file picks the database, the jobs adapter and the host. Functions, policies, events and tests stay the same."
   />
-  <Tabs label="Platforms" items={platforms.map((p) => p.label)} />
-  {platforms.map((p, i) => (
-    <div role="tabpanel" data-panel={i} hidden={i !== 0} class="grid gap-4 lg:grid-cols-3">
-      <div class="flex min-w-0 flex-col gap-4">
-        <ul aria-label="Your app's files" class="rounded-xl bg-hover p-1">
-          {sharedFiles.map((file) => (
-            <li class="flex h-7 items-center justify-between gap-3 px-2 text-caption">
-              <span class="font-mono text-muted-foreground">{file}</span>
-              <span class="text-muted-foreground">unchanged</span>
-            </li>
-          ))}
-          <li class="flex h-7 items-center justify-between gap-3 rounded-lg bg-active px-2 text-caption">
-            <span class="font-mono font-semibold">{p.file}</span>
-            <span class="font-semibold">changes</span>
-          </li>
-        </ul>
-        <dl class="grid gap-3 px-1">
-          {p.facts.map((fact) => (
-            <div>
-              <dt class="text-caption text-muted-foreground">{fact.k}</dt>
-              <dd class="text-body">{fact.v}</dd>
-            </div>
-          ))}
-        </dl>
-      </div>
-      <div class="min-w-0 lg:col-span-2">
-        <Surface>
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5 text-caption">
-            <span class="font-mono">{p.file}</span>
-            <span class="text-muted-foreground">The only file that changes</span>
-          </div>
-          <div class="p-4">
-            <Code lines={p.code} />
-          </div>
-        </Surface>
-      </div>
+  <div class="flex flex-col-reverse gap-6 md:flex-row md:items-start">
+    <div class="min-w-0 flex-1">
+      {platforms.map((p, i) => (
+        <div role="tabpanel" data-panel={i} hidden={i !== 0}>
+          <CodeWindow title={p.file} note="The only file that changes" lines={p.code} minLines={longest} />
+        </div>
+      ))}
     </div>
-  ))}
+    <div class="md:w-44 md:shrink-0">
+      <Picker label="Run it on" items={platforms.map((p) => p.label)} more={{ label: "See all adapters", href: "/docs/reference/adapters" }} />
+    </div>
+  </div>
 </Section>

@@ -8,10 +8,15 @@ interface Props {
   lines: Line[];
   /** Pad each line instead of the block, so a highlighted line spans the full width. */
   inset?: boolean;
+  /** Show line numbers. */
+  numbered?: boolean;
+  /** Pad with blank, unnumbered lines up to this many, so panels that swap keep one height. */
+  minLines?: number;
 }
 
-const { lines, inset = false } = Astro.props;
+const { lines, inset = false, numbered = false, minLines = 0 } = Astro.props;
 const rows = lines.map((line) => (typeof line === "string" ? { text: line, step: 0 } : line));
+const padding = Math.max(0, minLines - rows.length);
 
 // Xcode's default themes, in Tailwind's palette
 const color: Record<Token["kind"], string> = {
@@ -24,12 +29,12 @@ const color: Record<Token["kind"], string> = {
 };
 ---
 
-<pre class:list={["m-0 overflow-x-auto bg-transparent p-0 font-mono text-caption/5 text-foreground", inset && "py-5"]}><code class="block min-w-max">{rows.map(({ text, step }) => (
+<pre class:list={["m-0 overflow-x-auto bg-transparent p-0 font-mono text-caption/5 text-foreground", inset && "py-5"]}><code class="block min-w-max">{rows.map(({ text, step }, i) => (
   <span
     class:list={[
       "block min-h-5 whitespace-pre data-running:bg-hover data-failing:bg-red-500/10 data-skipped:opacity-40 motion-safe:transition motion-safe:duration-160",
       inset && "px-5",
     ]}
     data-step={step || undefined}
-  >{highlight(text).map((t) => <span class={color[t.kind]}>{t.text}</span>)}</span>
-))}</code></pre>
+  >{numbered && <span aria-hidden="true" class="inline-block w-6 pr-4 text-right text-faint select-none">{i + 1}</span>}{highlight(text).map((t) => <span class={color[t.kind]}>{t.text}</span>)}</span>
+))}{Array.from({ length: padding }, () => <span aria-hidden="true" class="block min-h-5" />)}</code></pre>

@@ -1,5 +1,5 @@
 ---
-// A section's title and lede. Hierarchy comes from size and weight: no eyebrow, no uppercase.
+// A section's title and lede: a large size step, then the text size. No eyebrow, no uppercase.
 interface Props {
   title: string;
   lede?: string;
@@ -8,7 +8,7 @@ interface Props {
 const { title, lede } = Astro.props;
 ---
 
-<header class="flex flex-col gap-1">
-  <h2 class="text-title font-semibold">{title}</h2>
-  {lede && <p class="max-w-xl text-body text-muted-foreground">{lede}</p>}
+<header class="flex max-w-3xl flex-col gap-4">
+  <h2 class="text-section font-semibold text-balance">{title}</h2>
+  {lede && <p class="text-lede text-muted-foreground">{lede}</p>}
 </header>

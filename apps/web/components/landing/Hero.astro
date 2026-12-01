@@ -10,25 +10,27 @@ import { heroCode, runs } from "./data";
 const [first] = runs;
 ---
 
-<section class="px-4 pt-16 pb-4 sm:px-6 sm:pt-24">
-  <div class="mx-auto flex max-w-4xl flex-col gap-10">
-    <div class="flex flex-col gap-2">
-      <h1 class="text-display font-bold">Write your logic once.<br /><span class="text-muted-foreground">Run it anywhere.</span></h1>
-      <p class="max-w-xl text-body text-muted-foreground">
-        Transactions, events after commit, retries and policies, built in. The same functions run from a route, an AI agent, a job or a test, on Node, Workers or Vercel.
-      </p>
-      <div class="mt-4 flex flex-wrap items-center gap-2">
-        <Button href="/docs/quickstart">Quickstart</Button>
-        <CopyField value="npm i logic-sdk" />
+<section class="px-4 pt-16 pb-8 sm:px-6 sm:pt-28">
+  <div class="mx-auto flex max-w-6xl flex-col gap-14 sm:gap-18">
+    <div class="flex flex-wrap items-end justify-between gap-x-16 gap-y-8">
+      <h1 class="flex-auto text-headline font-semibold text-balance lg:flex-1">Write your logic once.<br /><span class="text-faint">Run it anywhere.</span></h1>
+      <div class="flex max-w-md flex-col gap-6 pb-1">
+        <p class="text-lede text-muted-foreground">
+          Queries, mutations and listeners for TypeScript. Transactions, events after commit, retries and policies come built in. The same function runs on Node, Workers and Vercel.
+        </p>
+        <div class="flex flex-wrap items-center gap-2">
+          <Button href="/docs/quickstart">Quickstart</Button>
+          <CopyField value="npm i logic-sdk" />
+        </div>
       </div>
     </div>
 
     <Surface>
       <figure data-stage class="m-0">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border p-2">
-          <figcaption class="px-2 text-body">
+          <figcaption class="px-2 text-subtitle">
             <span class="font-semibold">Place an order, email a receipt</span>
-            <span class="text-muted-foreground">· the part you usually wire by hand</span>
+            <span class="text-faint">· the part you usually wire by hand</span>
           </figcaption>
           <div class="flex items-center gap-0.5">
             <Tabs label="Scenario" items={runs.map((run) => run.label)} kind="toggle" />
@@ -54,7 +56,7 @@ const [first] = runs;
               ))}
               </ol>
             </div>
-            <p aria-live="polite" class="mt-2 flex gap-3 px-3 py-2 text-body">
+            <p aria-live="polite" class="mt-2 flex gap-3 px-3 py-2 text-subtitle">
               <span data-part="step" class="w-7 shrink-0 text-muted-foreground tabular-nums">1/6</span>
               <span data-part="caption">{first.captions[0]}</span>
             </p>

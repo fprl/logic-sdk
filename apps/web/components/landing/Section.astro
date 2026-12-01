@@ -8,8 +8,8 @@ interface Props {
 const { id, tabs = false } = Astro.props;
 ---
 
-<section id={id} data-tabs={tabs || undefined} class="scroll-mt-16 px-4 py-12 sm:px-6 sm:py-16">
-  <div class="mx-auto flex max-w-4xl flex-col gap-5">
+<section id={id} data-tabs={tabs || undefined} class="scroll-mt-16 px-4 py-20 sm:px-6 sm:py-28">
+  <div class="mx-auto flex max-w-6xl flex-col gap-10">
     <slot />
   </div>
 </section>

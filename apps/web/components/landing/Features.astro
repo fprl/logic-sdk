@@ -10,29 +10,28 @@ import { features } from "./data";
 ---
 
 <Section id="features" tabs>
-  <SectionHead title="Policies, errors, crons and tests, in the same shape." lede="Each one is a few lines next to the function it guards, schedules or tests." />
+  <SectionHead title="Policies, errors, crons and tests. One shape." lede="Each one is a few lines next to the function that it guards, schedules or tests." />
   <Tabs label="Features" items={features.map((f) => f.label)} />
   {features.map((f, i) => (
     <div role="tabpanel" data-panel={i} hidden={i !== 0}>
       <Surface class="grid lg:grid-cols-2">
-        <div class="flex flex-col gap-4 p-5">
-          <div class="flex flex-col gap-1">
-            <h3 class="font-mono text-caption/5 font-semibold">{f.title}</h3>
-            <p class="text-body text-muted-foreground">{f.blurb}</p>
+        <div class="flex flex-col gap-5 p-6 sm:p-7">
+          <div class="flex flex-col gap-1.5">
+            <h3 class="font-mono text-subtitle font-semibold">{f.title}</h3>
+            <p class="text-subtitle text-muted-foreground">{f.blurb}</p>
           </div>
           <ol>
-            {f.steps.map((step, s) => (
-              <li class="relative flex items-baseline gap-3 py-1.5">
-                <span class="relative top-px size-2 shrink-0 rounded-full bg-foreground" aria-hidden="true" />
-                {s < f.steps.length - 1 && <span aria-hidden="true" class="absolute top-5 -bottom-2 left-1 w-px bg-border" />}
+            {f.steps.map((step) => (
+              <li class="flex items-baseline gap-3 py-1.5">
+                <span class="relative -top-px size-1.5 shrink-0 rounded-full bg-foreground" aria-hidden="true" />
                 <span class="font-mono text-caption/5">{step.title}</span>
-                <span class="ml-auto text-right text-caption text-muted-foreground">{step.sub}</span>
+                <span class="ml-auto text-right text-caption text-faint">{step.sub}</span>
               </li>
             ))}
           </ol>
-          <CheckList items={f.points} class="mt-auto" />
+          <CheckList items={f.points} class="mt-auto text-subtitle" />
         </div>
-        <div class="min-w-0 border-t border-border p-5 lg:border-t-0 lg:border-l">
+        <div class="min-w-0 border-t border-border p-6 sm:p-7 lg:border-t-0 lg:border-l">
           <Code lines={f.code} />
         </div>
       </Surface>

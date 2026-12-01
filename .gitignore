@@ -11,3 +11,6 @@ next-env.d.ts
 .DS_Store
 *.tgz
 .claude
+
+# Screenshots and logs from the Playwright MCP browser tools
+.playwright-mcp/
