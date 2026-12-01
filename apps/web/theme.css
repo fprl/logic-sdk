@@ -30,12 +30,34 @@
   --hover: rgb(0 0 0 / 0.04);
   --active: rgb(0 0 0 / 0.07);
   --faint: #8f8f8f;
+  --card: #ffffff;
+}
+
+/* The homepage sits on a light gray, with white cards on it, and uses the text color as its accent, so the header's
+   call to action is a dark button. The docs keep their own background and blue accent. */
+:root:has(main[data-home]) {
+  --blume-background: #fafafa;
+  --blume-accent: #171717;
+  --blume-accent-foreground: #fafafa;
+}
+
+/* On the homepage, the header has a hairline under it, and its content lines up with the page's 72rem column. */
+:root:has(main[data-home]) [data-blume-header] {
+  border-bottom: 1px solid var(--blume-border);
+  padding-inline: max(1rem, calc((100% - 72rem) / 2));
 }
 
 :root[data-theme="dark"] {
   --hover: rgb(255 255 255 / 0.06);
   --active: rgb(255 255 255 / 0.1);
   --faint: #737373;
+  --card: #161616;
+}
+
+:root[data-theme="dark"]:has(main[data-home]) {
+  --blume-background: #0a0a0a;
+  --blume-accent: #ededed;
+  --blume-accent-foreground: #0a0a0a;
 }
 
 @theme {
@@ -61,6 +83,7 @@
    paragraph, text-lede under a title, text-heading for a block inside a section. text-faint is a lighter gray. */
 @theme {
   --color-faint: var(--faint);
+  --color-card: var(--card);
 
   --text-headline: clamp(2.75rem, 6vw, 4.25rem);
   --text-headline--line-height: 1.02;

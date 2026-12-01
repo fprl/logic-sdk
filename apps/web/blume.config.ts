@@ -46,6 +46,12 @@ export default defineConfig({
     })],
   },
   navigation: {
+    actions: [
+      { href: "/docs", label: "Docs" },
+      { href: "https://github.com/fprl/logic-sdk/tree/main/examples", label: "Examples" },
+      { href: "https://github.com/fprl/logic-sdk", label: "GitHub" },
+    ],
+    cta: { href: "/docs/quickstart", label: "Quickstart" },
     sidebar: sections.flatMap(({ pages, path, title }) => pages?.length ? [{
       label: title,
       items: pages.map((slug) => slug === "index" ? path : `${path}/${slug}`),
