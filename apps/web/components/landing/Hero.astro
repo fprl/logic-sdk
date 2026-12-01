@@ -8,6 +8,8 @@ import Tabs from "./Tabs.astro";
 import { heroCode, runs } from "./data";
 
 const [first] = runs;
+const playback = "group grid size-8 cursor-pointer place-items-center rounded-lg text-muted-foreground hover:bg-hover hover:text-foreground active:bg-active motion-safe:transition-colors motion-safe:duration-80";
+const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe:duration-80";
 ---
 
 <section class="px-4 pt-16 pb-8 sm:px-6 sm:pt-28">
@@ -32,11 +34,7 @@ const [first] = runs;
             <span class="font-semibold">Place an order, email a receipt</span>
             <span class="text-faint">· the part you usually wire by hand</span>
           </figcaption>
-          <div class="flex items-center gap-0.5">
-            <Tabs label="Scenario" items={runs.map((run) => run.label)} kind="toggle" />
-            <button type="button" data-pause aria-pressed="false" class="h-9 cursor-pointer rounded-lg px-3 text-body text-muted-foreground hover:bg-hover hover:text-foreground active:bg-active motion-safe:transition-colors motion-safe:duration-80">Pause</button>
-            <button type="button" data-replay class="h-9 cursor-pointer rounded-lg px-3 text-body text-muted-foreground hover:bg-hover hover:text-foreground active:bg-active motion-safe:transition-colors motion-safe:duration-80">Replay</button>
-          </div>
+          <Tabs label="Scenario" items={runs.map((run) => run.label)} kind="toggle" />
         </div>
 
         <div class="grid lg:grid-cols-2">
@@ -57,10 +55,22 @@ const [first] = runs;
               ))}
               </ol>
             </div>
-            <p aria-live="polite" class="mt-2 flex gap-3 px-3 py-2 text-subtitle">
-              <span data-part="step" class="w-7 shrink-0 text-muted-foreground tabular-nums">1/6</span>
-              <span data-part="caption">{first.captions[0]}</span>
-            </p>
+            <div class="mt-2 flex items-start gap-2 py-1 pr-1 pl-3">
+              <p aria-live="polite" class="flex flex-1 gap-3 py-1 text-subtitle">
+                <span data-part="step" class="w-7 shrink-0 text-muted-foreground tabular-nums">1/6</span>
+                <span data-part="caption">{first.captions[0]}</span>
+              </p>
+              <!-- playback: icon buttons, each named by its aria-label and its tooltip -->
+              <div role="group" aria-label="Animation" class="flex shrink-0 gap-0.5">
+                <button type="button" data-pause aria-pressed="false" aria-label="Pause" title="Pause" class={playback}>
+                  <svg class:list={[glyph, "group-aria-pressed:scale-60 group-aria-pressed:opacity-0 group-aria-pressed:blur-xs"]} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"></rect><rect x="14" y="5" width="4" height="14" rx="1"></rect></svg>
+                  <svg class:list={[glyph, "scale-60 opacity-0 blur-xs group-aria-pressed:scale-100 group-aria-pressed:opacity-100 group-aria-pressed:blur-none"]} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z"></path></svg>
+                </button>
+                <button type="button" data-replay aria-label="Replay" title="Replay" class={playback}>
+                  <svg class={glyph} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path></svg>
+                </button>
+              </div>
+            </div>
           </div>
           <div class="min-w-0 border-t border-border lg:border-t-0 lg:border-l">
             <Code lines={heroCode} inset />
@@ -152,7 +162,8 @@ const [first] = runs;
     const setPaused = (value: boolean) => {
       paused = value;
       pause.setAttribute("aria-pressed", String(paused));
-      pause.textContent = paused ? "Play" : "Pause";
+      pause.setAttribute("aria-label", paused ? "Play" : "Pause");
+      pause.title = paused ? "Play" : "Pause";
     };
     pause.addEventListener("click", () => setPaused(!paused));
     if (still) pause.hidden = true;
