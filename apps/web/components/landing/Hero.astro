@@ -34,7 +34,9 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
             <span class="font-semibold">Place an order, email a receipt</span>
             <span class="text-faint">· the part you usually wire by hand</span>
           </figcaption>
-          <Tabs label="Scenario" items={runs.map((run) => run.label)} kind="toggle" />
+          <div class="max-w-full shrink-0">
+            <Tabs label="Scenario" items={runs.map((run) => run.label)} kind="toggle" />
+          </div>
         </div>
 
         <div class="grid lg:grid-cols-2">

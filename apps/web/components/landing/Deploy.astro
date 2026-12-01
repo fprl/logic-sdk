@@ -11,14 +11,14 @@ const longest = Math.max(...platforms.map((p) => p.code.length));
 
 <Section id="deploy" tabs>
   <SectionHead
-    title="Change platforms by changing one file."
-    lede="Your modules never import a platform. The entry file picks the database, the jobs adapter and the host. Functions, policies, events and tests stay the same."
+    title="Change platforms. Keep your modules."
+    lede="Your modules never import a platform. The entry file picks the database, the jobs adapter and the host. Each platform also has its own config, such as Worker bindings or a Vercel schedule. Functions, policies, events and tests stay the same."
   />
   <div class="flex flex-col-reverse gap-6 md:flex-row md:items-start">
     <div class="min-w-0 flex-1">
       {platforms.map((p, i) => (
         <div role="tabpanel" data-panel={i} hidden={i !== 0}>
-          <CodeWindow title={p.file} note="The only file that changes" lines={p.code} minLines={longest} />
+          <CodeWindow title={p.file} note="The entry file" lines={p.code} minLines={longest} />
         </div>
       ))}
     </div>
