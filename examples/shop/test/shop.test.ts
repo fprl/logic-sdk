@@ -1,3 +1,4 @@
+import assert from "node:assert";
 import { createTestRegistry } from "logic-sdk/testing";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import * as catalog from "../src/catalog";
@@ -35,12 +36,16 @@ test("ana pays catalog prices, stock goes down, and the receipt goes out after c
 });
 
 test("one item short: the whole order fails, nothing is taken, nothing is emailed", async () => {
-  const error = await t
-    .as(ana)
-    .run(orders.place, { items: [{ sku: "mug", quantity: 1 }, { sku: "poster", quantity: 2 }] })
-    .catch((e) => e);
+  const result = await t.as(ana).try(orders.place, {
+    items: [
+      { sku: "mug", quantity: 1 },
+      { sku: "poster", quantity: 2 },
+    ],
+  });
 
-  expect(error).toMatchObject({ kind: "conflict", code: "catalog.outOfStock", details: { sku: "poster" } });
+  assert(!result.ok);
+  expect(result.error.code).toBe("catalog.outOfStock"); // a typed union of the codes orders.place can fail with
+  expect(result.error).toMatchObject({ kind: "conflict", details: { sku: "poster" } });
   expect(await stock("mug")).toBe(10); // reserved first, rolled back with the rest
   expect(mailer.sent).toEqual([]);
 });
