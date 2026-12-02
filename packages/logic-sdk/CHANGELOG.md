@@ -1,5 +1,15 @@
 # logic-sdk
 
+## 0.8.4
+
+### Patch Changes
+
+- c1247bf: A mutation's `ctx` refuses use once its transaction ended: `ctx.db`, `ctx.emit`, `ctx.schedule` and `ctx.run` throw, naming the mutation. Before, something the handler didn't await could use it after commit, and on node-postgres the statement ran on the pooled connection: on its own, or inside the next request's transaction.
+- 6490d58: A shorter README: the pitch, install, a quick start, what you get, the adapters, the CLI and the docs.
+- 29b199e: The README says it: zero runtime dependencies. The one dependency, `@standard-schema/spec`, ships types only.
+  The skill shows the `message` callback.
+- @logic-sdk/cli@0.6.9
+
 ## 0.8.3
 
 ### Patch Changes
