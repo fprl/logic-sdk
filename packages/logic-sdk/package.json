@@ -127,9 +127,11 @@
     "@electric-sql/pglite": "^0.5.16",
     "@orpc/server": "2.0.0-beta.51",
     "@types/bun": "^1.4.4",
+    "@types/pg": "^8.23.1",
     "ai": "^7.0.177",
     "croner": "11.0.1",
     "drizzle-orm": "1.0.0-rc.6",
+    "pg": "^8.23.1",
     "postgres": "^4.1.1",
     "zod": "^4.6.7"
   }

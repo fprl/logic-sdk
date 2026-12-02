@@ -299,6 +299,8 @@ interface TxState {
   /** What `ctx.schedule` asked for, enqueued with the events at commit. */
   calls: CallJob[];
   pending: Promise<void>[];
+  /** Set before COMMIT or ROLLBACK: the mutation's ctx refuses use from then on (see `live`). */
+  ended?: true;
 }
 interface Frame {
   scope: object;
@@ -390,6 +392,41 @@ function assertPlain(value: unknown, what: string, hint: string): void {
   };
   check(value, "");
 }
+
+/**
+ * A transaction's handle that refuses use once it ended. Drivers differ: postgres.js and PGlite refuse a finished
+ * transaction, node-postgres runs the statement on the pooled connection it gave back, outside any transaction or
+ * inside the next request's. So the core refuses, the same on every adapter (Effect, Laravel for Rust and Rails do too).
+ */
+function live(tx: TxState, id: string): unknown {
+  const db = tx.db;
+  if (db === null || (typeof db !== "object" && typeof db !== "function")) return db;
+  const methods = new WeakMap<Function, Function>(); // one wrapper per method: `ctx.db.select === ctx.db.select`
+  const proxy: object = new Proxy(db, {
+    get(target, key) {
+      if (tx.ended) throw usedAfterEnd(id, "ctx.db");
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== "function") return value;
+      // called on the real handle: native ones (node:sqlite) refuse a Proxy as `this`. Checked again when called,
+      // for a method taken off before the end
+      let method = methods.get(value);
+      if (!method) {
+        method = function (this: unknown, ...args: unknown[]) {
+          if (tx.ended) throw usedAfterEnd(id, "ctx.db");
+          return Reflect.apply(value, this === proxy || this == null ? target : this, args);
+        };
+        methods.set(value, method);
+      }
+      return method;
+    },
+  });
+  return proxy;
+}
+const usedAfterEnd = (id: string, what: string) =>
+  new Error(
+    `[logic-sdk] ${what} was used after ${id} returned, when its transaction had ended. Something the handler started wasn't awaited ` +
+      "(a timer, a promise it didn't await): await it inside the handler, or make it separate work (an event, or ctx.schedule).",
+  );
 
 const isBranded = (v: unknown): v is Fn | EventDef | Listener | Cron | ErrorDef<any, any> => !!v && typeof v === "object" && BRAND in v;
 
@@ -557,13 +594,14 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
   });
   const queryCtx = (frame: Frame, id: string): QueryCtx<any> => ({
     ...baseCtx(frame, id, ["query"]),
-    db: frame.tx ? frame.tx.db : database?.db,
+    db: frame.tx ? live(frame.tx, id) : database?.db,
   });
   function mutationCtx(frame: Frame, tx: TxState, id: string): MutationCtx<any> {
     return {
       ...baseCtx(frame, id, ["query", "mutation"]),
-      db: tx.db,
+      db: live(tx, id),
       emit: (event, payload) => {
+        if (tx.ended) throw usedAfterEnd(id, "ctx.emit");
         // reserve the slot now so events keep emit order, even with async schemas
         const envelope = envelopeOf(event, payload, frame.scope, frame.eventDepth + 1);
         tx.events.push(envelope);
@@ -572,6 +610,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         return Object.freeze({ id: envelope.id, name: envelope.name, payload: structuredClone(envelope.payload) as typeof payload, occurredAt: envelope.occurredAt });
       },
       schedule: (fn, input, { at, delay, attempts = 1, replace, scope, queue }) => {
+        if (tx.ended) throw usedAfterEnd(id, "ctx.schedule");
         const fnId = ids.get(fn);
         if (!fnId)
           throw new Error(
@@ -661,6 +700,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
   async function invoke(fn: Fn, rawInput: unknown, outer: Frame, allowed: Kind[], callerModule?: string): Promise<any> {
     // anything else that runs one finds it by name, and it has none: idOf throws, saying so
     const id = ids.get(fn) ?? (callerModule ? `${callerModule}.${fn.id ?? PRIVATE}` : idOf(fn));
+    if (outer.tx?.ended) throw usedAfterEnd(outer.trail.at(-1)!, "ctx.run");
     if (!allowed.includes(fn.kind))
       throw new Error(`[logic-sdk] ${id} is a ${fn.kind}; it can't be run from here (allowed: ${allowed.join(", ")}).`);
     const depth = outer.trail.length;
@@ -746,8 +786,13 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
             events: [], parsed: new Map(), calls: [], pending: [],
           };
           attemptTx.current = tx;
-          const out = await run(tx);
-          await Promise.all(tx.pending);
+          let out: unknown;
+          try {
+            out = await run(tx);
+            await Promise.all(tx.pending);
+          } finally {
+            tx.ended = true; // before COMMIT or ROLLBACK, as postgres.js does: what floats past here can't reach it
+          }
           // a nested failure was caught: a bug, so its own error, with the failure as its cause (Ecto's aborted
           // transaction). Retries still see a deadlock: `retryable` walks causes
           if (tx.doomed) throw caughtNestedFailure(id, tx);

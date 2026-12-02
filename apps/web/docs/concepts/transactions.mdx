@@ -36,6 +36,14 @@ If a caller catches a nested mutation's error and returns, commit throws with th
 
 Keep external effects in actions, listeners, and crons. A savepoint can roll back its writes and leave events queued in the outer transaction.
 
+## After the mutation returns
+
+A mutation's `ctx` works only while its transaction is open. If the handler starts work and does not await it (a timer, a promise), that work cannot use `ctx.db`, `ctx.emit`, `ctx.schedule` or `ctx.run` after the mutation returns. Each one throws, and names the mutation.
+
+Await the work in the handler, or make it separate work: emit an event, or use `ctx.schedule`.
+
+Drivers do not agree here. node-postgres runs a late statement on the connection it gave back, outside a transaction or inside the next request's. The library stops the statement first, on every adapter.
+
 ## Lost races are retried
 
 A retryable failure restarts the entire mutation in a fresh transaction and rebuilds events. Even a caught nested mutation failure can cause a retry.
