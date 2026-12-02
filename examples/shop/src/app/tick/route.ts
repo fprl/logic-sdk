@@ -1,4 +1,4 @@
-import { shop } from "../caller";
+import { shop } from "../../shop/next";
 
 // Vercel Schedules calls it every minute (vercel.json): the crons in code, and the jobs left in the table.
 export async function POST(request: Request) {

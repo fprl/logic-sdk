@@ -9,7 +9,7 @@ What to look at:
 
 - **Prices come from the catalog, never from the client.** `place` runs `catalog.reserve`, which takes stock and returns prices in the same transaction. One item short and the whole order rolls back, stock included.
 - **A rule, written once.** `canCancel` (customers until it ships, staff any time) guards `cancel`, and `mine` returns it as `can.cancel` so the UI shows the button only when it would work.
-- **Settings from `ctx.config`.** `place` reads `ctx.config.orders.maxItems`, the receipt reads `ctx.config.app.url`. Each host fills them from its own env with `settingsFrom(...)`; modules never read env.
+- **Settings from `ctx.config`.** `place` reads `ctx.config.orders.maxItems`, the receipt reads `ctx.config.app.url`. Each host fills them from its own env; modules never read env.
 - **Someone else's order doesn't exist for you.** Loads go through `findOrder`, scoped to the customer (staff see all), so another customer's id is a 404.
 - **The receipt is a job, and it isn't lost.** On Node and Next.js the database is the queue (`databaseQueue`). On Workers it goes through Cloudflare Queues, behind an `outbox`. The listener is the same on all three: three attempts, and an idempotency key because a job can run twice.
 - **Two cancels at once, one wins.** `setStatus` only moves an order from the status it was read in; the loser gets `orders.changed` and rolls back, so stock is released once.
@@ -18,25 +18,30 @@ The files:
 
 ```txt
 src/
-  logic.ts       types and definers
-  policies.ts    anyone, signedIn, staff
-  catalog/       products: list, reserve, release
-  orders/        orders: place, cancel, ship, mine, the receipt
-  registry.ts    createShop(): the registry. settingsFrom(): env in, config out
-  http.ts        the JSON API on Hono, shared by Node and Workers
-  node.ts        host 1: Node or Bun, self-hosted. One pool, jobs in Postgres, work() for crons, retries and delays
-  worker.ts      host 2: Cloudflare Workers. Hyperdrive per request, jobs in Queues behind an outbox, a Cron Trigger
-  app/           host 3: Next.js, on Vercel or anywhere. Server Actions and an AI assistant, jobs in Postgres, /tick
+  logic/           the app: the same on every host
+    init.ts        Config and the definers
+    policies.ts    who is calling (Scope), then the policies: anyone, signedIn, staff
+    catalog.ts     products: list, reserve, release. Small, so one file
+    orders/        orders: place, cancel, ship, mine, the receipt. Bigger, so a folder
+  shop/            the registry, once per host: what each one wires in
+    node.ts        Node or Bun: one pool, jobs in Postgres
+    worker.ts      Workers: shopFor(env, ctx), Hyperdrive per request, jobs in Queues behind an outbox
+    next.ts        Next.js: listeners after the response, through after()
+  api.ts           the JSON API on Hono, shared by Node and Workers
+  node.ts          entry 1: the server, and work() for crons, retries and delays
+  worker.ts        entry 2: fetch, the queue's consumer, the Cron Trigger
+  app/             entry 3: Next.js. Server Actions, an AI assistant, /tick
 ```
 
-In your app there's one host and this is just `src/`. Three hosts share one folder here only to show the modules don't change.
+Each host builds its own registry: no shared factory. Anything that needs the shop imports `shop/<host>`, never the entry, so importing it starts no server. In your app there's one host. Three share one folder here only to show `logic/` doesn't change.
 
 ```bash
 bun run db && bun run db:migrate   # Postgres 17 in Docker on 127.0.0.1:5442
 bun run dev                        # Node on http://localhost:3000
 bun run dev:worker                 # Workers on http://localhost:8787
 ANTHROPIC_API_KEY=... bun run dev:next   # Next.js on http://localhost:3200
-bun run test                       # PGlite in-process, plus the Worker inside workerd: no Docker needed
+bun run test                       # the rules on PGlite in-process: no Docker needed
+bun run test:pg                    # plus the Worker inside workerd, on Docker Postgres
 ```
 
 ```bash

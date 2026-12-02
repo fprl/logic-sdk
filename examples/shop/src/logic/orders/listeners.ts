@@ -1,4 +1,4 @@
-import { listener } from "../logic";
+import { listener } from "../init";
 import { placed } from "./events";
 
 /** Email a receipt once the order is committed, never for one that rolled back */

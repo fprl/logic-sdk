@@ -10,7 +10,8 @@
   "overrides": [
     {
       "files": [
-        "examples/*/src/**"
+        "examples/bookings/src/**",
+        "examples/shop/src/logic/**"
       ],
       "rules": {
         "no-restricted-imports": [
