@@ -36,59 +36,51 @@ Run from the app root. `logic-sdk` delegates to `@logic-sdk/cli`.
 
 ## List
 
-Run `bun run logic-sdk list` in `examples/bookings`.
+Run `bun run logic-sdk list` in `examples/shop`.
 
 ```text cli="list"
-NAME                             KIND               POLICY   DESCRIPTION
-properties.get                   query              anyone   Get a property by id
-properties.create                mutation           owner    Add a property to the account
-availability.check               query              anyone   Is a property free for a date range? Check-out day is free for the next check-in.
-availability.block               mutation           owner    Block dates as the owner (personal use, maintenance)
-availability.hold                mutation           none     Reserve a date range on a property's calendar
-availability.release             mutation           none     Free every date held by a source (e.g. a cancelled booking)
-pricing.priceStay                query              anyone   Price a stay: nights × nightly rate + cleaning fee. Enforces minimum nights.
-enquiries.list                   query              agent    Enquiries for the account, newest first
-enquiries.create                 mutation           anyone   A guest asks about a property
-enquiries.markWon                mutation           none     An enquiry turned into a confirmed booking
-bookings.get                     query              staff    Get a booking
-bookings.cancel                  mutation           staff    Cancel a booking and free its dates
-bookings.confirm                 mutation           staff    Confirm a pending booking: holds its dates and tells the other modules
-bookings.request                 mutation           anyone   Request a booking. Prices it and checks the dates are free; nothing is held yet.
-bookings.checkout                action             anyone   Charge the guest and confirm the booking; refunds if confirming fails
-tasks.list                       query              agent    Open tasks for the account
-tasks.create                     mutation           none     Create an operations task
-bookings.(private) amountDue     query private      none     What the guest owes for a pending booking
-bookings.(private) confirmPaid   mutation private   none     Confirm a booking the guest has just paid for
-enquiries.winOnBooking           listener           -        Mark the enquiry won when its booking is confirmed
-tasks.prepareStay                listener           -        Create the key-handover task and email the guest in their language
-availability.datesUnavailable    error              -        conflict · raised by availability.block, availability.hold
-pricing.minNights                error              -        rejected · raised by pricing.priceStay
-bookings.alreadyCancelled        error              -        rejected · raised by bookings.cancel
-bookings.datesUnavailable        error              -        conflict · raised by bookings.request
-bookings.notPending              error              -        rejected · raised by bookings.confirm, bookings.(private) amountDue, bookings.(private) confirmPaid
+NAME                      KIND       POLICY          DESCRIPTION
+catalog.list              query      anyone          Everything for sale, with prices and stock
+catalog.release           mutation   none            Put items back in stock
+catalog.reserve           mutation   none            Take items out of stock and price them
+orders.cancel             mutation   signedIn        Cancel an order and put its items back in stock
+orders.place              mutation   signedIn        Order some products. Prices come from the catalog, never from the client.
+orders.ship               mutation   staff           Mark an order as shipped
+orders.mine               query      signedIn        Your own orders, newest first, with what you may do with each
+orders.toShip             query      staffOrSystem   How many orders wait to ship. Staff, and the morning digest.
+orders.sendReceipt        listener   -               Email a receipt once the order is committed, never for one that rolled back
+orders.sendDigest         cron       -               0 8 * * 1-5 Europe/Madrid · Weekday mornings, Madrid time, email staff how many orders wait to ship. A cron has no caller: it runs as the system, by name, and what it runs checks that scope (`toShip` grants it with `staffOrSystem`).
+catalog.outOfStock        error      -               conflict · raised by catalog.reserve
+catalog.unknownProduct    error      -               rejected · raised by catalog.reserve
+orders.alreadyCancelled   error      -               rejected · raised by orders.cancel
+orders.changed            error      -               conflict · raised by orders.cancel, orders.ship
+orders.notPlaced          error      -               rejected · raised by orders.ship
+orders.tooManyItems       error      -               rejected · raised by orders.place
 
-26 of 26 · logic-sdk show <name> for details
+16 of 16 · logic-sdk show <name> for details
 ```
 
 Policy is a name, `inline`, or `none`. The scan skips tests and `node_modules`.
 
 ## Show
 
-Run `bun run logic-sdk show bookings.confirm` in `examples/bookings`.
+Run `bun run logic-sdk show orders.place` in `examples/shop`.
 
-```text cli="show bookings.confirm"
-bookings.confirm  mutation
-Confirm a pending booking: holds its dates and tells the other modules
-src/bookings/mutations.ts:37:14
+```text cli="show orders.place"
+orders.place  mutation
+Order some products. Prices come from the catalog, never from the client.
+src/logic/orders/mutations.ts:11:14
 
-policy      staff
-input       { bookingId: uuid }
-output      { id: uuid, propertyId: uuid, enquiryId: uuid | null, guestEmail: string, checkIn: string, checkOut: string, total: int, status: "pending" | "confirmed" | "cancelled" }
-runs        availability.hold
-emits       bookings.confirmed → enquiries.winOnBooking, tasks.prepareStay
-fails with  bookings.notPending
-            availability.datesUnavailable  via availability.hold
-            bookings.confirm.forbidden, bookings.confirm.invalidInput, bookings.notFound
+policy      signedIn
+input       { items: { sku: {…}, quantity: {…} }[] }
+output      declared, but not expressible as JSON Schema (a Date or a transform in it)
+config      orders.maxItems
+runs        catalog.reserve
+emits       orders.placed → orders.sendReceipt
+fails with  orders.tooManyItems
+            catalog.outOfStock  via catalog.reserve
+            catalog.unknownProduct  via catalog.reserve
+            orders.place.forbidden, orders.place.invalidInput
 called by   nothing in this app (an entry point)
 ```
 
@@ -103,46 +95,24 @@ called by   nothing in this app (an entry point)
 
 ## Graph
 
-Run `bun run logic-sdk graph` in `examples/bookings`.
+Run `bun run logic-sdk graph` in `examples/shop`.
 
 ```text cli="graph"
-properties
-├─ get     query
-└─ create  mutation
+catalog
+├─ list     query
+├─ release  mutation
+└─ reserve  mutation
 
-availability
-├─ check    query
-├─ block    mutation
-├─ hold     mutation
-└─ release  mutation
-
-pricing
-└─ priceStay  query  runs properties.get
-
-enquiries
-├─ list          query
-├─ create        mutation
-├─ markWon       mutation
-└─ winOnBooking  listener  on bookings.confirmed
-                           runs enquiries.markWon
-
-bookings
-├─ get                    query
-├─ cancel                 mutation  runs availability.release
-│                                   emits bookings.cancelled → no listeners
-├─ confirm                mutation  runs availability.hold
-│                                   emits bookings.confirmed → enquiries.winOnBooking, tasks.prepareStay
-├─ request                mutation  runs availability.check, pricing.priceStay
-├─ checkout               action    runs bookings.(private) amountDue, bookings.(private) confirmPaid
-├─ (private) amountDue    query
-└─ (private) confirmPaid  mutation  runs availability.hold
-                                    emits bookings.confirmed → enquiries.winOnBooking, tasks.prepareStay
-
-tasks
-├─ list         query
-├─ create       mutation
-└─ prepareStay  listener  on bookings.confirmed
-                          runs tasks.create
+orders
+├─ cancel       mutation  runs catalog.release
+├─ place        mutation  runs catalog.reserve
+│                         emits orders.placed → orders.sendReceipt
+├─ ship         mutation
+├─ mine         query
+├─ toShip       query
+├─ sendReceipt  listener  on orders.placed
+└─ sendDigest   cron      at 0 8 * * 1-5 Europe/Madrid
+                          runs orders.toShip
 ```
 
 `ctx.schedule` adds a `schedules` edge. JSON lists nodes and edges.

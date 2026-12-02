@@ -3,8 +3,8 @@ import { stripVTControlCharacters } from "node:util";
 
 const page = "apps/web/docs/reference/cli.mdx";
 const file = Bun.file(new URL(`../../../${page}`, import.meta.url));
-const cwd = fileURLToPath(new URL("../../../examples/bookings/", import.meta.url));
-const commands = ["list", "show bookings.confirm", "graph"];
+const cwd = fileURLToPath(new URL("../../../examples/shop/", import.meta.url));
+const commands = ["list", "show orders.place", "graph"];
 const write = process.argv.includes("--write");
 
 async function run(command: string) {
