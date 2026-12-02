@@ -592,6 +592,17 @@ Found by an app (behind-stays-desk) moving ~150 SvelteKit remote functions onto 
 - **Wrong turns, kept as lessons:** a global `declare module "logic-sdk" { interface Register {...} }` for typed string codes (never asked for; breaks with two registries; served a client that only ever gets JSON); `Messages<typeof registry>` (two messages per error, casts in userland, and still incomplete); a central `errors` object like errata's (breaks colocation); errors creatable without `ctx` from services (moves the translation to the wrong place; the library's school is to translate where a service is called).
 - **What would change it:** an app whose forms need each call's closed set of refusals often enough to maintain lists (then `errors: [...]` with written codes); a translation need the definition's `message` can't serve (then a map keyed by code); or a measured type-check cost on a large registry.
 
+### A finished mutation's ctx refuses use (2026-12-02)
+
+A mutation's `ctx.db` was the driver's transaction handle, passed as is, and nothing ended it. Something the handler didn't await (a timer, a promise) could use it after commit, and drivers differ on what happens then. Verified on Postgres 17 through the core:
+
+- postgres.js refuses ("UNSAFE_TRANSACTION: The transaction has ended"), and so does PGlite ("Transaction is closed").
+- node-postgres runs it. Drizzle releases the pool client and keeps it in the transaction (`drizzle-orm/node-postgres/session.js`), and `pg-pool` hands the last released client out first. The statement autocommits on its own, or runs inside the next request's transaction: it commits with it, is lost with its rollback, or aborts it (25P02). A retry's first try wrote into the second's.
+
+Now each try's transaction state is marked ended before COMMIT or ROLLBACK (where postgres.js marks its own), and the mutation's ctx refuses use from then on: `ctx.db` (a Proxy that checks on access and on each method call), `ctx.emit`, `ctx.schedule`, `ctx.run`, and the `ctx.db` of a query run inside it. The core does it, not the adapter, since it must mean the same on every adapter (AGENTS.md, "Layers"). The same rule as Effect (a statement from a fiber that outlives its transaction fails), Laravel for Rust (queries from spawned tasks fail) and Rails (registering with a finalized transaction raises).
+
+Not covered: a query builder made before the end and run after it (it holds the driver's session, not `ctx.db`), and a query's or action's ctx (their handle is the pool: no transaction to leak). What would change it: a driver that pins a transaction to something other than the connection, where the Proxy's cost matters (one check per property access).
+
 ### A foundation pass (2026-11-30)
 
 A review of the core, each finding checked by a second one against the code and the call sites. What changed, and why:
