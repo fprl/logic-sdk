@@ -1,11 +1,9 @@
 import { init, type MutationCtx as Mutation, type QueryCtx as Query } from "logic-sdk";
 import type { DrizzleDb } from "logic-sdk/drizzle/pg";
-import type { PgAsyncDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import type { Scope } from "./scope";
 import type { Services } from "./services";
 
-export type Db = PgAsyncDatabase<PgQueryResultHKT>;
-type Config = { scope: Scope; db: DrizzleDb<Db>; services: Services };
+type Config = { scope: Scope; db: DrizzleDb; services: Services }; // any Postgres driver: PGlite in tests, postgres.js in production
 
 /** What helpers take: `findBooking(ctx, id)`. A mutation's ctx works where a QueryCtx is expected. */
 export type QueryCtx = Query<Config>;
