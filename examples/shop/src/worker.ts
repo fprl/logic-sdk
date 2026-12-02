@@ -1,33 +1,31 @@
-import { drizzle } from "drizzle-orm/postgres-js";
+import { Hono } from "hono";
 import type { Job } from "logic-sdk";
-import { cloudflareQueue, handleQueue, handleScheduled } from "logic-sdk/cloudflare";
-import { drizzleAdapter, outbox } from "logic-sdk/drizzle/pg";
-import postgres from "postgres";
-import { createApi } from "./http";
-import { createShop, settingsFrom } from "./registry";
+import { handleQueue, handleScheduled } from "logic-sdk/cloudflare";
+import { api, type Api } from "./api";
+import type { Scope } from "./logic/policies";
+import { shopFor } from "./shop/worker";
 
-// Workers: a shop per request, on this request's Hyperdrive connection. Its jobs run through Cloudflare Queues, behind
-// an outbox so none is lost between commit and send. `Env` comes from wrangler.jsonc: `wrangler types`.
-const shopFor = (env: Env, ctx: Pick<ExecutionContext, "waitUntil">) => {
-  const database = drizzleAdapter(drizzle({ client: postgres(env.HYPERDRIVE.connectionString, { max: 5, fetch_types: false }) }));
-  return createShop({
-    database,
-    settings: settingsFrom(env),
-    jobs: outbox(cloudflareQueue(env.JOBS)),
-    waitUntil: (promise) => ctx.waitUntil(promise),
-  });
-};
+const app = new Hono<Api & { Bindings: Env }>()
+  .use((c, next) => {
+    // Demo auth: `x-user: ana` is a customer, `x-user: sam:staff` works here. Put your session lookup here. Never the system.
+    const [id, role] = c.req.header("x-user")?.split(":") ?? [];
+    const scope: Scope = id ? { kind: "user", user: { id, role: role === "staff" ? "staff" : "customer" } } : { kind: "visitor" };
+    c.set("caller", shopFor(c.env, c.executionCtx).as(scope));
 
-const api = createApi<Env>((c) => shopFor(c.env, c.executionCtx));
+    return next();
+  })
+  .route("/", api);
 
 export default {
-  fetch: api.fetch,
+  fetch: app.fetch,
   // the queue's consumer: runs each job
   async queue(batch, env, ctx) {
-    await handleQueue(shopFor(env, ctx), batch);
+    const shop = shopFor(env, ctx);
+    await handleQueue(shop, batch);
   },
   // every minute: the crons in code (orders.sendDigest), and what never reached the queue
   async scheduled(controller, env, ctx) {
-    await handleScheduled(shopFor(env, ctx), controller);
+    const shop = shopFor(env, ctx);
+    await handleScheduled(shop, controller);
   },
 } satisfies ExportedHandler<Env, Job>;

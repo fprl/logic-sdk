@@ -45,7 +45,7 @@ export const priceStay = query({
 ```
 
 - **Context.** See [context members](/docs/reference/api#context-members). Read `ctx.now()` so tests can set the clock.
-- **Database.** Declare `db: DrizzleDb<typeof db>` in the `init` config. A query's `ctx.db` reads only. A mutation's `ctx.db` is its transaction.
+- **Database.** Declare `db: DrizzleDb` in the `init` config. A query's `ctx.db` reads only. A mutation's `ctx.db` is its transaction.
 - **Cancellation.** The registry checks a call's signal before starting. Pass `ctx.signal` to external work in an action.
 
 ## Input

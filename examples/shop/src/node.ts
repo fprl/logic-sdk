@@ -1,18 +1,21 @@
 import { serve } from "@hono/node-server";
-import { drizzle } from "drizzle-orm/postgres-js";
-import { drizzleAdapter } from "logic-sdk/drizzle/pg";
+import { Hono } from "hono";
 import { work } from "logic-sdk/node";
-import postgres from "postgres";
-import { createApi } from "./http";
-import { createShop, settingsFrom } from "./registry";
+import { api, type Api } from "./api";
+import type { Scope } from "./logic/policies";
+import { shop } from "./shop/node";
 
-// Node: one shop and one pool for the whole process.
-const shop = createShop({
-  database: drizzleAdapter(drizzle({ client: postgres(process.env.DATABASE_URL ?? "postgres://postgres:postgres@localhost:5442/postgres") })),
-  settings: settingsFrom(process.env),
-});
+// One caller per request: the shop, and who is calling.
+const app = new Hono<Api>()
+  .use((c, next) => {
+    // Demo auth: `x-user: ana` is a customer, `x-user: sam:staff` works here. Put your session lookup here. Never the system.
+    const [id, role] = c.req.header("x-user")?.split(":") ?? [];
+    const scope: Scope = id ? { kind: "user", user: { id, role: role === "staff" ? "staff" : "customer" } } : { kind: "visitor" };
+    c.set("caller", shop.as(scope));
 
-const app = createApi(() => shop);
+    return next();
+  })
+  .route("/", api);
 
 serve({ fetch: app.fetch, port: 3000 }, (info) => console.log(`http://localhost:${info.port}`));
 

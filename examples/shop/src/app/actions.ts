@@ -6,9 +6,9 @@ import { isAppError } from "logic-sdk";
 import { toAITool } from "logic-sdk/ai";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import * as catalog from "../catalog";
-import * as orders from "../orders";
-import { caller } from "./caller";
+import * as catalog from "../logic/catalog";
+import * as orders from "../logic/orders";
+import { caller } from "../shop/next";
 
 /** Path 1: Server Actions, the way your UI calls the shop. */
 export async function buy(form: FormData) {

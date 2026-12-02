@@ -7,7 +7,6 @@ import postgres from "postgres";
 import { createTestRegistry } from "logic-sdk/testing";
 import { afterEach, beforeEach } from "vitest";
 import { makeRegistry } from "../src/registry";
-import type { Db } from "../src/logic";
 import type { Role, Scope } from "../src/scope";
 import { memoryMailer, memoryPayments } from "../src/services";
 
@@ -22,12 +21,12 @@ export const migration = readFileSync(new URL("../src/db/migrate.sql", import.me
 export async function setup() {
   const url = process.env.DATABASE_URL;
   if (url) {
-    const db = postgresJs({ client: postgres(url, { onnotice: () => {} }) }) as unknown as Db;
+    const db = postgresJs({ client: postgres(url, { onnotice: () => {} }) });
     return { db, registry: makeRegistry(db, { mailer: memoryMailer(), payments: memoryPayments() }) };
   }
   const pg = new PGlite({ extensions: { btree_gist } });
   await pg.exec(migration);
-  const db = pglite({ client: pg }) as unknown as Db;
+  const db = pglite({ client: pg });
   return { db, registry: makeRegistry(db, { mailer: memoryMailer(), payments: memoryPayments() }) };
 }
 

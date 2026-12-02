@@ -83,7 +83,7 @@ What the audit changed, 2026-11-26 (the list is in ROADMAP.md, "Layers"):
 - **Node 24 and 26.** The repo develops on 26; the packages declare `>=24` because nothing in them needs 26, and Node 24 is supported until April 2028.
 - **`maxEventDepth` defaults to 8.** Real chains are 2 or 3 hops; deeper is almost always a loop.
 
-- **`db` is one type with two sides: `db: DrizzleDb<Db>`.** It was `db` plus an optional `reader` that defaulted to `db`, so leaving one line out let queries write. `ReadWrite<Reader, Tx>` is the plain shape for other ORMs. What would change it: queries that need a different database altogether (a replica), which is a value, not only a type.
+- **`db` is one type with two sides: `db: DrizzleDb`.** It was `db` plus an optional `reader` that defaulted to `db`, so leaving one line out let queries write. `ReadWrite<Reader, Tx>` is the plain shape for other ORMs. What would change it: queries that need a different database altogether (a replica), which is a value, not only a type.
 - **No `AsyncLocalStorage`, even now that every runtime has it (2026-11-26).** Portability was the first reason, and it no longer holds: Workers turn on Node.js compatibility by default from compatibility date 2026-08-04 ([changelog](https://developers.cloudflare.com/changelog/post/2026-08-04-nodejs-compat-default/), [AsyncLocalStorage](https://developers.cloudflare.com/workers/runtime-apis/nodejs/asynclocalstorage/)). `AsyncContext`, the standard version, is still Stage 2 ([proposal](https://tc39.es/proposal-async-context/)). The reasons that remain:
   - It would be a second way to reach the transaction, next to `ctx.db`. A helper's signature (`findBooking(id)`) would stop saying that it touches the database, and whose data.
   - The scope can't narrow through it. `authorize: staff` types `ctx.scope` as `StaffScope` in that handler; a global has one type everywhere.
@@ -233,7 +233,7 @@ What would change it: a real app needing ctx types that depend on per-function m
 Plugin contributions are app-wide and known at `init`, so the object model carries them:
 
 ```ts
-type Config = { scope: Scope; db: DrizzleDb<Db>; services: Services; plugins: [Audit, RateLimit] };   // types only
+type Config = { scope: Scope; db: DrizzleDb; services: Services; plugins: [Audit, RateLimit] };   // types only
 export const { query, mutation, listener, createRegistry } = init<Config>();
 
 mutation({

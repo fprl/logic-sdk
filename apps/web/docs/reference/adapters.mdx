@@ -45,7 +45,7 @@ const registry = createRegistry({
 ```
 
 - **Drivers.** Use Drizzle 1.0 with interactive transactions. Examples include node-postgres, postgres.js, PGlite, Neon over WebSocket, and Hyperdrive.
-- **Types.** Use `DrizzleDb<typeof db>`. Helpers take `DrizzleReader<DrizzleTx<typeof db>>` or `DrizzleTx<typeof db>`, which omits `transaction`.
+- **Types.** Use `DrizzleDb`. It takes any Postgres driver, so tests can use PGlite. Helpers take `DrizzleReader<DrizzleTx<DrizzlePgDatabase>>` or `DrizzleTx<DrizzlePgDatabase>`, which omits `transaction`.
 - **Retries.** See [Transaction retries](/docs/concepts/transactions#lost-races-are-retried).
 - **Migrations.** Include `jobsTable` for jobs and `cronRunsTable` for crons. Share the jobs table only among instances with the same modules.
 

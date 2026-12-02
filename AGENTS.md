@@ -31,8 +31,8 @@ bun run --filter web dev   # docs site
 - **Every call shape the docs or the skill show has a test,** at least in `test/types/types.check.ts`. `toAITool(ctx, fn)` was documented and never compiled, so 0.7.7 broke it unseen.
 - **Every change to a published package gets a changeset** (see CONTRIBUTING.md). No hand edits to `CHANGELOG.md` or versions.
 - **Decisions go in DESIGN.md with the reason and what would change it.** Claims about other libraries cite a source; inference is labelled.
-- **Reference stacks, in order:** Vercel, TanStack, Convex, then Rails, Laravel, Phoenix.
-- **Before designing a mechanism, check what the stacks do.** Retries, claims, scheduling, failure handling, test helpers: read how Rails, Laravel and Phoenix (Oban) do it, and the TS stacks where they have one, from their source or docs, not memory. Then say what we take from them: all of it, some, or nothing, and why. Designing first and checking after is how fixes kept needing fixes (see DESIGN.md, "Jobs").
+- **Reference stacks, in order:** Vercel, TanStack, Convex, then Rails, Laravel, Laravel Rust, Phoenix.
+- **Before designing a mechanism, check what the stacks do.** Retries, claims, scheduling, failure handling, test helpers: read how Rails, Laravel, Laravel Rust and Phoenix (Oban) do it, and the TS stacks where they have one, from their source or docs, not memory. Then say what we take from them: all of it, some, or nothing, and why. Designing first and checking after is how fixes kept needing fixes (see DESIGN.md, "Jobs").
 - **A queued job's life follows one model: a lease the runner extends** (DESIGN.md, "The jobs model", which names the source of each part: SQS's visibility timeout and receipt, Laravel Cloud's and the Vercel Queues SDK's extension, Laravel's worker for retry and fail). Claim, extend, retry, fail and order don't mix in pieces from other stacks. Those are for what surrounds it: enqueue, crons, workers, names.
 - **Keep the core small:** every change names its layer and passes that layer's test (below).
 
