@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import { createTestRegistry } from "logic-sdk/testing";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import * as orders from "../src/orders";
+import * as orders from "../src/logic/orders";
 import { ana, memoryMailer, shop } from "./setup";
 
 // Its own file: a test registry with other config needs its own connection.

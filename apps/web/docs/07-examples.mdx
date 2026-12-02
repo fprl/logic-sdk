@@ -28,7 +28,8 @@ Open `http://localhost:3000/products`. The response lists the catalog.
 |---|---|
 | `bun run dev:worker` | The API on Workers at `http://localhost:8787`. |
 | `bun run dev:next` | The Next.js app at `http://localhost:3200`. Set `ANTHROPIC_API_KEY` to use the assistant. |
-| `bun run test` | Tests with PGlite and workerd. Docker is optional for this command. |
+| `bun run test` | Tests with PGlite. Docker is not needed. |
+| `bun run test:pg` | Also runs the Worker in workerd, on Docker Postgres. |
 
 ## 2. Run the bookings app
 
