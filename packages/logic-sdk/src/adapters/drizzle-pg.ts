@@ -1,5 +1,5 @@
 import { sql, type SQL } from "drizzle-orm";
-import { bigserial, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { bigserial, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, type PgAsyncDatabase, type PgQueryResultHKT } from "drizzle-orm/pg-core";
 import type { Job, ReadWrite, SqlDatabase } from "../core/types.ts";
 import { causes } from "../core/errors.ts";
 
@@ -24,11 +24,14 @@ export type DrizzleReader<Db> = Omit<
   "insert" | "update" | "delete" | "execute" | "transaction" | "batch" | "refreshMaterializedView"
 >;
 
+/** Any Postgres Drizzle database, whatever the driver: postgres.js, node-postgres, PGlite, Neon. */
+export type DrizzlePgDatabase = PgAsyncDatabase<PgQueryResultHKT>;
+
 /**
- * Your database in `Config`: `db: DrizzleDb<Db>`, where `type Db = typeof db`. Queries get a `DrizzleReader`, mutations
- * the transaction.
+ * Your database in `Config`: `db: DrizzleDb`. Queries get a `DrizzleReader`, mutations the transaction. It takes any
+ * Postgres driver, so tests can use PGlite and production postgres.js. `DrizzleDb<typeof db>` pins one driver's types.
  */
-export type DrizzleDb<Db extends Transactional> = ReadWrite<DrizzleReader<DrizzleTx<Db>>, DrizzleTx<Db>>;
+export type DrizzleDb<Db extends Transactional = DrizzlePgDatabase> = ReadWrite<DrizzleReader<DrizzleTx<Db>>, DrizzleTx<Db>>;
 
 /**
  * Use a Drizzle database for mutations. Needs a driver with async interactive transactions: node-postgres, postgres.js,

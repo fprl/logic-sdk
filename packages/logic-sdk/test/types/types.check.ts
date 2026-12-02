@@ -6,6 +6,7 @@ import * as sqlite from "../../src/drizzle/sqlite.ts";
 import { Database } from "bun:sqlite";
 import { drizzle as bunSqlite } from "drizzle-orm/bun-sqlite";
 import type { PgliteDatabase } from "drizzle-orm/pglite";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { z } from "zod";
 import { inProcess, init, type AppErrorOf, type Caller, type CallerLike, type CallerOf, type EventOf, type Fn, type Input, type JobsAdapter, type Output, type ReadWrite, type SqlDatabase } from "../../src/index.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
@@ -382,6 +383,16 @@ drizzleAdapter(bunSqlite({ client: new Database(":memory:") }));
   d.createRegistry({ modules: {}, database: { adapter: drizzleAdapter({} as PgliteDatabase) } });
   // @ts-expect-error the registry still needs the database
   d.createRegistry({ modules: {} });
+}
+
+// db: DrizzleDb with no argument takes any Postgres driver: PGlite in tests, postgres.js in production, no cast
+{
+  const d = init<{ scope: Scope; db: DrizzleDb }>();
+  d.query({ handler: async (ctx) => ctx.db.select() });
+  // @ts-expect-error queries can't write
+  d.query({ handler: async (ctx) => ctx.db.insert });
+  d.createRegistry({ modules: {}, database: { adapter: drizzleAdapter({} as PgliteDatabase) } });
+  d.createRegistry({ modules: {}, database: { adapter: drizzleAdapter({} as PostgresJsDatabase) } });
 }
 
 // no db: the type says what to do
