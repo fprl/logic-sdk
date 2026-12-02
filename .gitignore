@@ -14,3 +14,6 @@ next-env.d.ts
 
 # Screenshots and logs from the Playwright MCP browser tools
 .playwright-mcp/
+
+# Local briefs and scratch work, never committed
+/tmp/
