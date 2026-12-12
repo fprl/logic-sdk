@@ -374,7 +374,7 @@ The object that collects definitions, makes callers, and manages jobs.
   <dt id="resume">Resume</dt>
   <dd>
 
-Use `ctx.resume` to submit a value to a named wait in a workflow run. `"resumed"` means the transaction satisfied an open wait, even if no worker is running.
+Use `ctx.resume` in a mutation to submit a value to a named wait. `"resumed"` means the transaction answered the open wait, even if no worker is running.
 
   </dd>
   <dt id="roll-back">Roll back</dt>
@@ -421,13 +421,13 @@ An operation outside the transaction, such as sending email.
   <dt id="start">Start</dt>
   <dd>
 
-Use `ctx.start` in a mutation to create a workflow run. The same `runId` and input return the existing run's ID.
+Use `ctx.start` in a mutation to create a workflow run. Starting the same workflow with the same `runId` and raw input returns `existing: true`.
 
   </dd>
   <dt id="step">Step</dt>
   <dd>
 
-One durable call in a workflow handler, made with `ctx.run`, `ctx.sleep`, or `ctx.wait`.
+A call to `ctx.run`, `ctx.sleep`, or `ctx.wait` in a workflow handler. The journal records its outcome for replay.
 
   </dd>
   <dt id="system-scope">System scope</dt>
@@ -466,7 +466,7 @@ The check that data matches a schema.
   <dt id="wait">Wait</dt>
   <dd>
 
-A named workflow step that receives a value supplied by `ctx.resume`. The step returns `null` if its timeout expires.
+A named step that takes a kept value or pauses the run until a resume, timeout, or cancellation. A worker records `null` when it claims a run with an expired wait.
 
   </dd>
   <dt id="worker">Worker</dt>
@@ -478,13 +478,13 @@ A process or platform handler that takes and runs jobs.
   <dt id="workflow">Workflow</dt>
   <dd>
 
-A definition made with `workflow` for work that can pause and continue. The SDK records its steps so a worker can replay its handler.
+A registered definition made with `workflow` for work that can pause and continue. Each turn replays the handler from the start using its recorded steps.
 
   </dd>
   <dt id="workflow-run">Workflow run</dt>
   <dd>
 
-One execution of a workflow, identified by its definition and `runId`.
+One execution of a workflow, identified by its definition and `runId`. Its row controls when a worker can claim it.
 
   </dd>
 </dl>

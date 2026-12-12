@@ -117,7 +117,7 @@ What the 2026-11-26 audit against the layers (AGENTS.md, DESIGN.md) found, with 
    - **TanStack Intent-compatible:** add the `tanstack-intent` keyword and `metadata.library_version` (kept current by the release), so `intent install` and `npx skills experimental_sync` find it. About 560 npm packages carry the keyword, tRPC and trigger.dev among them; Prisma ships `skills/` in its tarball the same way, without it.
    - **A managed block in the app's AGENTS.md,** written by `logic-sdk init` (or `logic-sdk agents`), Next.js style (`next dev` writes `<!-- BEGIN:nextjs-agent-rules -->`): the rules in short, plus a pointer to `node_modules/logic-sdk/skills/logic-sdk/`. Vercel's evals (Jan 2026) scored an always-on AGENTS.md index at 100% against 53 to 79% for skills alone, which were never invoked in 56% of runs, so the rules stay always-on and the skill holds the depth.
 6. **CLI later:** `init` (logic.ts, registry.ts, lint config, the AGENTS.md block), `add module`.
-7. **Workflows (in progress):** durable steps, sleeps and waits on Postgres and SQLite. See [Workflows](DESIGN.md#workflows-2026-12-11).
+7. **Workflows (in progress):** durable steps, sleeps and waits on Postgres and SQLite, with the run row as the scheduling authority. See [Workflows](DESIGN.md#workflows-2026-12-11).
 
 ## Later
 
