@@ -1,4 +1,4 @@
-import type { StoredJob, WorkflowRunStatus } from "./types.ts";
+import type { StoredJob, WorkflowJob, WorkflowRunStatus } from "./types.ts";
 
 /**
  * Dialect statements run through the registry's SQL handle. Journal JSON crosses the driver as text:
@@ -13,7 +13,7 @@ export interface WorkflowsSql {
   getRun: string;
   /** (workflow, runId): lock the run and return its execution columns. */
   lockRun: string;
-  /** (workflow, runId, receipt): the same read fenced by running status and receipt. */
+  /** (workflow, runId, receipt): lock only if running under this receipt. */
   lockOwnedRun: string;
   /** (cutoff): lock a candidate and return its identity and lossless available_at. */
   lockDueRun: string;
@@ -57,8 +57,6 @@ export interface WorkflowsSql {
   fail: string;
   /** (failure, now, workflow, runId, receipt): fail after recording an outcome with the same clock sample. */
   failAt: string;
-  /** Same parameters as parkSleep: release the owned run into retry backoff. */
-  backoff: string;
   /** (now, workflow, runId): reopen the failed run after any selected reset. */
   retry: string;
   /** (now, workflow, runId): cancel a locked waiting, running or failed run. */
@@ -119,66 +117,32 @@ export interface WorkflowSweep {
   run(claim: WorkflowClaim): Promise<"done" | "failed">;
 }
 
+export const workflowWake = (workflow: string, runId: string): WorkflowJob =>
+  ({ kind: "workflow", id: crypto.randomUUID(), workflow, runId, queue: "default", attempts: 1 });
+
 /* oxlint-disable unicorn/no-thenable -- Lifecycle branches store a decision in then. */
 type Branch<F, D> = { when: (facts: F) => boolean; then: D };
 type Cell<F, D> = readonly [...Branch<F, D>[], { otherwise: D }];
 type Table<F, D extends { [K in keyof F]: unknown }> = { [K in keyof F]: Cell<F[K], D[K]> };
 
 type RunSource = WorkflowRunStatus | "missing";
-type Ownership = { owned: boolean };
-type Settlement = { ownership: "owned" | "lost" | "selfCancelled"; misuse: boolean; unresolvedAction: boolean };
 type RunFacts = {
   claim: { scheduled: boolean; due: boolean; wait: "none" | "expired" | "open" };
-  parkSleep: Settlement & { eligible: boolean };
-  parkWait: Settlement & { eligible: boolean; matchingInbox: boolean };
-  complete: Settlement & { outstanding: boolean; validOutput: boolean };
-  fail: Ownership;
   retry: { reset: "keep" | "terminalError" | "unresolvedAction" | "invalid" };
   cancel: { caller: "external" | "owningStep" | "staleStep" | "alreadyCancelled" };
   resume: { matchesWait: boolean; timed: boolean; beforeDeadline: boolean };
   start: { equalInput: boolean };
-  extend: Ownership & { withinRenewalCap: boolean };
-  reserveAction: Ownership & { eligible: boolean };
-  recordStep: Ownership & { eligible: boolean };
-  backoff: Settlement & { eligible: boolean };
-  prune: { finishedBeforeCutoff: boolean };
 };
-type SettlementDecision = "lost" | "selfCancelled" | "failMisuse" | "failUnknownOutcome";
 type RunDecision = {
   claim: false | "claim" | "expireAndClaim" | "invalid";
-  parkSleep: SettlementDecision | "parkSleep" | "rejected";
-  parkWait: SettlementDecision | "parkWait" | "consume" | "rejected";
-  complete: SettlementDecision | "complete" | "failOutput";
-  fail: "lost" | "fail";
   retry: false | "retry" | "resetErrorAndRetry" | "resetUnresolvedAndRetry" | "invalid";
   cancel: false | "lost" | "cancel" | "selfCancel";
   resume: "resume" | "keep" | "finished" | "missing";
   start: "insert" | "existing" | "differentInput";
-  extend: false | "lost" | "extend";
-  reserveAction: "lost" | "rejected" | "reserveAction";
-  recordStep: "lost" | "rejected" | "recordStep";
-  backoff: SettlementDecision | "backoff" | "rejected";
-  prune: 0 | "prune";
 };
 type RunCells = Table<RunFacts, RunDecision>;
 
 const no = [{ otherwise: false }] as const;
-const lost = [{ otherwise: "lost" }] as const;
-const noPrune = [{ otherwise: 0 }] as const;
-const unowned = {
-  parkSleep: lost, parkWait: lost, complete: lost, fail: lost,
-  extend: lost, reserveAction: lost, recordStep: lost, backoff: lost,
-};
-const beforeSettlement = [
-  { when: ({ ownership }: Settlement) => ownership === "lost", then: "lost" },
-  { when: ({ ownership }: Settlement) => ownership === "selfCancelled", then: "selfCancelled" },
-] as const;
-const beforeParkOrBackoff = [
-  ...beforeSettlement,
-  { when: ({ misuse }: Settlement) => misuse, then: "failMisuse" },
-  { when: ({ unresolvedAction }: Settlement) => unresolvedAction, then: "failUnknownOutcome" },
-] as const;
-
 const existing: RunCells["start"] = [
   { when: ({ equalInput }) => equalInput, then: "existing" },
   { otherwise: "differentInput" },
@@ -189,14 +153,8 @@ const beforeCancel: readonly Branch<RunFacts["cancel"], RunDecision["cancel"]>[]
 ];
 const cancel: RunCells["cancel"] = [...beforeCancel, { otherwise: "cancel" }];
 const terminalCancel: RunCells["cancel"] = [...beforeCancel, { otherwise: false }];
-const prune: RunCells["prune"] = [
-  { when: ({ finishedBeforeCutoff }) => finishedBeforeCutoff, then: "prune" },
-  { otherwise: 0 },
-];
-
 export const WORKFLOW_LIFECYCLE: Record<RunSource, RunCells> = {
   waiting: {
-    ...unowned,
     claim: [
       { when: ({ scheduled }) => !scheduled, then: false },
       { when: ({ due }) => !due, then: false },
@@ -211,29 +169,9 @@ export const WORKFLOW_LIFECYCLE: Record<RunSource, RunCells> = {
       { otherwise: "keep" },
     ],
     start: existing,
-    prune: noPrune,
   },
   running: {
     claim: [{ when: ({ due }) => !due, then: false }, { otherwise: "claim" }],
-    parkSleep: [
-      ...beforeParkOrBackoff,
-      { when: ({ eligible }) => eligible, then: "parkSleep" },
-      { otherwise: "rejected" },
-    ],
-    parkWait: [
-      ...beforeParkOrBackoff,
-      { when: ({ eligible }) => !eligible, then: "rejected" },
-      { when: ({ matchingInbox }) => matchingInbox, then: "consume" },
-      { otherwise: "parkWait" },
-    ],
-    complete: [
-      ...beforeSettlement,
-      { when: ({ misuse, outstanding }) => misuse || outstanding, then: "failMisuse" },
-      { when: ({ unresolvedAction }) => unresolvedAction, then: "failUnknownOutcome" },
-      { when: ({ validOutput }) => !validOutput, then: "failOutput" },
-      { otherwise: "complete" },
-    ],
-    fail: [{ when: ({ owned }) => owned, then: "fail" }, { otherwise: "lost" }],
     retry: no,
     cancel: [
       ...beforeCancel,
@@ -242,33 +180,11 @@ export const WORKFLOW_LIFECYCLE: Record<RunSource, RunCells> = {
     ],
     resume: [{ otherwise: "keep" }],
     start: existing,
-    extend: [
-      { when: ({ owned }) => !owned, then: "lost" },
-      { when: ({ withinRenewalCap }) => withinRenewalCap, then: "extend" },
-      { otherwise: false },
-    ],
-    reserveAction: [
-      { when: ({ owned }) => !owned, then: "lost" },
-      { when: ({ eligible }) => eligible, then: "reserveAction" },
-      { otherwise: "rejected" },
-    ],
-    recordStep: [
-      { when: ({ owned }) => !owned, then: "lost" },
-      { when: ({ eligible }) => eligible, then: "recordStep" },
-      { otherwise: "rejected" },
-    ],
-    backoff: [
-      ...beforeParkOrBackoff,
-      { when: ({ eligible }) => eligible, then: "backoff" },
-      { otherwise: "rejected" },
-    ],
-    prune: noPrune,
   },
   done: {
-    ...unowned, claim: no, retry: no, cancel: terminalCancel, resume: [{ otherwise: "finished" }], start: existing, prune,
+    claim: no, retry: no, cancel: terminalCancel, resume: [{ otherwise: "finished" }], start: existing,
   },
   failed: {
-    ...unowned,
     claim: no,
     retry: [
       { when: ({ reset }) => reset === "terminalError", then: "resetErrorAndRetry" },
@@ -279,15 +195,54 @@ export const WORKFLOW_LIFECYCLE: Record<RunSource, RunCells> = {
     cancel,
     resume: [{ otherwise: "keep" }],
     start: existing,
-    prune: noPrune,
   },
   cancelled: {
-    ...unowned, claim: no, retry: no, cancel: terminalCancel, resume: [{ otherwise: "finished" }], start: existing, prune,
+    claim: no, retry: no, cancel: terminalCancel, resume: [{ otherwise: "finished" }], start: existing,
   },
   missing: {
-    ...unowned, claim: no, retry: no, cancel: terminalCancel, resume: [{ otherwise: "missing" }], start: [{ otherwise: "insert" }], prune: noPrune,
+    claim: no, retry: no, cancel: terminalCancel, resume: [{ otherwise: "missing" }], start: [{ otherwise: "insert" }],
   },
 };
+
+type Settlement = { misuse: boolean; unresolvedAction: boolean };
+type SettlementFailure = "failMisuse" | "failUnknownOutcome";
+type SettlementFacts = {
+  parkSleep: Settlement & { eligible: boolean };
+  parkWait: Settlement & { eligible: boolean; matchingInbox: boolean };
+  complete: Settlement & { validOutput: boolean };
+};
+type SettlementDecision = {
+  parkSleep: SettlementFailure | "parkSleep" | "rejected";
+  parkWait: SettlementFailure | "parkWait" | "consume" | "rejected";
+  complete: SettlementFailure | "complete" | "failOutput";
+};
+
+const beforeSettlement = [
+  { when: ({ misuse }: Settlement) => misuse, then: "failMisuse" },
+  { when: ({ unresolvedAction }: Settlement) => unresolvedAction, then: "failUnknownOutcome" },
+] as const;
+const runSettlement: Table<SettlementFacts, SettlementDecision> = {
+  parkSleep: [
+    ...beforeSettlement,
+    { when: ({ eligible }) => eligible, then: "parkSleep" },
+    { otherwise: "rejected" },
+  ],
+  parkWait: [
+    ...beforeSettlement,
+    { when: ({ eligible }) => !eligible, then: "rejected" },
+    { when: ({ matchingInbox }) => matchingInbox, then: "consume" },
+    { otherwise: "parkWait" },
+  ],
+  complete: [
+    ...beforeSettlement,
+    { when: ({ validOutput }) => !validOutput, then: "failOutput" },
+    { otherwise: "complete" },
+  ],
+};
+
+export function decideSettlement<K extends keyof SettlementFacts>(operation: K, facts: SettlementFacts[K]) {
+  return decide<SettlementFacts[K], SettlementDecision[K]>(runSettlement[operation], facts);
+}
 
 export type StepKind = "query" | "mutation" | "action" | "sleep" | "wait";
 export type StepStatus = "open" | "in_flight" | "retry" | "done" | "error";
@@ -297,7 +252,6 @@ type Reservation = { matches: boolean; hasBudget: boolean; inherited: boolean; h
 type Outcome = { expected: boolean; eligible: boolean };
 type StepFacts = {
   registerTimer: { hasRoom: boolean };
-  answer: { matchesWait: boolean };
   reserveAction: Reservation;
   success: Outcome;
   terminalError: Outcome;
@@ -307,7 +261,6 @@ type StepFacts = {
 };
 type StepDecision = {
   registerTimer: "registerSleep" | "registerWait" | "limit";
-  answer: "settleWait";
   reserveAction: "admit" | "readmit" | "recoverReservation" | "limit";
   success: "recordSuccess" | "settleActionSuccess";
   terminalError: "recordError" | "settleActionError";
@@ -320,9 +273,9 @@ type StepCells = Table<StepFacts, { [K in keyof StepDecision]: StepDecision[K] |
 const reject = [{ otherwise: "rejected" }] as const;
 const keep = [{ otherwise: "keep" }] as const;
 const invalid = [{ otherwise: "invalid" }] as const;
-const noWrites = { registerTimer: reject, answer: reject, reserveAction: reject, success: reject, terminalError: reject, backoff: reject };
+const noWrites = { registerTimer: reject, reserveAction: reject, success: reject, terminalError: reject, backoff: reject };
 const invalidEntry = {
-  registerTimer: invalid, answer: invalid, reserveAction: invalid, success: invalid, terminalError: invalid, backoff: invalid,
+  registerTimer: invalid, reserveAction: invalid, success: invalid, terminalError: invalid, backoff: invalid,
   replay: invalid, operatorReset: invalid,
 };
 const replayNew = [
@@ -415,7 +368,6 @@ export const WORKFLOW_STEP_LIFECYCLE: Record<StepKind, Record<StepSource, StepCe
     },
     open: {
       ...noWrites,
-      answer: [{ when: ({ matchesWait }) => matchesWait, then: "settleWait" }, { otherwise: "rejected" }],
       replay: invalid,
       operatorReset: keep,
     },

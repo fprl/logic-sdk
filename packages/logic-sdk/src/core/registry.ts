@@ -1,4 +1,4 @@
-import type { SweepClaim, WorkflowSweep } from "./workflows.ts";
+import { workflowWake, type SweepClaim, type WorkflowSweep } from "./workflows.ts";
 import { endWorkflowTurn, runWorkflowTurn, WorkflowStorageError, type MutationCheckpoint } from "./workflow-runner.ts";
 import { isSelfCancelled, workflowStore, type WorkflowClient, type WorkflowMutationTransaction } from "../adapters/stored-workflows.ts";
 import { AppError, CaughtNestedFailure, describeIssues, forbiddenOf, messageOf, moduleOf, PRIVATE, callerOf, type ErrorKind } from "./errors.ts";
@@ -300,7 +300,6 @@ function checkAttempts(what: string, attempts: number | undefined) {
 
 interface TxState {
   db: unknown;
-  doomed: boolean;
   reason: unknown;
   /** Where the transaction's own mutation sits in the trail: what the error at commit prints starts there. */
   from: number;
@@ -353,13 +352,6 @@ function caughtNestedFailure(id: string, tx: TxState): CaughtNestedFailure {
       `commit or fail on its own, run them from an action. The failure (this error's cause): ${why}`,
     { cause: tx.reason },
   );
-}
-
-/** An untyped registry, for the library's own tests. Apps use the `createRegistry` that `init()` returns: it's typed with their config. */
-export function createRegistry<S extends object = object, const Mods extends Record<string, object> = Record<string, object>>(
-  options: RegistryOptions<Mods>,
-) {
-  return build<S, Mods>(options, {});
 }
 
 /** Plain objects merge key by key; anything else (values, arrays, null) replaces. `undefined` keeps the base. */
@@ -504,7 +496,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
   const maxEventDepth = options.jobs?.maxEventDepth ?? 8;
   checkAttempts("database transaction", options.database?.transactionAttempts);
   const transactionAttempts = options.database?.transactionAttempts ?? 3; // the app's, so a test's nested adapter keeps it
-  const waitUntil = "waitUntil" in o ? o.waitUntil : options.waitUntil; // tests turn it off: listeners finish inside the test
+  const waitUntil = o.adapter ? undefined : options.waitUntil; // tests turn it off: listeners finish inside the test
   const reportRaw =
     o.onError ?? options.onError ?? ((e, info) => console.error(`[logic-sdk] ${info.source} failed`, e));
   const report = (e: unknown, info: FailureInfo) => {
@@ -522,7 +514,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
   for (const l of listeners)
     if (!ids.has(l.event))
       throw new Error(`[logic-sdk] Listener ${l.id} listens to an event that isn't registered in any module.`);
-  const failedStore = o.failed === null ? undefined : (o.failed ?? options.jobs?.failed);
+  const failedStore = o.adapter ? undefined : options.jobs?.failed;
   for (const adapter of [jobsAdapter, failedStore])
     if (adapter?.sql && !sql)
       throw new Error(
@@ -548,8 +540,6 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     if (!id) throw new Error("[logic-sdk] Cannot find the workflow. Export it from its module. Use createRegistry to register the module.");
     return id;
   }
-  const wake = (workflow: string, runId: string): WorkflowJob =>
-    ({ kind: "workflow", id: crypto.randomUUID(), workflow, runId, queue: "default", attempts: 1 });
 
   /** Bad input from a caller is their error. Bad input from your own code (a nested call) is a bug. */
   async function parseInput(schema: Schema, value: unknown, id: string, nested: boolean) {
@@ -590,7 +580,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
       if (moduleOf(code) !== module)
         throw new Error(`[logic-sdk] ${id} raised ${code}, another module's error. A module raises its own: ctx.run that module's function, and let it refuse.`);
       const kept = def.details ? detailsOf(def.details, details, code) : details;
-      return new AppError(def.errorKind, code, kept, { message: messageOf(def.message, kept, def.errorKind), definition: def, trail });
+      return new AppError(def.errorKind, code, kept, { message: messageOf(def.message, kept), definition: def, trail });
     };
     return Object.assign(raise, {
       notFound: () => new AppError("not_found", `${module}.notFound`, undefined, { trail }),
@@ -625,8 +615,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
       work = () => Promise.reject(error);
     }
     const pending = (tx.workflowTail ?? Promise.resolve()).then(work).catch((error) => {
-      if (!tx.doomed) {
-        tx.doomed = true;
+      if (!tx.doomedBy) {
         tx.reason = error;
         tx.doomedBy = trail.slice(tx.from);
       }
@@ -653,7 +642,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
           client.check?.();
           if (workflow.input) await parseOwn(workflow.input, decodeWorkflowValue(raw), `${name} input`);
           const result = await store!.start(client, { workflow: name, runId }, { input: raw, scope, depth }, workflowClock);
-          if (!result.existing) tx.wakes.push(wake(name, runId));
+          if (!result.existing) tx.wakes.push(workflowWake(name, runId));
           return result;
         };
       }),
@@ -667,7 +656,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
           client.check?.();
           const parsed = await parseOwn(schema, raw, `${name} wait "${wait}" value`);
           const result = await store!.resume(client, { workflow: name, runId }, wait, parsed, workflowClock);
-          if (result === "resumed") tx.wakes.push(wake(name, runId));
+          if (result === "resumed") tx.wakes.push(workflowWake(name, runId));
           return result;
         };
       }),
@@ -825,7 +814,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     now,
     wrap,
     report,
-    runAs: (fn, input, scope, eventDepth, queued, job) => invoke(fn, input, enter({ scope, trail: [], eventDepth, queued, job }, undefined), ["query", "mutation", "action"]),
+    runAs: (fn, input, scope, eventDepth, queued, job) => invoke(fn, input, { scope, trail: [], eventDepth, queued, job }, ["query", "mutation", "action"]),
     loadCtx: () => ({ db: database?.db, config }),
     handlerCtx: (scope, eventDepth, id, queued, stop) => actionCtx({ scope, trail: [id], eventDepth, queued, signal: stop, stop }, id),
   });
@@ -880,8 +869,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         try {
           return await execute(await prepare(), mutationCtx(frame, tx, id));
         } catch (e) {
-          if (!tx.doomed) {
-            tx.doomed = true;
+          if (!tx.doomedBy) {
             tx.reason = e;
             tx.doomedBy = frame.trail.slice(tx.from);
           }
@@ -921,7 +909,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         return await database.transaction(async (txDb) => {
           // fresh per attempt, so a retry never reuses events from a failed attempt
           const tx: TxState = {
-            db: txDb, doomed: false, reason: undefined, from: frame.trail.length - 1, doomedBy: undefined,
+            db: txDb, reason: undefined, from: frame.trail.length - 1, doomedBy: undefined,
             events: [], parsed: new Map(), calls: [], pending: [], wakes: [],
           };
           attemptTx.current = tx;
@@ -936,7 +924,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
             const rejected = pending.find((result) => result.status === "rejected");
             if (rejected) throw rejected.reason;
             // A caught nested failure still dooms the transaction, and its cause can still make it retryable.
-            if (tx.doomed) throw caughtNestedFailure(id, tx);
+            if (tx.doomedBy) throw caughtNestedFailure(id, tx);
             if (checkpoint) await checkpoint.record(tx.workflowStep!, out);
           } finally {
             tx.ended = true; // before COMMIT or ROLLBACK, as postgres.js does: what floats past here can't reach it
@@ -949,7 +937,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
       } catch (e) {
         // a lost race dooms the transaction even when a caller caught it and went on: Postgres then fails the next
         // statement with 25P02, or the caller throws its own error, and the race is still what to retry
-        const doomed = attemptTx.current?.doomed ? attemptTx.current.reason : undefined;
+        const doomed = attemptTx.current?.reason;
         const lostRace = database.retryable?.(e) || (doomed !== undefined && database.retryable?.(doomed));
         if (attempt < transactionAttempts && lostRace) {
           // a random pause, so transactions that just deadlocked don't retry in lockstep and collide again
@@ -996,7 +984,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
       async retry(workflow, { runId }) {
         const name = workflowId(workflow);
         const retried = await sql!.transaction((db) => store!.retry({ db }, { workflow: name, runId }, workflowClock));
-        if (retried) await afterCommit([], [wake(name, runId)], undefined);
+        if (retried) await afterCommit([], [workflowWake(name, runId)], undefined);
         return retried;
       },
       async cancel(workflow, { runId }) {

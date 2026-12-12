@@ -1,4 +1,3 @@
-import type { WORKFLOW_LIFECYCLE, WORKFLOW_STEP_LIFECYCLE } from "../../src/core/workflows.ts";
 // Compile-only: proves inference is real (an `any` would make the @ts-expect-error lines fail as unused).
 import { toAITool, type AIMeta } from "../../src/ai.ts";
 import type { ORPCContext } from "../../src/orpc.ts";
@@ -8,8 +7,7 @@ import { Database } from "bun:sqlite";
 import { drizzle as bunSqlite } from "drizzle-orm/bun-sqlite";
 import type { PgliteDatabase } from "drizzle-orm/pglite";
 import { z } from "zod";
-import { inProcess, init, type AppErrorOf, type Caller, type CallerLike, type CallerOf, type EventOf, type Fn, type Input, type JobsAdapter, type Output, type ReadWrite, type Runner, type SqlDatabase, type WorkflowJob, type WorkflowCtx, type WorkflowDef, type WorkflowRun, type WorkflowRunStatus, type Workflows } from "../../src/index.ts";
-import type { JobsSql } from "../../src/adapters/stored-jobs.ts";
+import { inProcess, init, type AppErrorOf, type Caller, type CallerLike, type CallerOf, type EventOf, type Fn, type Input, type JobsAdapter, type Output, type ReadWrite, type SqlDatabase, type WorkflowJob, type WorkflowCtx, type WorkflowDef, type WorkflowRun, type WorkflowRunStatus, type Workflows } from "../../src/index.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 type Scope = { actor: string | null; tenant: string };
@@ -742,36 +740,7 @@ async function workflowOperators(ctx: WorkflowCtx) {
   }
 }
 
-async function sharedSweepSlot(runner: Runner, sql: JobsSql) {
-  const sweep = runner.workflowSweep;
-  if (!sweep) return;
-  const claim = await sweep.claimNext({ statements: sql.sharedSweep, lease: 300, grace: 30 }, ["mail", "default"]);
-  if (!claim) return;
-  if (claim.kind === "workflow") return sweep.run(claim.claim);
-  // @ts-expect-error the ordinary-job claim cannot contain a workflow wake
-  const kind: "workflow" = claim.job.kind;
-  return runner.run(claim.job, { attempt: claim.attempt });
-}
-
-type RunCells = typeof WORKFLOW_LIFECYCLE.waiting;
-type JournalCells = typeof WORKFLOW_STEP_LIFECYCLE.action.in_flight;
 declare const wake: WorkflowJob;
-
-/* oxlint-disable unicorn/no-thenable -- These fixtures use the lifecycle branch shape. */
-// @ts-expect-error every run cell must have a final fallback
-const noRunFallback: RunCells["resume"] = [{ when: () => true, then: "resume" }];
-// @ts-expect-error a claim decision cannot serve as a resume fallback
-const wrongRunDecision: RunCells["resume"] = [{ otherwise: "claim" }];
-// @ts-expect-error every step cell must have a final fallback
-const noStepFallback: JournalCells["success"] = [{ when: () => true, then: "settleActionSuccess" }];
-// @ts-expect-error no step cell can select a decision from another operation
-const wrongStepDecision: JournalCells["success"] = [{ otherwise: "readmit" }];
-/* oxlint-enable unicorn/no-thenable */
-
-function completeRow({ claim: _claim, ...rest }: RunCells) {
-  // @ts-expect-error the claim cell is required
-  const missing: RunCells = rest;
-}
 
 function wakeStorage() {
   // @ts-expect-error wake signals have no Postgres jobs row

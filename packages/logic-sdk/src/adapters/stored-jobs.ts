@@ -128,6 +128,10 @@ export interface StoredJobs extends JobsAdapter {
 function registryDatabase(name: string) {
   let database: SqlDatabase | undefined;
   let workers: AdapterSetup["workers"] = { takes: () => false, wake: () => {} };
+  const get = () => {
+    if (!database) throw new Error(`[logic-sdk] ${name} isn't connected: pass it to createRegistry.`);
+    return database;
+  };
   return {
     connect(setup: AdapterSetup) {
       const { sql } = setup;
@@ -138,9 +142,10 @@ function registryDatabase(name: string) {
     },
     /** The loops running jobs in this process (`work()`). */
     workers: () => workers,
-    get(): SqlDatabase {
-      if (!database) throw new Error(`[logic-sdk] ${name} isn't connected: pass it to createRegistry.`);
-      return database;
+    get,
+    query(text: string, params: unknown[]) {
+      const connection = get();
+      return connection.query(connection.db, text, params);
     },
   };
 }
@@ -161,15 +166,9 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
    */
   const leaves = (jobs: Job[]) => inWorker || jobs.filter((j) => !j.runAt).every((j) => database.workers().takes(j));
   /** Outside a mutation: on the database itself. */
-  const query = (text: string, params: unknown[]) => database.get().query(database.get().db, text, params);
-  const list = (ids: string[]) => JSON.stringify(ids);
+  const { query } = database;
 
-  // These three only land on rows still pending under this claim (each statement says so): a slow runner can't undo a
-  // newer runner's work. By receipt, not attempt number: `retry(id)` starts those again at 1.
   const failedRows = rowsOfFailed(sql, query);
-  const markFailed = (job: Job, claim: Claim, error: unknown) => query(sql.markFailed, [describe(error), job.id, claim.receipt]);
-  const backOff = (job: Job, claim: Claim, seconds: number, error: unknown) => query(sql.backOff, [seconds, describe(error), job.id, claim.receipt]);
-  const remove = (job: Job, claim: Claim) => query(sql.remove, [job.id, claim.receipt]);
 
   /**
    * While a job runs, its lease is extended, as Laravel Cloud does on SQS: a slow job stays its runner's, and a dead
@@ -205,18 +204,18 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
       outcome = await runner
         .run(job, {
           attempt: claim.attempt,
-          fail: async (error) => {
-            await markFailed(job, claim, error);
+          async fail(error) {
+            await query(sql.markFailed, [describe(error), job.id, claim.receipt]);
           },
         })
         .finally(stopExtending);
     } catch (e) {
       const seconds = backoff(claim.attempt);
-      await backOff(job, claim, seconds, e);
+      await query(sql.backOff, [seconds, describe(e), job.id, claim.receipt]);
       if (via) await signal([{ ...job, runAt: new Date(Date.now() + seconds * 1000).toISOString() }], runner);
       return "retrying";
     }
-    if (outcome !== "failed") await remove(job, claim);
+    if (outcome !== "failed") await query(sql.remove, [job.id, claim.receipt]);
     return outcome;
   }
 
@@ -286,7 +285,7 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
   /** A cron's minute runs once: records the ticks no one recorded yet and returns their ids. Prunes old ones. */
   async function recordTicks(tx: unknown, ticks: Job[]): Promise<Set<unknown>> {
     if (!ticks.length) return new Set();
-    const first = await database.get().query(tx, sql.recordTicks, [list(ticks.map((j) => j.id))]);
+    const first = await database.get().query(tx, sql.recordTicks, [JSON.stringify(ticks.map((j) => j.id))]);
     await database.get().query(tx, sql.pruneTicks, []);
     return new Set(first.map((row) => row.id));
   }
@@ -308,7 +307,7 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
     queues: true, // a row's queue is in its job: a sweep takes the ones it's asked for, in that order
     /** Takes the registry's database: it writes in the mutation's transaction. */
     sql: true,
-    connect: (setup) => database.connect(setup),
+    connect: database.connect,
     /**
      * Inside the mutation's transaction: one unclaimed row per job. Due now: a sweep leaves it `PICKUP` seconds to this
      * request, or none when the request runs nothing (workers take it, or a signal, which the sweep's grace covers). Delayed:
@@ -436,12 +435,11 @@ async function listFailed(sql: JobsSql, query: Query, { source, scope, limit, cu
  */
 export function failedStore(sql: JobsSql): FailedJobs {
   const database = registryDatabase("failedJobs()");
-  const query = (text: string, params: unknown[]) => database.get().query(database.get().db, text, params);
   return {
     name: "failedJobs()",
     sql: true,
-    connect: (setup) => database.connect(setup),
-    ...rowsOfFailed(sql, query),
+    connect: database.connect,
+    ...rowsOfFailed(sql, database.query),
   };
 }
 

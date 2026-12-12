@@ -1,9 +1,8 @@
 // Jobs: what an adapter is handed, registry.jobs.run's tries, jobs.scope.
 import { z } from "zod";
 import { expect, test } from "bun:test";
-import { init, inProcess, type Delivery, type FailedJobs, type FailureInfo, type Job, type JobsAdapter } from "../../src/index.ts";
-import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
-import { cron, deliveriesIn, error, event, inline, items, listener, mutation, retrying, setup, system, type Scope } from "../support/app.ts";
+import { init, inProcess, type Delivery, type FailedJobs, type FailureInfo, type JobsAdapter } from "../../src/index.ts";
+import { createRegistry, cron, deliveriesIn, error, event, inline, items, listener, mutation, retrying, setup, system, type Scope } from "../support/app.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 test("an adapter that can't take the jobs: each is reported with the job itself, and the caller still succeeds", async () => {
@@ -21,21 +20,19 @@ test("custom jobs adapter: one delivery per listener, enqueued inside the transa
   const { app } = setup({
     jobs: { adapter: {
       async enqueue(tx, jobs) { seen.push(`enqueue ${jobs.map((d) => d.kind === "delivery" && `${d.envelope.name}→${d.listener}`)} in tx=${tx !== undefined}`); },
-      async deliver(deliveries, { run }) { seen.push("deliver"); for (const d of deliveries) seen.push(await run(d)); },
+      async deliver(deliveries, { run }) {
+        seen.push("deliver");
+        const d: Delivery = JSON.parse(JSON.stringify(deliveries[0]));
+        expect(d).toMatchObject({
+          kind: "delivery", attempts: 1, id: `log.onAdded@${d.envelope.id}`, listener: "log.onAdded",
+          envelope: { name: "items.added", depth: 1, scope: { locale: "es" }, payload: { name: "q" } },
+        });
+        seen.push(await run(d));
+      },
     }, scope: { load: (_ctx, saved) => saved } },
   });
   await app.run(items.add, { name: "q" });
   expect(seen).toEqual(["enqueue items.added→log.onAdded in tx=true", "deliver", "done"]);
-});
-
-test("deliveries are JSON: what a queue carries comes back and runs", async () => {
-  const deliveries: Job[] = [];
-  const { app, registry } = setup({ jobs: { adapter: { async deliver(d) { deliveries.push(...d); } }, scope: { load: (_ctx, saved) => saved } } });
-  await app.run(items.add, { name: "j" });
-  const d: Delivery = JSON.parse(JSON.stringify(deliveries[0]));
-  expect(d).toMatchObject({ listener: "log.onAdded", envelope: { name: "items.added", depth: 1, scope: { locale: "es" }, payload: { name: "j" } } });
-  expect(d).toMatchObject({ kind: "delivery", attempts: 1, id: `log.onAdded@${d.envelope.id}` });
-  expect(await registry.jobs.run(d)).toEqual("done");
 });
 
 test("in-process stores nothing: sweep resolves zeros (one cron works with any adapter), retry throws", async () => {
@@ -60,7 +57,7 @@ test("registry.jobs.run: a throw retries while the job has tries left; rules and
   const once = listener({ event: () => happened, async handler() { throw new Error("once"); } });
   const taken = error({ kind: "conflict" });
   const reported: FailureInfo[] = [];
-  const r = createRegistry<Scope>({ modules: { x: { happened, react, once, taken } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: (_e, info) => reported.push(info) });
+  const r = createRegistry({ modules: { x: { happened, react, once, taken } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: (_e, info) => reported.push(info) });
   const job = (payload: object, listener = "x.react", attempts = 3) => ({ kind: "delivery" as const, id: `${listener}@e`, listener, envelope: { id: "e", name: "x.happened", payload, scope: { actor: "a", locale: "es" }, occurredAt: "", depth: 1 }, attempts });
 
   expect(await r.jobs.run(job({ kind: "fine" }))).toEqual("done");
@@ -97,7 +94,7 @@ test("delay: the job says when it may run; an adapter that can't hold it (in-pro
   const now = listener({ event: () => happened, async handler() { ran.push("now"); } });
   const jobs: Delivery[] = [];
   const make = (adapter?: JobsAdapter) =>
-    createRegistry<Scope>({ modules: { x: { happened, doIt, later, now } }, database: { adapter: memoryDatabase() }, now: () => new Date("2026-07-01T10:00:00Z"), jobs: { adapter, scope: { load: (_ctx, saved) => saved } } });
+    createRegistry({ modules: { x: { happened, doIt, later, now } }, database: { adapter: memoryDatabase() }, now: () => new Date("2026-07-01T10:00:00Z"), jobs: { adapter, scope: { load: (_ctx, saved) => saved } } });
   await make({ holds: true, async deliver(d) { jobs.push(...deliveriesIn(d)); } }).as({ actor: "a", locale: "es" }).run(doIt);
   expect(jobs.map((j) => [j.listener, j.runAt])).toEqual([["x.later", "2026-07-01T10:01:30.000Z"], ["x.now", undefined]]);
   // Laravel's sync queue drops the delay; running a "tomorrow" job now would be wrong, so we refuse
@@ -118,14 +115,6 @@ function keeper() {
   return { kept, failed };
 }
 
-test("a consumer's job that fails for good is kept by jobs.failed", async () => {
-  const { kept, failed } = keeper();
-  const { registry } = setup({ jobs: { adapter: { deliver: async () => {} }, failed, scope: { load: (_ctx, saved) => saved } }, onError: () => {} });
-  const job = { kind: "delivery" as const, attempts: 1, id: "log.onAdded@e", listener: "log.onAdded", envelope: { id: "e", name: "items.added", payload: { name: "listener-fails" }, scope: { actor: "a", locale: "es" }, occurredAt: "", depth: 1 } };
-  expect(await registry.jobs.run(job)).toEqual("failed");
-  expect(kept).toEqual(["log.onAdded@e: listener exploded"]);
-});
-
 test("a job whose mutation swallowed a nested refusal fails at once, as the refusal would", async () => {
   const happened = event({ payload: z.object({}) });
   const no = error();
@@ -133,7 +122,7 @@ test("a job whose mutation swallowed a nested refusal fails at once, as the refu
   const swallows = mutation({ input: z.object({}), async handler({ run }) { try { await run(refuses, {}); } catch {} } });
   const react = listener({ event: () => happened, attempts: 3, async handler({ run }) { await run(swallows, {}); } });
   const reported: FailureInfo[] = [];
-  const r = createRegistry<Scope>({ modules: { x: { happened, refuses, swallows, react, no } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: (_e, info) => reported.push(info) });
+  const r = createRegistry({ modules: { x: { happened, refuses, swallows, react, no } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: (_e, info) => reported.push(info) });
   const envelope = { id: "e", name: "x.happened", payload: {}, scope: { actor: "a", locale: "es" }, occurredAt: "", depth: 1 };
   expect(await r.jobs.run({ kind: "delivery", id: "x.react@e", listener: "x.react", envelope, attempts: 3 }, { attempt: 1 })).toEqual("failed");
   expect(reported.at(-1)).toMatchObject({ source: "x.react", attempt: 1, outcome: "failed" });
@@ -172,7 +161,7 @@ test("jobs.scope: what store returns must be plain JSON; a load that throws is r
   const happened = event({ payload: z.object({}) });
   const doIt = mutation({ async handler(ctx) { ctx.emit(happened, {}); } });
   const react = listener({ event: () => happened, attempts: 2, async handler() {} });
-  const make = (scope: object) => createRegistry<Scope>({ modules: { x: { happened, doIt, react } }, database: { adapter: memoryDatabase() }, onError: () => {}, jobs: { adapter: retrying, scope } });
+  const make = (scope: object) => createRegistry({ modules: { x: { happened, doIt, react } }, database: { adapter: memoryDatabase() }, onError: () => {}, jobs: { adapter: retrying, scope } });
   await expect(make({ store: () => ({ at: new Date() }), load: () => null }).as({ actor: "a", locale: "es" }).run(doIt)).rejects.toThrow(/scope emitting x\.happened isn't plain data at at: a Date/);
   const flaky = make({ load: async () => { throw new Error("db down"); } });
   const job = { kind: "delivery" as const, attempts: 2, id: "x.react@e", listener: "x.react", envelope: { id: "e", name: "x.happened", payload: {}, scope: {}, occurredAt: "", depth: 1 } };
@@ -192,17 +181,17 @@ test("a job of a kind this version doesn't know uses its attempts, then it's kep
 test("jobs.scope: an adapter that keeps jobs to run later (any without runsNow) needs load: a job runs with today's roles", () => {
   const later = { holds: true as const, async deliver() {} };
   const forwards = { async deliver() {} }; // sends to a queue: it keeps them too
-  expect(() => createRegistry<Scope>({ modules: {}, jobs: { adapter: later } })).toThrow(/keeps jobs to run later, so set jobs\.scope\.load/);
-  expect(() => createRegistry<Scope>({ modules: {}, jobs: { adapter: forwards } })).toThrow(/jobs\.scope\.load/);
-  expect(() => createRegistry<Scope>({ modules: {}, jobs: { adapter: later, scope: { load: (_ctx, saved) => saved } } })).not.toThrow(); // keeping it as it was is a choice you write down
-  expect(() => createRegistry<Scope>({ modules: {}, jobs: { adapter: inProcess() } })).not.toThrow(); // runs now, in this process: nothing waits
+  expect(() => createRegistry({ modules: {}, jobs: { adapter: later } })).toThrow(/keeps jobs to run later, so set jobs\.scope\.load/);
+  expect(() => createRegistry({ modules: {}, jobs: { adapter: forwards } })).toThrow(/jobs\.scope\.load/);
+  expect(() => createRegistry({ modules: {}, jobs: { adapter: later, scope: { load: (_ctx, saved) => saved } } })).not.toThrow(); // keeping it as it was is a choice you write down
+  expect(() => createRegistry({ modules: {}, jobs: { adapter: inProcess() } })).not.toThrow(); // runs now, in this process: nothing waits
 });
 
 test("jobs.scope: store without load throws; load returning undefined retries instead of discarding", async () => {
   expect(() => createRegistry({ modules: {}, jobs: { scope: { store: (s: object) => s } as never } })).toThrow("jobs.scope has store but no load");
   const happened = event({ payload: z.object({}) });
   const react = listener({ event: () => happened, attempts: 2, async handler() {} });
-  const r = createRegistry<Scope>({ modules: { x: { happened, react } }, onError: () => {}, jobs: { adapter: retrying, scope: { load: (() => undefined) as never } } });
+  const r = createRegistry({ modules: { x: { happened, react } }, onError: () => {}, jobs: { adapter: retrying, scope: { load: (() => undefined) as never } } });
   const job = { kind: "delivery" as const, attempts: 2, id: "x.react@e", listener: "x.react", envelope: { id: "e", name: "x.happened", payload: {}, scope: {}, occurredAt: "", depth: 1 } };
   await expect(r.jobs.run(job)).rejects.toThrow(/load returned undefined for x\.react@e\. Return the scope, or null to discard/);
 });
@@ -223,7 +212,7 @@ test("retry: a listener or cron names which of the app's errors heal on a retry;
     },
   });
   const nightly = cron({ schedule: "0 3 * * *", scope: system, attempts: 3, retry: () => false, async handler(ctx) { throw ctx.error(busy); } });
-  const r = createRegistry<Scope>({ modules: { x: { happened, react, locked, nope, busy, nightly } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: () => {} });
+  const r = createRegistry({ modules: { x: { happened, react, locked, nope, busy, nightly } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: () => {} });
   const job = (kind: string) => ({ kind: "delivery" as const, id: `x.react@${kind}`, listener: "x.react", envelope: { id: kind, name: "x.happened", payload: { kind }, scope: { actor: "a", locale: "es" }, occurredAt: "", depth: 1 }, attempts: 3 });
 
   await expect(r.jobs.run(job("locked"), { attempt: 1 })).rejects.toMatchObject({ code: "x.locked" }); // named: retried

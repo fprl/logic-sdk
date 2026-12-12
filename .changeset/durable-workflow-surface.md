@@ -6,6 +6,8 @@ Use workflows for work that must continue after a pause or restart. Workflows st
 
 Mutation writes commit with the step's recorded result. An action's stable step ID can serve as its provider idempotency key. Use `registry.workflows` to inspect, retry, cancel, or prune runs. Use the Node or Cloudflare hosts to run due work. Test workflows with simulated time and the jobs harness.
 
+The exported `jobsSchema` and `workflowsSchema` SQL can run again when their tables and indexes already exist.
+
 This release also fixes these issues:
 
 - Validation issues with no path keep their app error when the workflow records it.

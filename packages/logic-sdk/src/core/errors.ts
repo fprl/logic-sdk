@@ -8,7 +8,7 @@ import type { Caller, ErrorDef, Fn } from "./types.ts";
 export type ErrorKind = "invalid" | "unauthenticated" | "forbidden" | "not_found" | "conflict" | "rejected";
 
 /** What an error says when nobody wrote a message: a sentence for people, by kind, never the code. */
-export const defaultMessage: Record<ErrorKind, string> = {
+const defaultMessage: Record<ErrorKind, string> = {
   invalid: "Invalid input",
   unauthenticated: "Not signed in",
   forbidden: "You can't do that",
@@ -45,11 +45,10 @@ export class AppError<C extends string = string, D = unknown> extends Error {
 export const isAppError = (e: unknown): e is AppError => e instanceof AppError;
 
 /** An error's message from its definition: `"Stay at least $min nights"` takes `details.min`. */
-export const messageOf = (message: string | ((details: any) => string) | undefined, details: unknown, kind: ErrorKind): string => {
+export const messageOf = (message: string | ((details: any) => string) | undefined, details: unknown): string | undefined => {
   if (typeof message === "function") return message(details);
-  if (message === undefined) return defaultMessage[kind];
   const values = (details ?? {}) as Record<string, unknown>;
-  return message.replace(/\$([A-Za-z_][A-Za-z0-9_]*)/g, (whole, key: string) => (key in values ? String(values[key]) : whole));
+  return message?.replace(/\$([A-Za-z_][A-Za-z0-9_]*)/g, (whole, key: string) => (key in values ? String(values[key]) : whole));
 };
 
 /** A `Caller` from a scope and how it runs: `try` gives the value, or the expected failure as a value. Anything unexpected still throws. */

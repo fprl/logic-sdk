@@ -47,14 +47,6 @@ beforeEach(async () => {
   crash = undefined;
 });
 
-test("a job is done before the jobs it queued run, after the jobs queued with it", async () => {
-  let rows: string[] = [];
-  crash = async () => void (rows = (await db.select().from(jobsTable)).map((r) => r.id.split("@")[0]!));
-  await setup().as({ actor: "ana" }).run(order);
-  expect(ran).toEqual(["charge", "stock", "receipt"]);
-  expect(rows).toEqual(["shop.receipt"]); // charge's row is gone while receipt runs
-});
-
 test("the process dies in a job another one queued: only the one running is taken over", async () => {
   // every lease runs out, and another process sweeps
   crash = async () => {

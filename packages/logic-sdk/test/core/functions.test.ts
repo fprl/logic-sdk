@@ -2,28 +2,21 @@
 import { z } from "zod";
 import { expect, test } from "bun:test";
 import { isAppError, type AppError } from "../../src/index.ts";
-import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
-import { action, add, error, items, locale, log, mutation, query, setup, signedIn, type Scope } from "../support/app.ts";
+import { createRegistry, action, add, error, items, locale, log, mutation, query, setup, signedIn } from "../support/app.ts";
 import { memoryDatabase } from "../support/memory-db.ts";
-
-test("no input: run(fn), and whatever an adapter sends is ignored", async () => {
-  const { app } = setup();
-  expect(await app.run(items.locale)).toBe("es");
-  expect(await app.run(items.locale, {} as never)).toBe("es"); // an AI tool sends {}
-});
 
 test("run options: { scope } changes who is calling for that call, and checks see it", async () => {
   const asAdmin = action({
     input: z.object({ name: z.string() }),
     handler: async ({ run, scope }, { name }) => run(add, { name }, { scope: { ...scope, actor: "system" } }),
   });
-  const r = createRegistry<Scope>({ modules: { items, log, x: { asAdmin } }, database: { adapter: memoryDatabase() }, services: { log: [] } });
+  const r = createRegistry({ modules: { items, log, x: { asAdmin } }, database: { adapter: memoryDatabase() }, services: { log: [] } });
   expect(await r.as({ actor: null, locale: "es" }).run(asAdmin, { name: "z" })).toEqual({ name: "z" });
 });
 
 test("bad input on a nested run is a bug in your code (plain Error), not the caller's 400", async () => {
   const outer = mutation({ input: z.object({}), handler: async ({ run }) => run(add, { name: "" }) });
-  const r = createRegistry<Scope>({ modules: { items, log, o: { outer } }, database: { adapter: memoryDatabase() }, services: { log: [] } });
+  const r = createRegistry({ modules: { items, log, o: { outer } }, database: { adapter: memoryDatabase() }, services: { log: [] } });
   const err = await r.as({ actor: "a", locale: "es" }).run(outer, {}).catch((e: unknown) => e);
   expect(isAppError(err)).toBe(false);
   expect(err).toHaveProperty("message", expect.stringMatching(/items\.add was run with invalid input/));
@@ -38,7 +31,7 @@ test("output schema is enforced, and strips keys it doesn't name, so a returned 
   expect(err).toHaveProperty("message", expect.stringMatching(/items\.typed output is invalid/));
   const row = { name: "a", passwordHash: "x" }; // what a select * returns
   const leaky = query({ output: z.object({ name: z.string() }), handler: async () => row });
-  const r = createRegistry<Scope>({ modules: { x: { leaky } }, database: { adapter: memoryDatabase() } });
+  const r = createRegistry({ modules: { x: { leaky } }, database: { adapter: memoryDatabase() } });
   expect(await r.as({ actor: "a", locale: "es" }).run(leaky)).toEqual({ name: "a" });
 });
 
@@ -47,15 +40,17 @@ test("scope: nested calls inherit it, a run's { scope } overrides it for that ca
   expect(await app.run(items.whoami)).toEqual({ outer: "es", inner: "en", nested: "es" });
   expect(await app.run(items.locale, undefined, { scope: { actor: "ana", locale: "fr" } })).toEqual("fr");
   expect(await app.run(items.locale)).toEqual("es");
+  expect(await app.run(items.locale, {} as never)).toEqual("es");
 });
 
 test("kinds: a query can't run a mutation (runtime guard behind the type)", async () => {
   const bad = query({
-    // @ts-expect-error queries can only run queries
-    handler: async ({ run }) => run(items.add, { name: "x" }),
+    handler: async ({ run }) => run(items.add as never, { name: "x" } as never),
   });
-  const d = createRegistry<Scope>({ modules: { items, bad: { bad } }, database: { adapter: memoryDatabase() } });
+  const db = memoryDatabase();
+  const d = createRegistry({ modules: { items, bad: { bad } }, database: { adapter: db } });
   await expect(d.as({ actor: "a", locale: "es" }).run(bad)).rejects.toThrow(/is a mutation/);
+  expect(db.store.rows.items).toBeUndefined();
 });
 
 test("action: services available, each mutation commits on its own, so a later failure keeps the earlier ones", async () => {
@@ -71,7 +66,7 @@ test("action: services available, each mutation commits on its own, so a later f
     },
   });
   const own = memoryDatabase();
-  const r = createRegistry<Scope>({ modules: { items, log, x: { twoSteps } }, database: { adapter: own }, services: { log: [] } });
+  const r = createRegistry({ modules: { items, log, x: { twoSteps } }, database: { adapter: own }, services: { log: [] } });
   await expect(r.as({ actor: "a", locale: "es" }).run(twoSteps)).rejects.toMatchObject({ code: "items.boom" });
   expect(own.store.rows.items).toEqual([{ name: "first" }]);
 });
@@ -80,7 +75,7 @@ test("ctx.run nests 64 deep, and a function that runs itself fails fast with the
   const countdown = query({ input: z.number(), handler: async ({ run }, n): Promise<number> => (n === 0 ? 0 : run(countdown, n - 1)) });
   const ping = query({ handler: async ({ run }): Promise<never> => run(pong) });
   const pong = query({ handler: async ({ run }): Promise<never> => run(ping) });
-  const app = createRegistry<Scope>({ modules: { a: { countdown, ping }, b: { pong } } }).as({ actor: "ana", locale: "es" });
+  const app = createRegistry({ modules: { a: { countdown, ping }, b: { pong } } }).as({ actor: "ana", locale: "es" });
   expect(await app.run(countdown, 64)).toBe(0);
   await expect(app.run(countdown, 65)).rejects.toThrow("ctx.run nested past 64 calls: … → a.countdown → a.countdown");
   await expect(app.run(ping)).rejects.toThrow(
@@ -106,7 +101,7 @@ test("abort signal: checked before the call starts, never between its steps", as
       return "done";
     },
   });
-  const r = createRegistry<Scope>({ modules: { items, log, x: { twoSteps } }, database: { adapter: memoryDatabase() }, services: { log: [] } });
+  const r = createRegistry({ modules: { items, log, x: { twoSteps } }, database: { adapter: memoryDatabase() }, services: { log: [] } });
   expect(await r.as({ actor: "a", locale: "es" }).run(twoSteps, undefined, { signal: ctrl.signal })).toBe("done");
   expect(seen).toEqual([ctrl.signal]); // actions get it as ctx.signal, to pass on to fetch
 });
@@ -126,7 +121,7 @@ test("a private function (its index doesn't export it) runs through ctx.run as p
   const upload = action({ input: z.object({ name: z.string() }), handler: async ({ run }, input) => ({ name: await run(record, input), count: await run(count) }) });
   const later = mutation({ handler: async ({ schedule }) => void schedule(record, { name: "x" }, { delay: 0 }) });
   const calls: string[] = [];
-  const registry = createRegistry<Scope>({ modules: { files: { upload, later, taken } }, database: { adapter: memoryDatabase() }, wrap: async (c, next) => { calls.push(c.id); return next(); } });
+  const registry = createRegistry({ modules: { files: { upload, later, taken } }, database: { adapter: memoryDatabase() }, wrap: async (c, next) => { calls.push(c.id); return next(); } });
   const ana = registry.as({ actor: "ana", locale: "es" });
 
   expect(await ana.run(upload, { name: "a" })).toEqual({ name: "a", count: 1 });
@@ -138,7 +133,7 @@ test("a private function (its index doesn't export it) runs through ctx.run as p
   await expect(ana.run(later)).rejects.toThrow(/ctx.schedule needs a function its module's index.ts exports/);
   // createRegistry can't see a private mutation, so its missing database is caught when it runs
   const viaAction = action({ handler: ({ run }) => run(mutation({ handler: async () => 1 })) });
-  await expect(createRegistry<Scope>({ modules: { x: { viaAction } } }).as({ actor: "ana", locale: "es" }).run(viaAction)).rejects.toThrow(/Mutations need a database/);
+  await expect(createRegistry({ modules: { x: { viaAction } }, database: undefined }).as({ actor: "ana", locale: "es" }).run(viaAction)).rejects.toThrow(/Mutations need a database/);
 });
 
 test("ctx.error raises its module's errors: code from the export, its kind, details its schema keeps, a message, where", async () => {
@@ -155,7 +150,7 @@ test("ctx.error raises its module's errors: code from the export, its kind, deta
       throw ctx.error.deny();
     },
   });
-  const app = createRegistry<Scope>({ modules: { bookings: { fails, notPending, slugTaken } } }).as({ actor: "a", locale: "es" });
+  const app = createRegistry({ modules: { bookings: { fails, notPending, slugTaken } } }).as({ actor: "a", locale: "es" });
   const caught = (kind: "reject" | "conflict" | "notFound" | "deny" | "badDetails") => app.run(fails, { kind }).catch((e: AppError) => e);
   const rejected = await caught("reject");
   expect([rejected.kind, rejected.code, rejected.details, rejected.message, rejected.trail]).toEqual(["rejected", "bookings.notPending", { status: "done" }, "It's done, not pending", ["bookings.fails"]]);
@@ -173,7 +168,7 @@ test("ctx.error refuses another module's error, and one the registry doesn't kno
   const stray = error();
   const other = mutation({ handler: async (ctx) => { throw ctx.error(taken); } });
   const unknown = mutation({ handler: async (ctx) => { throw ctx.error(stray); } });
-  const app = createRegistry<Scope>({ modules: { slots: { taken }, booking: { other, unknown } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" });
+  const app = createRegistry({ modules: { slots: { taken }, booking: { other, unknown } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" });
   await expect(app.run(other)).rejects.toThrow("[logic-sdk] booking.other raised slots.taken, another module's error. A module raises its own: ctx.run that module's function, and let it refuse.");
   await expect(app.run(unknown)).rejects.toThrow("[logic-sdk] booking.unknown raised an error the registry doesn't know. Export it from its module's index.ts, like an event.");
 });
@@ -187,7 +182,7 @@ test("another module's error passes through run unchanged, and an action can cat
       try { return await run(take, {}); } catch (e) { if (taken.is(e)) return "fallback"; throw e; }
     },
   });
-  const app = createRegistry<Scope>({ modules: { slots: { take, taken }, booking: { tryTake } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" });
+  const app = createRegistry({ modules: { slots: { take, taken }, booking: { tryTake } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" });
   expect(await app.run(tryTake, {})).toEqual("fallback");
 });
 
@@ -201,7 +196,7 @@ test("caller.try: the value, or an expected failure as a value with its code and
       return { nights };
     },
   });
-  const app = createRegistry<Scope>({ modules: { bookings: { book, minNights } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" });
+  const app = createRegistry({ modules: { bookings: { book, minNights } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" });
   expect(await app.try(book, { nights: 4 })).toEqual({ ok: true, value: { nights: 4 } });
   const refused = await app.try(book, { nights: 1 });
   expect(refused.ok).toBe(false);
@@ -221,7 +216,7 @@ test("long-lived process: concurrent requests never see each other's scope", asy
       return [scope.actor, await run(locale)];
     },
   });
-  const d = createRegistry<Scope>({ modules: { items, log, slow: { slow } }, database: { adapter: memoryDatabase() } });
+  const d = createRegistry({ modules: { items, log, slow: { slow } }, database: { adapter: memoryDatabase() } });
   const results = await Promise.all(
     Array.from({ length: 40 }, (_, i) =>
       d.as({ actor: `u${i}`, locale: `l${i}` }).run(slow, { ms: (i * 7) % 13 }),

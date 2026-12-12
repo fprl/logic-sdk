@@ -1,7 +1,6 @@
 // Policies: `authorize` on every call, before validation, before a transaction opens.
 import { expect, test } from "bun:test";
-import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
-import { add, items, log, query, regSetup, setup, type Scope } from "../support/app.ts";
+import { createRegistry, add, items, log, query, regSetup, setup } from "../support/app.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 test("a function's check runs on every call, nested ones too", async () => {
@@ -16,7 +15,7 @@ test("a function's check runs on every call, nested ones too", async () => {
 test("a policy must return exactly true: truthy or a Promise is a denial", async () => {
   const truthy = query({ authorize: (() => "yes") as any, handler: async () => 1 });
   const asyncy = query({ authorize: (async () => true) as any, handler: async () => 1 });
-  const r = createRegistry<Scope>({ modules: { p: { truthy, asyncy } }, database: { adapter: memoryDatabase() } });
+  const r = createRegistry({ modules: { p: { truthy, asyncy } }, database: { adapter: memoryDatabase() } });
   const app = r.as({ actor: "a", locale: "es" });
   await expect(app.run(truthy)).rejects.toMatchObject({ kind: "forbidden", code: "p.truthy.forbidden" });
   await expect(app.run(asyncy)).rejects.toMatchObject({ kind: "forbidden", code: "p.asyncy.forbidden" });
@@ -32,7 +31,7 @@ test("invalid or denied calls never open a transaction", async () => {
   const db = memoryDatabase();
   let opened = 0;
   const counting = { ...db, transaction: <T>(fn: (tx: Store) => Promise<T>) => { opened++; return db.transaction(fn); } };
-  const r = createRegistry<Scope>({ modules: { items, log }, database: { adapter: counting }, services: { log: [] } });
+  const r = createRegistry({ modules: { items, log }, database: { adapter: counting }, services: { log: [] } });
   await expect(r.as({ actor: null, locale: "es" }).run(add, { name: "x" })).rejects.toMatchObject({ kind: "forbidden" });
   // @ts-expect-error invalid on purpose
   await expect(r.as({ actor: "a", locale: "es" }).run(add, { name: 1 })).rejects.toMatchObject({ kind: "invalid" });

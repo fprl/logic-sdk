@@ -160,7 +160,7 @@ export const deliveryOf = (l: RegisteredListener, e: Envelope): Delivery => ({
  * Undefined when it declares none (its jobs run as the scope that emitted). A throw is a bug in the app: it fails the
  * mutation, naming the listener, as `key` does.
  */
-export function declaredScopeOf(l: RegisteredListener, event: string, payload: unknown, stored: (scope: object, what: string) => object): object | undefined {
+function declaredScopeOf(l: RegisteredListener, event: string, payload: unknown, stored: (scope: object, what: string) => object): object | undefined {
   const of = l.listener.scope;
   if (!of) return undefined;
   let scope: object;
@@ -194,7 +194,7 @@ async function stopAfter<T>(work: Promise<T>, seconds: number, stop: AbortContro
 }
 
 /** What running jobs needs from the registry: its definitions, and how it runs a function or a listener's handler. */
-export interface JobsDeps {
+interface JobsDeps {
   listeners: readonly RegisteredListener[];
   crons: readonly RegisteredCron[];
   functions: readonly RegisteredFn[];
@@ -349,11 +349,6 @@ export function makeJobs(deps: JobsDeps) {
     );
     return [...deliveries, ...calls.filter(fits)];
   }
-
-  /** An adapter that couldn't take a commit's jobs: each one may be lost, so each is reported. */
-  const reportEach = (error: unknown, jobs: Job[]) => {
-    for (const job of jobs) report(error, { source: "(jobs adapter)", job });
-  };
 
   /** What `onError` hears about a job. */
   const infoOf = (job: Job, attempt?: number): FailureInfo =>
@@ -527,7 +522,9 @@ export function makeJobs(deps: JobsDeps) {
     while (jobs.length) {
       const batch = jobs;
       jobs = [];
-      await jobsAdapter.deliver(batch, runnerInto(jobs)).catch((e) => reportEach(e, batch));
+      await jobsAdapter.deliver(batch, runnerInto(jobs)).catch((error) => {
+        for (const job of batch) report(error, { source: "(jobs adapter)", job });
+      });
     }
   }
 

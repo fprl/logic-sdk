@@ -1,5 +1,5 @@
 import { asSchema, jsonSchema, tool, type Tool } from "ai";
-import { isAppError } from "../core/errors.ts";
+import { describeIssues, isAppError } from "../core/errors.ts";
 import type { CallerLike, FnIn, FnOut, PublishableFn, ScopeOfFn } from "../core/types.ts";
 
 /**
@@ -20,9 +20,6 @@ export interface AIToolOptions {
   onError?: (error: unknown) => void;
 }
 
-/** `meta.ai` as `AIMeta` types it where you write it (meta is stored loose). */
-const aiMeta = (fn: { meta?: Readonly<Record<string, unknown>> }) => fn.meta?.ai as { description?: string } | undefined;
-
 /** What a function without input looks like to the model: an object with nothing in it. It sends `{}`, which run ignores. */
 const noInput = jsonSchema<any>({ type: "object", properties: {}, additionalProperties: false });
 
@@ -36,7 +33,7 @@ const checkedInput = (schema: NonNullable<PublishableFn["input"]>) =>
     async validate(value) {
       const checked = await schema["~standard"].validate(value);
       if (!checked.issues) return { success: true, value };
-      const issues = checked.issues.map((i) => ({ message: i.message, path: i.path?.map((p) => (typeof p === "object" ? p.key : p)) }));
+      const issues = describeIssues(checked.issues);
       return { success: false, error: new Error(`invalidInput ${JSON.stringify({ issues })}`) };
     },
   });
@@ -62,7 +59,7 @@ export function toAITool<F extends PublishableFn>(
   if (!fn.authorize) throw new Error("[logic-sdk] toAITool publishes a function, so it needs authorize: say who may call it (everyone is `authorize: anyone`).");
   const onError = options.onError ?? ((e) => console.error("[logic-sdk] tool failed unexpectedly", e));
   return tool({
-    description: options.description ?? aiMeta(fn)?.description,
+    description: options.description ?? (fn.meta as AIMeta | undefined)?.ai?.description,
     inputSchema: fn.input ? checkedInput(fn.input) : noInput,
     outputSchema: fn.output && jsonSchema<any>(() => asSchema(fn.output).jsonSchema),
     async execute(input, { abortSignal }) {

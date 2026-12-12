@@ -211,15 +211,18 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
       }
     };
 
+    function admit(timer?: string): boolean {
+      if (closed) return false;
+      if (!outstanding) return true;
+      const attempted = timer === undefined ? "called ctx.run" : `started ${timer}#${(occurrences.get(timer) ?? 0) + 1}`;
+      noteMisuse(`Workflow ${run.workflow} ${attempted} while ${outstanding.step} was still open. Await each durable call.`);
+      return false;
+    }
+
     function durable(base: string, perform: (step: string) => Promise<StepResult>): Promise<unknown> {
-      if (closed) return suspended;
       const occurrence = (occurrences.get(base) ?? 0) + 1;
       occurrences.set(base, occurrence);
       const step = `${base}#${occurrence}`;
-      if (outstanding) {
-        noteMisuse(`Workflow ${run.workflow} started ${step} while ${outstanding.step} was still open. Await each durable call.`);
-        return suspended;
-      }
       const work = Promise.resolve().then(() => perform(step)).then(async (result) => {
         if (settlement.misuse) await complete({ output: undefined });
         return result;
@@ -306,11 +309,7 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
       workflow: { runId: run.runId, name: run.workflow, createdAt: snapshot.createdAt },
       error: deps.error,
       run(fn: Fn, ...[raw, options]) {
-        if (closed) return suspended;
-        if (outstanding) {
-          noteMisuse(`Workflow ${run.workflow} called ctx.run while ${outstanding.step} was still open. Await each durable call.`);
-          return suspended;
-        }
+        if (!admit()) return suspended;
         const { step: name, attempts = 1, unstableInput } = options ?? {};
         const id = deps.idOf(fn);
         const inputHash = encodeWorkflowValue(raw, `${id} input`);
@@ -333,8 +332,9 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
         }) as never;
       },
       sleep(options) {
-        if (closed) return suspended;
-        return durable(options.step ?? "sleep", (step) => replay(step, "sleep", () => true, async () => {
+        const base = options.step ?? "sleep";
+        if (!admit(base)) return suspended;
+        return durable(base, (step) => replay(step, "sleep", () => true, async () => {
           await applyWrite(() => settleSchedule(
             (client) => store.parkSleep(client, run, step, options, clock, settlement),
             (outcome) => outcome === "parked",
@@ -343,8 +343,9 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
         })) as Promise<void>;
       },
       wait(name, options) {
-        if (closed) return suspended;
-        return durable(options?.step ?? name, (step) => replay(step, "wait", (entry) => entry.wait === name, async () => {
+        const base = options?.step ?? name;
+        if (!admit(base)) return suspended;
+        return durable(base, (step) => replay(step, "wait", (entry) => entry.wait === name, async () => {
           const result = await applyWrite(() => settleSchedule(
             (client) => store.parkWait(client, run, step, name, options?.timeout, clock, settlement),
             (outcome) => outcome === "parked" || (typeof outcome === "object" && "value" in outcome),

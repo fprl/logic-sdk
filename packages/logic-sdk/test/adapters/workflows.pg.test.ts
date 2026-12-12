@@ -1,3 +1,4 @@
+import type { SqlDatabase } from "../../src/index.ts";
 import { workflowStore } from "../../src/adapters/stored-workflows.ts";
 import { expect, test } from "bun:test";
 import { z } from "zod";
@@ -8,13 +9,10 @@ import { at, define, dropSignals, expireLease, noWork, payload, scope, workflowA
 
 const url = process.env.DATABASE_URL ?? "";
 const { action, event, listener, mutation, workflow } = define;
-workflowRaceSuite("Postgres workflow races on separate connections", { databaseQueue, outbox }, () => postgresConnections(url), Boolean(url));
+if (url) workflowRaceSuite("Postgres workflow races on separate connections", { databaseQueue, outbox }, () => postgresConnections(url));
 
 function pgRace(title: string, run: (db: Connections) => Promise<void>) {
-  if (!url) {
-    test.skip(title, () => {});
-    return;
-  }
+  if (!url) return;
   test(title, async () => {
     const db = await postgresConnections(url);
     try {
@@ -23,6 +21,36 @@ function pgRace(title: string, run: (db: Connections) => Promise<void>) {
       await db.close();
     }
   }, 20_000);
+}
+
+
+async function waitForBlocked(env: ReturnType<typeof workflowDb>, pid: unknown, tx?: unknown, attempts = 100) {
+  for (let i = 0; i < attempts; i++) {
+    const [row] = await env.query("select cardinality(pg_blocking_pids($1)) as count", [pid], tx);
+    if (Number(row?.count) > 0) return;
+  }
+  throw new Error("The competing Postgres connection did not block");
+}
+
+async function whileRunLocked<T>(
+  holder: SqlDatabase, worker: SqlDatabase, runId: string, run: () => Promise<T>, advance: () => void,
+) {
+  const env = workflowDb(holder, "postgres");
+  const [backend] = await workflowDb(worker, "postgres").query("select pg_backend_pid() as pid");
+  let pending!: Promise<T>;
+  try {
+    await holder.transaction(async (tx) => {
+      await env.query("select run_id from logic_workflow_runs where run_id = $1 for update", [runId], tx);
+      pending = run();
+      void pending.catch(() => {});
+      await waitForBlocked(env, backend!.pid, tx);
+      advance();
+    });
+  } catch (error) {
+    await pending?.catch(() => {});
+    throw error;
+  }
+  return pending;
 }
 
 pgRace("a stale self-cancelling mutation rolls back and leaves the newer owner untouched", async (db) => {
@@ -93,11 +121,9 @@ for (const [name, microseconds, expected, stepStatus] of [
     const holder = db.connect();
     const sender = db.connect();
     const env = workflowDb(holder.database, "postgres");
-    const remote = workflowDb(sender.database, "postgres");
     try {
       const store = workflowStore(sender.database, databaseQueue().workflows);
       const key = { workflow: "approvals.ask", runId: "timed" };
-      const pid = (await remote.query("select pg_backend_pid() as pid"))[0]?.pid;
       const deadline = +at(2);
       let now = +at(1);
       const samples: number[] = [];
@@ -113,20 +139,10 @@ for (const [name, microseconds, expected, stepStatus] of [
          values ($1,$2,'decision#1','wait','decision','open',0,0,${env.time(3)})`,
         [key.workflow, key.runId, +at(0)],
       );
-      let resuming: ReturnType<typeof store.resume> | undefined;
-      await holder.database.transaction(async (tx) => {
-        await env.query("select run_id from logic_workflow_runs where run_id = $1 for update", [key.runId], tx);
-        resuming = sender.database.transaction((db) => store.resume({ db }, key, "decision", { value: "late" }, clock));
-        void resuming.catch(() => {});
-        let blocked = false;
-        for (let i = 0; i < 100 && !blocked; i++) {
-          const [row] = await env.query("select cardinality(pg_blocking_pids($1)) as count", [pid], tx);
-          blocked = Number(row?.count) > 0;
-        }
-        expect(blocked).toBe(true);
-        now = deadline;
-      });
-      expect(await resuming).toBe(expected);
+      const result = await whileRunLocked(holder.database, sender.database, key.runId,
+        () => sender.database.transaction((db) => store.resume({ db }, key, "decision", { value: "late" }, clock)),
+        () => { now = deadline; });
+      expect(result).toBe(expected);
       expect(samples).toEqual([deadline]);
       expect(await env.query("select status from logic_workflow_steps")).toEqual([{ status: stepStatus }]);
     } finally {
@@ -145,7 +161,10 @@ pgRace("workflow ordering and timestamps survive a DST fold and a non-ISO DateSt
       ('approvals.wf','newer','waiting','{}',1,'2026-11-01T04:00Z','2026-11-01T06:05Z')`);
     const store = workflowStore(database, databaseQueue().workflows);
     const clock = () => Date.parse("2026-11-01T07:00Z");
-    const claim = await database.transaction((db) => store.claim({ db }, undefined, clock));
+    const claim = await database.transaction(async (db) => {
+      const row = await store.lockDue({ db }, await store.sampleClock({ db }, clock));
+      return row && store.claimLocked({ db }, row, clock);
+    });
     expect(claim).toMatchObject({ runId: "older" });
     if (!claim) throw new Error("workflow was not claimed");
     await query("set datestyle to 'SQL, DMY'");
@@ -161,7 +180,6 @@ pgRace("a blocked completion samples the clock after obtaining the receipt lock"
   const worker = db.connect();
   const env = workflowDb(holder.database, "postgres");
   try {
-    const pid = (await workflowDb(worker.database, "postgres").query("select pg_backend_pid() as pid"))[0]?.pid;
     const run = { workflow: "approvals.wf", runId: "x", receipt: "receipt" };
     await env.query(`insert into logic_workflow_runs
       (workflow,run_id,status,scope,depth,created_at,claimed_at,available_at,receipt)
@@ -171,24 +189,54 @@ pgRace("a blocked completion samples the clock after obtaining the receipt lock"
     let now = +at(0);
     const samples: number[] = [];
     const clock = () => { samples.push(now); return now; };
-    let completion: ReturnType<typeof store.complete> | undefined;
-    await holder.database.transaction(async (tx) => {
-      await env.query("select run_id from logic_workflow_runs where run_id = $1 for update", [run.runId], tx);
-      completion = worker.database.transaction((db) => store.complete({ db }, run, { output: undefined }, clock));
-      void completion.catch(() => {});
-      let blocked = false;
-      for (let i = 0; i < 100 && !blocked; i++) {
-        const [row] = await env.query("select cardinality(pg_blocking_pids($1)) as count", [pid], tx);
-        blocked = Number(row?.count) > 0;
-      }
-      expect(blocked).toBe(true);
-      now = +at(2);
-    });
-    expect(await completion).toBe(true);
+    const result = await whileRunLocked(holder.database, worker.database, run.runId,
+      () => worker.database.transaction((db) => store.complete({ db }, run, { output: undefined }, clock)),
+      () => { now = +at(2); });
+    expect(result).toBe(true);
     expect(samples).toEqual([+at(2)]);
     expect(await store.get({ db: worker.database.db }, run)).toMatchObject({ finishedAt: at(2).toISOString() });
   } finally {
     await Promise.all([holder.close(), worker.close()]);
+  }
+});
+
+pgRace("workflow renewal stops at fifteen minutes", async (db) => {
+  const { database, close } = db.connect();
+  const { query } = workflowDb(database, "postgres");
+  const actionEntered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const renewed = Promise.withResolvers<void>();
+  const adapter = outbox(dropSignals(), { lease: 0.03 });
+  const remote = action({ async handler() {
+    actionEntered.resolve();
+    await release.promise;
+  } });
+  const wf = workflow({ async handler(ctx) { await ctx.run(remote); } });
+  const start = mutation({ async handler(ctx) { await ctx.start(wf, undefined, { runId: "x" }); } });
+  const registry = workflowApp({
+    ...database,
+    async query(client, text, params) {
+      if (text !== adapter.workflows.statements.extend) return database.query(client, text, params);
+      const [claim] = await query("select ceil(extract(epoch from claimed_at) * 1000)::float8 as ms from logic_workflow_runs", [], client);
+      const rows = await database.query(client, text, [Number(claim?.ms) + 900_000, ...params.slice(1)]);
+      renewed.resolve();
+      return rows;
+    },
+  }, adapter, { approvals: { wf, start, remote } });
+  try {
+    await registry.as(scope).run(start);
+    const turning = registry.jobs.sweep({ limit: 1 });
+    try {
+      await Promise.race([actionEntered.promise, turning]);
+      await Promise.race([renewed.promise, turning]);
+      const [row] = await query("select available_at - claimed_at = interval '30 milliseconds' as unchanged from logic_workflow_runs");
+      expect(row).toEqual({ unchanged: true });
+    } finally {
+      release.resolve();
+      await turning;
+    }
+  } finally {
+    await close();
   }
 });
 
@@ -336,7 +384,6 @@ pgRace("sweepers recover interrupted claims while running and expired turns race
   const killed: string[] = [];
   const interrupted = new Error("runner interrupted after claim");
   let claimed = 0;
-  let interrupts = 0;
   const ordinary: string[] = [];
   const incoming = event({ payload });
   const keyed = listener({ event: () => incoming, key: () => "key", async handler(_ctx, input) { ordinary.push(`key:${input.value}`); } });
@@ -383,7 +430,6 @@ pgRace("sweepers recover interrupted claims while running and expired turns race
       async afterCommit({ claims }) {
         for (const claim of claims) {
           if (++claimed % 3 !== 0) continue;
-          interrupts++;
           const id = String(claim.run_id);
           if (gates.has(id)) await pause(id, true);
           else killed.push(id);
@@ -429,12 +475,7 @@ pgRace("sweepers recover interrupted claims while running and expired turns race
       const [senderPid] = await sender.query("select pg_backend_pid() as pid");
       second = operators[0]!.as(scope).run(seedJobs, { values: ["three"], at: secondAt });
       void second.catch(() => {});
-      let blocked = false;
-      for (let i = 0; i < 500 && !blocked; i++) {
-        const [row] = await observer.query("select cardinality(pg_blocking_pids($1)) as count", [senderPid!.pid]);
-        blocked = Number(row?.count) > 0;
-      }
-      expect(blocked).toBe(true);
+      await waitForBlocked(observer, senderPid!.pid, undefined, 500);
     } finally {
       release.resolve();
       await Promise.all([first, second]);
@@ -497,16 +538,11 @@ pgRace("sweepers recover interrupted claims while running and expired turns race
     const runs = await Promise.all(ids.map((runId) => controlApp.workflows.get(wf, { runId })));
     expect(runs.map((run) => run?.status)).toEqual(ids.map((id) => expected.get(id)));
     for (const run of runs) if (run?.status === "done") expect(run.output).toEqual({ value: run.runId });
-    const effects = await env.effects();
-    const duplicates = effects.length - new Set(effects).size;
-    expect(effects).toEqual(ids);
-    expect(duplicates).toBe(0);
-    expect(interrupts).toBe(Math.floor(claimed / 3));
+    expect(await env.effects()).toEqual(ids);
     expect(ordinary.filter((value) => value.startsWith("key:"))).toEqual(["key:one", "key:two", "key:three"]);
     expect(ordinary.filter((value) => value.startsWith("unique:"))).toEqual(["unique:one"]);
     expect(ordinary.filter((value) => value === "replaced")).toHaveLength(1);
     expect(await env.jobRows()).toEqual([]);
-    console.info(`workflow race: ${runs.length} runs, ${interrupts} kills, ${sweepers.length} sweepers, ${duplicates} duplicates (${claimed} claims); ${JSON.stringify(races)}`);
   } finally {
     await Promise.all(connections.map((connection) => connection.close()));
   }

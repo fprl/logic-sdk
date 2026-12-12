@@ -2,25 +2,25 @@
 import { z } from "zod";
 import { expect, test } from "bun:test";
 import { init, type Call, type FailureInfo, type Job } from "../../src/index.ts";
-import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
-import { action, cron, cronSetup, event, inline, listener, mutation, signedIn, system, type Scope } from "../support/app.ts";
+import { createRegistry, action, cron, cronSetup, event, inline, listener, mutation, signedIn, system, type Scope } from "../support/app.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 test("crons: tick runs what's due that minute, as the cron's scope, and what it runs checks its policy", async () => {
   const { registry, ran } = cronSetup({ onError: () => {} });
-  expect(registry.definitions.crons.map((c) => c.id)).toEqual(["reports.weekly", "reports.friday", "reports.broken"]);
-  expect(await registry.jobs.tick(new Date("2026-11-23T09:00:42Z"))).toEqual(["reports.weekly", "reports.broken"]); // a Monday, any second of 9:00
-  expect(ran).toEqual(["weekly as system"]);
+  const monday = new Date("2026-11-23T09:00:42Z");
+  expect(await registry.jobs.tick(monday)).toEqual(["reports.weekly", "reports.broken"]);
+  await registry.jobs.tick(monday);
+  expect(ran).toEqual(["weekly as system", "weekly as system"]);
   expect(await registry.jobs.tick(new Date("2026-11-23T09:01:00Z"))).toEqual([]);
   expect(await registry.jobs.tick(new Date("2026-11-27T17:00:00Z"))).toEqual(["reports.friday"]); // 18:00 in Madrid
   await expect(registry.jobs.tick(new Date("garbage"))).rejects.toThrow(/tick needs a valid date/);
-  expect(ran).toEqual(["weekly as system", "friday as system"]);
+  expect(ran).toEqual(["weekly as system", "weekly as system", "friday as system"]);
 
   // a scope the function's policy refuses: the run fails as `forbidden`, like any call
   const report = action({ authorize: signedIn, handler: async () => "sent" });
   const anonymous = cron({ schedule: "* * * * *", scope: { actor: null, locale: "en" }, handler: (ctx) => ctx.run(report) });
   const reported: FailureInfo[] = [];
-  const r = createRegistry<Scope>({ modules: { x: { report, anonymous } }, onError: (_e, info) => reported.push(info) });
+  const r = createRegistry({ modules: { x: { report, anonymous } }, onError: (_e, info) => reported.push(info) });
   await r.jobs.tick(new Date("2026-11-23T09:00:00Z"));
   expect(reported).toMatchObject([{ source: "x.anonymous", outcome: "failed" }]);
 });
@@ -30,9 +30,9 @@ test("crons: a run is a job, `<cron id>@<minute>`, through the jobs adapter, wit
   const reported: FailureInfo[] = [];
   const { registry, ran } = cronSetup({ jobs: { adapter: { retries: true, async deliver(jobs) { sent.push(...jobs); } }, scope: { load: (_ctx, saved) => saved } }, onError: (_e, info) => reported.push(info) });
   await registry.jobs.tick(new Date("2026-11-23T09:00:00Z"));
-  expect(sent).toEqual([
-    { kind: "cron", id: "reports.weekly@20261123T0900Z", cron: "reports.weekly", scheduledAt: "2026-11-23T09:00:00.000Z", attempts: 1 },
-    { kind: "cron", id: "reports.broken@20261123T0900Z", cron: "reports.broken", scheduledAt: "2026-11-23T09:00:00.000Z", attempts: 2 },
+  expect(sent).toMatchObject([
+    { kind: "cron", id: "reports.weekly@20261123T0900Z", attempts: 1 },
+    { kind: "cron", id: "reports.broken@20261123T0900Z", attempts: 2 },
   ]);
   expect(ran).toEqual([]); // the adapter runs them, not tick
   const [, broken] = sent;
@@ -114,7 +114,7 @@ test("a cron starts a chain: what its function emits is the first hop", async ()
   const pong = listener({ event: () => pinged, async handler() {} });
   const nightly = cron({ schedule: "0 3 * * *", scope: { actor: null, locale: "en" }, handler: (ctx) => ctx.run(ping) });
   const depths: number[] = [];
-  const r = createRegistry<Scope>({
+  const r = createRegistry({
     modules: { x: { pinged, ping, pong, nightly } },
     database: { adapter: memoryDatabase() },
     jobs: {

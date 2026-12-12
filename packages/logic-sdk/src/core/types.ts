@@ -1000,14 +1000,10 @@ export interface Overrides {
   /** Merged over the registry's config, section by section. */
   config?: unknown;
   adapter?: JobsAdapter;
-  /** Where failed jobs go instead of `jobs.failed`; `null` keeps none (a test registry: failures throw). */
-  failed?: FailedJobs | null;
   now?: () => Date;
   stubs?: Map<Fn, (ctx: never, input: never) => Promise<unknown>>;
   record?: (envelope: Envelope) => void;
   onError?: (error: unknown, info: FailureInfo) => void;
-  /** Present and undefined turns the registry's off. */
-  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 export interface RegisteredEvent extends Registered {

@@ -1,7 +1,6 @@
 // A tiny two-module app (separate consts, like real module files), and the setups the core tests share.
 import { z } from "zod";
-import { init, type Delivery, type Job, type Runner } from "../../src/index.ts";
-import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
+import { init, type Delivery, type Job, type Runner, type JobsOptions } from "../../src/index.ts";
 import { memoryDatabase, type Store } from "./memory-db.ts";
 
 /** Like inProcess(), one try per run here, but it says it retries: for tests of what `attempts` do, which inProcess() refuses. */
@@ -11,7 +10,19 @@ export const inline = { adapter: retrying, scope: { load: (_ctx: unknown, saved:
 export const deliveriesIn = (jobs: Job[]) => jobs.filter((j): j is Delivery => j.kind === "delivery");
 
 export type Scope = { actor: string | null; locale: string };
-export const { query, mutation, action, event, listener, cron, error } = init<{ scope: Scope; db: Store; services: { log: string[] } }>();
+const { createRegistry: createApp, ...define } = init<{ scope: Scope; db: Store; services: { log: string[] } }>();
+export const { query, mutation, action, event, listener, cron, error } = define;
+type FixtureOptions<M extends Record<string, object>, T> = Parameters<typeof createApp<M, T>>[0];
+
+export function createRegistry<const M extends Record<string, object>, T = Scope>(
+  options: Omit<FixtureOptions<M, T>, "database" | "services" | "jobs"> &
+    Partial<Pick<FixtureOptions<M, T>, "database" | "services">> & { jobs?: JobsOptions<Scope, T, Store> },
+) {
+  return createApp<M, T>({ database: { adapter: memoryDatabase() }, services: { log: [] }, ...options });
+}
+
+type FixtureOverrides = Partial<FixtureOptions<Record<string, object>, any>>;
+
 export const anyone = () => true;
 export const signedIn = (s: Scope): s is Scope & { actor: string } => s.actor !== null;
 
@@ -74,10 +85,10 @@ export const onAdded = listener({ event: () => added, handler: async ({ services
 } });
 export const log = { onAdded };
 
-export function setup(extra: Partial<Parameters<typeof createRegistry>[0]> = {}) {
+export function setup(extra: FixtureOverrides = {}) {
   const db = memoryDatabase();
   const services = { log: [] as string[] };
-  const registry = createRegistry<Scope>({ modules: { items, log }, database: { adapter: db }, services, ...extra });
+  const registry = createRegistry({ modules: { items, log }, database: { adapter: db }, services, ...extra });
   const app = registry.as({ actor: "ana", locale: "es" });
   return { db, services, registry, app };
 }
@@ -125,16 +136,16 @@ export const reg = {
 export const stampedSeen: { at: unknown }[] = [];
 export const regListeners = { onStamped: listener({ event: () => stamped, handler: async (_, payload) => { stampedSeen.push(payload); } }) };
 
-export function regSetup(extra: Partial<Parameters<typeof createRegistry>[0]> = {}) {
+export function regSetup(extra: FixtureOverrides = {}) {
   const db = memoryDatabase();
-  const d = createRegistry<Scope>({ modules: { items, log, reg, regListeners }, database: { adapter: db }, services: { log: [] }, ...extra });
+  const d = createRegistry({ modules: { items, log, reg, regListeners }, database: { adapter: db }, services: { log: [] }, ...extra });
   return { db, app: d.as({ actor: "a", locale: "es" }), d };
 }
 
 // ── crons ────────────────────────────────────────────────────────────────────
 export const system: Scope = { actor: "system", locale: "en" };
 
-export function cronSetup(extra: Partial<Parameters<typeof createRegistry>[0]> = {}) {
+export function cronSetup(extra: FixtureOverrides = {}) {
   const ran: string[] = [];
   const report = action({
     input: z.object({ kind: z.string() }),
@@ -147,12 +158,12 @@ export function cronSetup(extra: Partial<Parameters<typeof createRegistry>[0]> =
   const weekly = cron({ schedule: "0 9 * * 1", scope: system, handler: (ctx) => ctx.run(report, { kind: "weekly" }) });
   const friday = cron({ schedule: "0 18 * * 5", timezone: "Europe/Madrid", scope: system, handler: (ctx) => ctx.run(report, { kind: "friday" }) });
   const broken = cron({ schedule: "0 9 * * 1", scope: system, attempts: 2, handler: (ctx) => ctx.run(report, { kind: "broken" }) });
-  const registry = createRegistry<Scope>({ modules: { reports: { report, weekly, friday, broken } }, database: { adapter: memoryDatabase() }, jobs: inline, ...extra });
+  const registry = createRegistry({ modules: { reports: { report, weekly, friday, broken } }, database: { adapter: memoryDatabase() }, jobs: inline, ...extra });
   return { registry, ran, weekly, broken };
 }
 
 // ── ctx.schedule ─────────────────────────────────────────────────────────────
-export function scheduleSetup(extra: Partial<Parameters<typeof createRegistry>[0]> = {}) {
+export function scheduleSetup(extra: FixtureOverrides = {}) {
   const reminded: string[] = [];
   const remind = action({
     input: z.object({ who: z.string() }),
@@ -170,7 +181,7 @@ export function scheduleSetup(extra: Partial<Parameters<typeof createRegistry>[0
     },
   });
   const sent: Job[] = [];
-  const registry = createRegistry<Scope>({
+  const registry = createRegistry({
     modules: { bookings: { remind, book, nope } },
     database: { adapter: memoryDatabase() },
     now: () => new Date("2026-07-01T10:00:00Z"),

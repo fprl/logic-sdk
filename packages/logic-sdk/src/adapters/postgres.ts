@@ -6,7 +6,7 @@ import type { FailedJobs, JobsAdapter } from "../core/types.ts";
 
 /** The tables behind `databaseQueue` and `outbox`, for your migrations. Drizzle users re-export `jobsTable` instead. */
 export const jobsSchema = `
-CREATE TABLE logic_jobs (
+CREATE TABLE IF NOT EXISTS logic_jobs (
   id text PRIMARY KEY,
   job jsonb NOT NULL CONSTRAINT logic_jobs_no_workflow CHECK (job ->> 'kind' <> 'workflow'),
   status text NOT NULL DEFAULT 'pending',
@@ -21,15 +21,15 @@ CREATE TABLE logic_jobs (
   seq bigserial NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX logic_jobs_due ON logic_jobs (available_at) WHERE status = 'pending';
-CREATE UNIQUE INDEX logic_jobs_unique ON logic_jobs (unique_key) WHERE status = 'pending' and attempts = 0;
-CREATE INDEX logic_jobs_order ON logic_jobs (order_key, seq) WHERE status = 'pending';
-CREATE INDEX logic_jobs_failed ON logic_jobs (failed_at, id) WHERE status = 'failed';
-CREATE TABLE logic_cron_runs (
+CREATE INDEX IF NOT EXISTS logic_jobs_due ON logic_jobs (available_at) WHERE status = 'pending';
+CREATE UNIQUE INDEX IF NOT EXISTS logic_jobs_unique ON logic_jobs (unique_key) WHERE status = 'pending' and attempts = 0;
+CREATE INDEX IF NOT EXISTS logic_jobs_order ON logic_jobs (order_key, seq) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS logic_jobs_failed ON logic_jobs (failed_at, id) WHERE status = 'failed';
+CREATE TABLE IF NOT EXISTS logic_cron_runs (
   id text PRIMARY KEY,
   ran_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX logic_cron_runs_ran_at ON logic_cron_runs (ran_at);
+CREATE INDEX IF NOT EXISTS logic_cron_runs_ran_at ON logic_cron_runs (ran_at);
 `;
 
 // `$n::text::jsonb`, not `$n::jsonb`: a driver that sees a jsonb parameter encodes our JSON string a second time.
@@ -43,7 +43,7 @@ const firstOfKey = `(order_key IS NULL OR attempts > 0 OR NOT EXISTS (
   SELECT 1 FROM logic_jobs o WHERE o.order_key = logic_jobs.order_key AND o.status = 'pending' AND o.id <> logic_jobs.id AND (o.seq < logic_jobs.seq OR o.attempts > 0)))`;
 
 export const workflowsSchema = `
-CREATE TABLE logic_workflow_runs (
+CREATE TABLE IF NOT EXISTS logic_workflow_runs (
   workflow text NOT NULL,
   run_id text NOT NULL,
   status text NOT NULL,
@@ -62,9 +62,9 @@ CREATE TABLE logic_workflow_runs (
   finished_at timestamptz,
   PRIMARY KEY (workflow, run_id)
 );
-CREATE INDEX logic_workflow_runs_due ON logic_workflow_runs (available_at, created_at, workflow, run_id)
+CREATE INDEX IF NOT EXISTS logic_workflow_runs_due ON logic_workflow_runs (available_at, created_at, workflow, run_id)
   WHERE status IN ('waiting', 'running') AND available_at IS NOT NULL;
-CREATE TABLE logic_workflow_steps (
+CREATE TABLE IF NOT EXISTS logic_workflow_steps (
   workflow text NOT NULL,
   run_id text NOT NULL,
   step text NOT NULL,
@@ -83,7 +83,7 @@ CREATE TABLE logic_workflow_steps (
   finished_at timestamptz,
   PRIMARY KEY (workflow, run_id, step)
 );
-CREATE TABLE logic_workflow_inbox (
+CREATE TABLE IF NOT EXISTS logic_workflow_inbox (
   workflow text NOT NULL,
   run_id text NOT NULL,
   seq integer NOT NULL,
@@ -122,7 +122,7 @@ const workflowStatements: WorkflowsSql = {
     ON CONFLICT (workflow, run_id) DO NOTHING RETURNING run_id`,
   getRun: `SELECT ${runColumns} FROM logic_workflow_runs WHERE ${workflowKey(1)}`,
   lockRun: `SELECT ${runColumns} FROM logic_workflow_runs WHERE ${workflowKey(1)} FOR UPDATE`,
-  lockOwnedRun: `SELECT ${runColumns} FROM logic_workflow_runs WHERE ${ownedWorkflow(1)} FOR UPDATE`,
+  lockOwnedRun: `SELECT 1 FROM logic_workflow_runs WHERE ${ownedWorkflow(1)} FOR UPDATE`,
   lockDueRun: `SELECT ${runColumns} FROM logic_workflow_runs
     WHERE status IN ('waiting', 'running') AND available_at <= $1::timestamptz
     ORDER BY logic_workflow_runs.available_at, logic_workflow_runs.created_at, workflow, run_id LIMIT 1 FOR UPDATE SKIP LOCKED`,
@@ -176,7 +176,6 @@ const workflowStatements: WorkflowsSql = {
   failAt: `UPDATE logic_workflow_runs SET status = 'failed', error = $1::text::jsonb, finished_at = $2::timestamptz,
       output = NULL, available_at = NULL, ${clearWait}, ${releaseWorkflow}
     WHERE ${ownedWorkflow(3)} RETURNING run_id`,
-  backoff: parkWorkflow,
   retry: `UPDATE logic_workflow_runs SET status = 'waiting', error = NULL, finished_at = NULL, available_at = $1::timestamptz
     WHERE ${workflowKey(2)} AND status = 'failed' RETURNING run_id`,
   cancel: `UPDATE logic_workflow_runs SET ${cancelWorkflow}, finished_at = $1::timestamptz
@@ -189,7 +188,7 @@ const workflowStatements: WorkflowsSql = {
   oldestInbox: `SELECT seq, value::text FROM logic_workflow_inbox WHERE ${workflowKey(1)} AND wait = $3 ORDER BY seq LIMIT 1`,
   deleteInboxValue: `DELETE FROM logic_workflow_inbox WHERE ${workflowKey(1)} AND seq = $3 RETURNING seq`,
   clearInbox: `DELETE FROM logic_workflow_inbox WHERE ${workflowKey(1)} RETURNING seq`,
-  lockPrunable: `SELECT workflow, run_id, status FROM logic_workflow_runs
+  lockPrunable: `SELECT workflow, run_id FROM logic_workflow_runs
     WHERE status IN ('done', 'cancelled') AND extract(epoch FROM finished_at) * 1000 < $1::numeric
     ORDER BY workflow, run_id FOR UPDATE`,
   deleteSteps: `DELETE FROM logic_workflow_steps WHERE ${workflowKey(1)} RETURNING step`,

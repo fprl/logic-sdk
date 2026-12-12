@@ -17,6 +17,7 @@ import {
 import { callerOf, type AppError } from "./errors.ts";
 import { inProcess } from "./in-process.ts";
 import { replaceKeyOf } from "./jobs.ts";
+import { workflowWake } from "./workflows.ts";
 import { INTERNAL } from "./types.ts";
 
 export interface TestOptions<Cf = unknown, Sv = unknown> {
@@ -196,8 +197,6 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
       stubs,
       record: (e) => events.push(e),
       adapter: testJobs(options.jobs, registryOptions.jobs?.adapter, queued, scheduled, heldAt, clock, () => draining),
-      failed: null, // failures throw in the test instead
-      waitUntil: undefined, // listeners finish before a call returns, inside the test
       onError(error, info) {
         if (info.outcome !== "discarded") failures.push(error);
         registryOptions.onError?.(error, info);
@@ -329,9 +328,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
             travelled = Math.max(clock().getTime(), pickRun ? run.ms : jobTime);
             createdIn = generation + 1;
             if (pickRun) {
-              await settle(state, () => state.registry.jobs.run({
-                kind: "workflow", id: crypto.randomUUID(), workflow: run.workflow, runId: run.runId, queue: "default", attempts: 1,
-              }));
+              await settle(state, () => state.registry.jobs.run(workflowWake(run.workflow, run.runId)));
             } else {
               if (job!.kind === "delivery") state.queued.splice(state.queued.indexOf(job!), 1);
               else state.scheduled.splice(state.scheduled.indexOf(job!), 1);

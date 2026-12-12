@@ -1,4 +1,4 @@
-import { workflowStoreSuite } from "../conformance/workflow-store.suite.ts";
+import { postgresConnections } from "../support/workflow-connections.ts";
 import { workflowCallersSuite } from "../conformance/workflow-callers.suite.ts";
 import { workflowInterpreterSuite } from "../conformance/workflow-interpreter.suite.ts";
 import { workflowDeliverySuite } from "../conformance/workflow-delivery.suite.ts";
@@ -6,7 +6,7 @@ import type { WorkflowTarget } from "../support/workflows.ts";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
 import { drizzle as drizzlePostgres } from "drizzle-orm/postgres-js";
-import { getTableConfig, PgDialect } from "drizzle-orm/pg-core";
+import { getTableConfig } from "drizzle-orm/pg-core";
 import { expect, test } from "bun:test";
 import postgres from "postgres";
 import { cronRunsTable, drizzleAdapter, jobsTable, workflowInboxTable, workflowRunsTable, workflowStepsTable } from "../../src/drizzle/pg.ts";
@@ -29,97 +29,57 @@ async function openPostgres(url: string, withWorkflow = false) {
   return client;
 }
 
-for (const withWorkflow of [false, true]) {
-  const suffix = withWorkflow ? " with a workflow registered" : "";
-  jobsTableSuite(`jobs table: Drizzle on PGlite${suffix}`, {
-    ...postgresTarget,
-    async open() {
-      const client = await openPglite(withWorkflow);
-      return { database: drizzleAdapter(drizzlePglite({ client })), close: () => client.close() };
-    },
-  }, { withWorkflow });
-}
-
-// PGlite takes parameters a wire-protocol driver encodes differently (JSON, numbers): CI runs these on real Postgres
 const url = process.env.DATABASE_URL;
-if (url) {
-  jobsTableSuite("jobs table: postgres.js, no ORM", {
-    ...postgresTarget,
-    async open() {
-      const client = await openPostgres(url);
-      const database: SqlDatabase = {
-        db: client,
-        transaction: (fn) => client.begin(fn) as Promise<any>, // postgres.js types it for returning an array of queries
-        query: (on, text, params) => on.unsafe(text, params),
-      };
-      return { database, close: () => client.end() };
-    },
-  });
+jobsTableSuite("Postgres jobs table with a workflow registered", {
+  ...postgresTarget,
+  async open() {
+    if (url) {
+      const client = await openPostgres(url, true);
+      return { database: drizzleAdapter(drizzlePostgres({ client })), close: () => client.end() };
+    }
+    const client = await openPglite(true);
+    return { database: drizzleAdapter(drizzlePglite({ client })), close: () => client.close() };
+  },
+}, { withWorkflow: true, once: true });
 
-  for (const withWorkflow of [false, true]) {
-    const suffix = withWorkflow ? " with a workflow registered" : "";
-    jobsTableSuite(`jobs table: Drizzle on postgres.js${suffix}`, {
-      ...postgresTarget,
-      async open() {
-        const client = await openPostgres(url, withWorkflow);
-        return { database: drizzleAdapter(drizzlePostgres({ client })), close: () => client.end() };
-      },
-    }, { withWorkflow });
-  }
-}
+if (url) jobsTableSuite("Raw postgres.js binding and JSON", {
+  ...postgresTarget,
+  async open() {
+    const client = await openPostgres(url);
+    const database: SqlDatabase = {
+      db: client,
+      transaction: (fn) => client.begin(fn) as Promise<any>,
+      query: (on, text, params) => on.unsafe(text, params),
+    };
+    return { database, close: () => client.end() };
+  },
+}, { probes: true });
 
-test("jobsSchema is the table Drizzle users re-export", async () => {
-  const client = await openPglite();
-  for (const table of [jobsTable, cronRunsTable]) {
-    const { name, columns, indexes } = getTableConfig(table);
-    const real = await client.query<{ name: string; type: string; required: boolean; defaulted: boolean }>(
-      `select attname as name, format_type(atttypid, atttypmod) as type, attnotnull as required, atthasdef as defaulted
-       from pg_attribute where attrelid = $1::regclass and attnum > 0 order by attnum`,
-      [name],
-    );
-    expect(real.rows).toEqual(
-      // a serial is its integer type with a sequence as its default: Postgres reports the type
-      columns.map((c) => ({ name: c.name, type: c.getSQLType().replace("bigserial", "bigint"), required: c.notNull, defaulted: c.hasDefault })),
-    );
-    const made = await client.query<{ name: string; unique: boolean }>(
-      `select c.relname as name, i.indisunique as unique from pg_index i join pg_class c on c.oid = i.indexrelid
-       where i.indrelid = $1::regclass and not i.indisprimary order by 1`,
-      [name],
-    );
-    expect(made.rows).toEqual(indexes.map((i) => ({ name: i.config.name!, unique: i.config.unique })).sort((a, b) => (a.name < b.name ? -1 : 1)));
-  }
-  await client.close();
-});
-
-test("Postgres workflow DDL matches the Drizzle tables", async () => {
-  const client = new PGlite();
+test("Postgres jobs and workflow DDL match the Drizzle tables", async () => {
+  const client = await openPglite(true);
   try {
-    await client.exec(workflowsSchema);
-    for (const table of [workflowRunsTable, workflowStepsTable, workflowInboxTable]) {
-      const { name, columns, indexes, primaryKeys } = getTableConfig(table);
+    for (const table of [jobsTable, cronRunsTable, workflowRunsTable, workflowStepsTable, workflowInboxTable]) {
+      const { name, columns, primaryKeys, indexes } = getTableConfig(table);
       const actual = await client.query(
         `select attname as name, format_type(atttypid, atttypmod) as type, attnotnull as required, atthasdef as defaulted
          from pg_attribute where attrelid = $1::regclass and attnum > 0 order by attnum`, [name],
       );
-      expect(actual.rows).toEqual(columns.map((column) => ({
-        name: column.name, type: column.getSQLType(), required: column.notNull, defaulted: column.hasDefault,
+      expect(actual.rows).toEqual(columns.map((c) => ({
+        name: c.name, type: c.getSQLType().replace("bigserial", "bigint"), required: c.notNull, defaulted: c.hasDefault,
       })));
       const keys = await client.query(
-        `select indexrelid::regclass::text as name, indisprimary as primary,
-                array(select pg_get_indexdef(indexrelid, n, false) from generate_series(1, indnkeyatts) n) as columns,
-                pg_get_expr(indpred, indrelid) as predicate
-         from pg_index where indrelid = $1::regclass order by indisprimary desc`, [name],
+        `select indexrelid::regclass::text as name, indisunique as "unique", (indpred is not null) as partial,
+           array(select pg_get_indexdef(indexrelid, n, false) from generate_series(1, indnkeyatts) n) as columns
+         from pg_index where indrelid = $1::regclass order by 1`, [name],
       );
+      const primary = primaryKeys[0]?.columns ?? columns.filter((c) => c.primary);
       expect(keys.rows).toEqual([
-        ...primaryKeys.map((key) => ({ name: name + "_pkey", primary: true, columns: key.columns.map((c) => c.name), predicate: null })),
+        { name: name + "_pkey", unique: true, partial: false, columns: primary.map((c) => c.name) },
         ...indexes.map(({ config }) => ({
-          name: config.name, primary: false, columns: config.columns.map((c) => "name" in c ? c.name : null),
-          predicate: config.where ? new PgDialect().sqlToQuery(config.where).sql : null,
+          name: config.name!, unique: config.unique, partial: Boolean(config.where),
+          columns: config.columns.map((c) => "name" in c ? c.name : null),
         })),
-      ].map((key) => key.predicate === null ? key : {
-        ...key, predicate: key.predicate.replace("status IN ('waiting', 'running')", "(status = ANY (ARRAY['waiting'::text, 'running'::text]))")
-          .replace(" AND available_at IS NOT NULL", " AND (available_at IS NOT NULL))").replace(/^/, "("),
-      }));
+      ].sort((a, b) => a.name.localeCompare(b.name)));
     }
   } finally {
     await client.close();
@@ -129,12 +89,19 @@ test("Postgres workflow DDL matches the Drizzle tables", async () => {
 const workflowTarget: WorkflowTarget = {
   dialect: "postgres", databaseQueue, outbox,
   async open() {
-    const client = await openPglite();
-    await client.exec(workflowsSchema);
+    if (url) {
+      const connections = await postgresConnections(url);
+      const peer = connections.connect();
+      return { database: peer.database, async close() {
+        await peer.close();
+        await connections.close();
+      } };
+    }
+    const client = new PGlite();
+    await client.exec(jobsSchema + workflowsSchema + "CREATE TABLE seam_items (name text NOT NULL)");
     return { database: drizzleAdapter(drizzlePglite({ client })), close: () => client.close() };
   },
 };
-workflowStoreSuite("PGlite workflow store", workflowTarget);
-workflowCallersSuite("PGlite workflow callers", workflowTarget);
-workflowInterpreterSuite("PGlite workflow interpreter", workflowTarget);
-workflowDeliverySuite("PGlite workflow delivery", workflowTarget);
+workflowCallersSuite("Postgres workflow callers", workflowTarget);
+workflowInterpreterSuite("Postgres workflow interpreter", workflowTarget);
+workflowDeliverySuite("Postgres workflow delivery", workflowTarget);

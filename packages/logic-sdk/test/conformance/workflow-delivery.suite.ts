@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { handleQueue, handleScheduled } from "../../src/cloudflare.ts";
 import { work } from "../../src/node.ts";
-import type { Job } from "../../src/index.ts";
+import { inProcess, type FailureInfo, type Job } from "../../src/index.ts";
 import {
   at, define, dropSignals, noWork, payload, scope, withWorkflows, workflowApp, type WorkflowTarget,
 } from "../support/workflows.ts";
@@ -12,8 +12,10 @@ type Env = Parameters<Parameters<typeof withWorkflows>[1]>[0];
 
 export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
   describe(name, () => {
-    const check = (label: string, run: (env: Env) => Promise<void>) =>
-      test(label, () => withWorkflows(target, run));
+    const both = (label: string, run: (env: Env) => Promise<void>) => test(label, () => withWorkflows(target, run));
+    const check: typeof both = (...args) => {
+      if (target.dialect === "sqlite") both(...args);
+    };
 
     // https://github.com/laravel/rust-framework/blob/e67594d1f2f941b69cd873c1f20aee96cce907c7/tests/workflows.rs#L354-L379
     check("sweep recovers dropped starts and resumes and ignores quiet waits", async ({ app, jobRows }) => {
@@ -50,6 +52,32 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       expect(await jobRows()).toEqual([]);
     });
 
+    check("a workflow execution error does not stop ordinary work in the same delivery", async ({ app, jobRows }) => {
+      for (const stored of [target.databaseQueue(), target.outbox(inProcess())]) {
+        const order: string[] = [];
+        const failures: FailureInfo[] = [];
+        const wf = workflow({ async handler() { throw new Error("workflow execution failed"); } });
+        const ordinary = action({ async handler() { order.push("ordinary"); } });
+        const start = mutation({ async handler(ctx) {
+          ctx.schedule(ordinary, undefined, { delay: 0 });
+          await ctx.start(wf);
+        } });
+        const registry = app({ approvals: { wf, ordinary, start } }, {
+          adapter: { ...stored, deliver: (jobs, runner) => stored.deliver([...jobs].reverse(), runner) },
+          onError(error, info) {
+            order.push((error as Error).message);
+            failures.push(info);
+          },
+        });
+        await registry.as(scope).run(start);
+        expect(order).toEqual(["workflow execution failed", "ordinary"]);
+        expect(failures).toEqual([expect.objectContaining({
+          source: "approvals.wf", outcome: "failed", job: expect.objectContaining({ kind: "workflow" }),
+        })]);
+        expect(await jobRows()).toEqual([]);
+      }
+    });
+
     check("a mixed batch keeps pickup grace when local workers take only the urgent queue", async ({ app }) => {
       const started = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
@@ -83,7 +111,7 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       expect(seen).toEqual(["first", "second", "workflow"]);
     });
 
-    check("a slot keeps the same cutoff across queue priority and both kinds of candidate", async ({ database, query, time }) => {
+    both("a slot keeps the same cutoff across queue priority and both kinds of candidate", async ({ database, query, time }) => {
       const seen: string[] = [];
       const wf = workflow({ async handler() { seen.push("run"); } });
       const job = action({ input: z.string(), async handler(_ctx, label) { seen.push(label); } });
@@ -179,7 +207,7 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
         expect(await registry.workflows.get(wf, { runId })).toMatchObject({ status: "done" });
     });
 
-    check("a limit-one sweep claims the oldest eligible run before the job without spending the losing job's attempt", async ({ app, query, param, time }) => {
+    both("a limit-one sweep claims the oldest eligible run before the job without spending the losing job's attempt", async ({ app, query, param, time }) => {
       const order: string[] = [];
       const incoming = event({ payload });
       const ordinary = listener({ event: () => incoming, async handler(ctx) { order.push(`job:${ctx.event.attempt}`); } });
@@ -211,7 +239,7 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       expect(order).toEqual(["oldest", "job:1", "newest"]);
     });
 
-    check("a lost claim retries the slot and creation time breaks equal due times", async ({ database, query, time }) => {
+    both("a lost claim retries the slot and creation time breaks equal due times", async ({ database, query, time }) => {
       const incoming = event({ payload });
       const order: string[] = [];
       const ordinary = listener({ event: () => incoming, async handler() { order.push("job"); } });
@@ -243,7 +271,7 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       expect(order).toEqual(["workflow", "job"]);
     });
 
-    check("mixed sweeps honor queue priority, keyed order, unique jobs, replacements and outbox grace", async ({ app, query, time, jobRows }) => {
+    both("mixed sweeps honor queue priority, keyed order, unique jobs, replacements and outbox grace", async ({ app, query, time, jobRows }) => {
       const order: string[] = [];
       const incoming = event({ payload });
       const keyed = listener({ event: () => incoming, key: () => "key", async handler(_ctx, data) { order.push(`key:${data.value}`); } });

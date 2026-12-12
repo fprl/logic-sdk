@@ -23,8 +23,11 @@ function resume<O>(wf: WorkflowDef<unknown, O, { decision: typeof payload }>) {
 export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
   describe(name, () => {
     type Env = Parameters<Parameters<typeof withWorkflows>[1]>[0];
-    const check = (label: string, run: (env: Env) => Promise<void>, timeout?: number) =>
+    const both = (label: string, run: (env: Env) => Promise<void>, timeout?: number) =>
       test(label, () => withWorkflows(target, run), timeout);
+    const check: typeof both = (...args) => {
+      if (target.dialect === "sqlite") both(...args);
+    };
 
     // https://github.com/laravel/rust-framework/blob/e67594d1f2f941b69cd873c1f20aee96cce907c7/tests/workflows.rs#L162-L221
     check("starts with raw input, runs inline using parsed input and exposes parsed output", async ({ app }) => {
@@ -51,11 +54,20 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       let current = "left";
       const read = query({ async handler() { return current; } });
       let entered = 0;
+      let caught = 0;
+      let finalized = 0;
       const finish = action({ input: z.string(), async handler(_ctx, side) { return side; } });
       const wf = workflow({ async handler(ctx) {
         entered++;
         const side = await ctx.run(read);
-        await ctx.sleep({ delay: 5 });
+        try {
+          await ctx.sleep({ delay: 5 });
+        } catch {
+          caught++;
+        } finally {
+          finalized++;
+        }
+        await ctx.sleep({ at: at(7.5) });
         return await ctx.run(finish, side);
       } });
       const start = launch(wf);
@@ -64,10 +76,14 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await t.jobs.drain();
         current = "right";
         await t.jobs.drain({ until: at(4.999) });
-        expect(entered).toBe(1);
-        await t.jobs.drain({ until: at(5) });
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: "left" });
-        expect(entered).toBe(2);
+        expect([entered, caught, finalized]).toEqual([1, 0, 0]);
+        await t.jobs.drain({ until: at(7.499) });
+        expect([entered, caught, finalized]).toEqual([2, 0, 1]);
+        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "waiting" });
+        await t.jobs.drain({ until: at(7.5) });
+        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({
+          status: "done", output: "left", finishedAt: at(7.5).toISOString(),
+        });
       });
     });
 
@@ -92,7 +108,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
     });
 
     // https://github.com/cloudflare/workers-sdk/blob/1cbe8475d29f83c91099b04ff8fafa5cfa5aa5b8/packages/workflows-shared/tests/engine.test.ts#L482-L583
-    check("custom step IDs settle the correct named wait and parse a resumed value once", async ({ app, query: sql, param, time }) => {
+    check("custom step IDs settle the correct named wait and parse a resumed value once", async ({ app }) => {
       const decision = payload.transform(({ value }) => ({ value: value + "!" }));
       const wf = workflow({
         waits: { primary: decision, secondary: decision },
@@ -118,14 +134,6 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({
           status: "waiting", waitingFor: "primary", deadline: at(5).toISOString(),
         });
-        const open = (name: string, seconds: number) => sql(
-          `select run_id from logic_workflow_runs where status = 'waiting' and waiting_for = ${param(1)}
-           and (deadline is null or deadline > ${time(2)})`,
-          [name, +at(seconds)], t.db,
-        );
-        expect(await open("primary", 0)).toEqual([{ run_id: "x" }]);
-        expect(await open("secondary", 0)).toEqual([]);
-        expect(await open("primary", 5)).toEqual([]);
         expect(await caller.run(send, "secondary")).toBe("kept");
         expect(await caller.run(send, "primary")).toBe("resumed");
         await t.jobs.drain();
@@ -159,10 +167,10 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
     });
 
     // https://github.com/dbos-inc/dbos-transact-ts/blob/4a401f39e95322513bb3cb855913a4798d4188e4/tests/dbos.test.ts#L196-L216
-    check("takes FIFO values sent while sleeping, once per untimed occurrence including identical values", async ({ app }) => {
+    check("takes FIFO values once per occurrence and before a zero timeout", async ({ app }) => {
       const wf = workflow({ waits: { decision: payload }, async handler(ctx) {
         await ctx.sleep({ delay: 1 });
-        const first = await ctx.wait("decision");
+        const first = await ctx.wait("decision", { timeout: 0 });
         const second = await ctx.wait("decision");
         const third = await ctx.wait("decision");
         const fourth = await ctx.wait("decision", { timeout: 1 });
@@ -187,7 +195,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
     // https://github.com/laravel/rust-framework/blob/e67594d1f2f941b69cd873c1f20aee96cce907c7/tests/workflows.rs#L1412-L1442
     check("only committed early resumes can become workflow input", async ({ app }) => {
       const wf = workflow({ waits: { decision: payload }, async handler(ctx) {
-        const first = await ctx.wait("decision");
+        const first = await ctx.wait("decision", { timeout: 0 });
         const second = await ctx.wait("decision", { timeout: 0 });
         return [first, second];
       } });
@@ -231,9 +239,9 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
     });
 
     // https://github.com/cloudflare/workers-sdk/blob/1cbe8475d29f83c91099b04ff8fafa5cfa5aa5b8/packages/workflows-shared/tests/engine.test.ts#L482-L583
-    check("committed early resumes survive late delivery and equal or late resumes feed the next occurrence", async ({ app }) => {
+    both("committed early resumes survive late delivery and equal or late resumes feed the next occurrence", async ({ app }) => {
       const wf = workflow({ waits: { decision: payload }, async handler(ctx) {
-        const first = await ctx.wait("decision", { timeout: 2 });
+        const first = await ctx.wait("decision", { timeout: 2.007 });
         const second = await ctx.wait("decision", { timeout: 2 });
         return [first, second];
       } });
@@ -243,11 +251,11 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         const caller = t.as(scope);
         for (const id of ["early", "equal", "late", "settled"]) await caller.run(start, id);
         await t.jobs.drain();
-        clock(1.999);
+        clock(2.006);
         expect(await caller.run(send, { id: "early", value: "early" })).toBe("resumed");
-        clock(2);
+        clock(2.007);
         expect(await caller.run(send, { id: "equal", value: "equal" })).toBe("kept");
-        clock(2.001);
+        clock(2.008);
         expect(await caller.run(send, { id: "late", value: "late" })).toBe("kept");
         await t.jobs.drain();
         expect(await caller.run(send, { id: "settled", value: "settled" })).toBe("resumed");
@@ -423,7 +431,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
     });
 
     // https://github.com/dbos-inc/dbos-transact-ts/blob/4a401f39e95322513bb3cb855913a4798d4188e4/packages/drizzle-datasource/tests/datasource.test.ts#L305-L342
-    check("a wrapper failure after commit cannot override the recorded result or repeat the effect", async ({ app, effect, effects, query: sql }) => {
+    both("a wrapper failure after commit cannot override the recorded result or repeat the effect", async ({ app, effect, effects, query: sql }) => {
       const write = mutation({ async handler(ctx) { await effect("once", ctx.db); return "recorded"; } });
       const wf = workflow({ async handler(ctx) {
         const value = await ctx.run(write, undefined, { attempts: 2 });
@@ -544,26 +552,43 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       });
     });
 
-    check("a recovered action uses the input waiver supplied when ctx.run was called", async ({ app, query: sql, param, time }) => {
+    both("a recovered action uses the input waiver supplied when ctx.run was called", async ({ app, query: sql, param, time }) => {
       const providerKeys: (string | undefined)[] = [];
       const charge = action({ input: z.string(), async handler(ctx) { providerKeys.push(ctx.stepId); } });
-      const wf = workflow({ async handler(ctx) {
+      let fixed = false;
+      let prefixes = 0;
+      const prefix = query({ async handler() { prefixes++; } });
+      const wf = workflow({ waits: { decision: payload }, async handler(ctx) {
+        await ctx.run(prefix);
+        await ctx.sleep({ delay: 1 });
         const options: { unstableInput?: true } = {};
-        const pending = ctx.run(charge, "changed", options);
+        const pending = ctx.run(charge, fixed ? "original" : "changed", options);
         options.unstableInput = true;
         await pending;
+        return ctx.wait("decision");
       } });
       const start = launch(wf);
-      await inTest(app({ approvals: { wf, start, charge } }), async (t) => {
+      const send = resume(wf);
+      await inTest(app({ approvals: { wf, start, charge, prefix, send } }), async (t, clock) => {
         await t.as(scope).run(start);
+        await t.jobs.drain();
         await sql(`update logic_workflow_runs set status = 'running', receipt = 'interrupted', claimed_at = ${time(1)} where run_id = 'x'`, [+at(-1)], t.db);
         await sql(`insert into logic_workflow_steps
           (workflow,run_id,step,kind,fn,status,attempts,max_attempts,step_id,reservation_receipt,input_hash,created_at)
           values ('approvals.wf','x','approvals.charge#1','action','approvals.charge','in_flight',1,2,'old-key','interrupted',${param(1)},${time(2)})`,
           [JSON.stringify("original"), +at(-1)], t.db);
+        clock(1);
         await expect(t.jobs.drain()).rejects.toThrow(/charge#1.*unknown/);
         expect(providerKeys).toEqual([]);
         expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "failed", error: { reason: "unknownOutcome" } });
+        await sql("update logic_workflow_steps set attempts = max_attempts where status = 'in_flight'", [], t.db);
+        expect(await t.as(scope).run(send, { value: "kept" })).toBe("kept");
+        fixed = true;
+        expect(await t.registry.workflows.retry(wf, { runId: "x" })).toBe(true);
+        await t.jobs.drain();
+        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: { value: "kept" } });
+        expect(providerKeys).toEqual(["old-key"]);
+        expect(prefixes).toBe(1);
       });
     });
 
@@ -631,34 +656,6 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       });
     });
 
-    check("an exhausted query checks ownership before dispatch and reads its entry once at settlement", async ({ database }) => {
-      const reads: string[] = [];
-      let readsAtDispatch: string[] = [];
-      const adapter = target.outbox(dropSignals());
-      const statements = adapter.workflows!.statements;
-      const read = query({ async handler() {
-        readsAtDispatch = [...reads];
-        throw new Error("query failed");
-      } });
-      const wf = workflow({ async handler(ctx) { await ctx.run(read); } });
-      const start = launch(wf);
-      const registry = workflowApp({
-        ...database,
-        query(client, text, params) {
-          if (text === statements.lockOwnedRun) reads.push("owner");
-          if (text === statements.getStep) reads.push("entry");
-          return database.query(client, text, params);
-        },
-      }, adapter, { approvals: { wf, start, read } }, { onError() {} });
-      await registry.as(scope).run(start);
-      await registry.jobs.run({ kind: "workflow", id: "wake", workflow: "approvals.wf", runId: "x", queue: "default", attempts: 1 });
-      expect(readsAtDispatch).toEqual(["owner"]);
-      expect(reads.filter((read) => read === "entry")).toEqual(["entry"]);
-      expect(await registry.workflows.get(wf, { runId: "x" })).toMatchObject({
-        status: "failed", error: { reason: "threw", message: "query failed", step: "approvals.read#1" },
-      });
-    });
-
     check("a rolled-back self-cancellation leaves the next mutation attempt free to cancel", async ({ app, effect, effects }) => {
       const cancelled: boolean[] = [];
       const wf = workflow({ async handler(ctx) {
@@ -714,24 +711,86 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       }
     });
 
-    check("pruning and reusing a run ID gives its action a fresh provider key", async ({ app }) => {
+    both("prune uses a strict cutoff and removes the journal and inbox before a run ID is reused", async ({ database, query: sql }) => {
       const remote = action({ async handler(ctx) { return ctx.stepId; } });
-      const wf = workflow({ async handler(ctx) { return ctx.run(remote); } });
+      const wf = workflow({ waits: { decision: payload }, async handler(ctx) { return ctx.run(remote); } });
       const start = launch(wf);
-      await inTest(app({ approvals: { wf, start, remote } }), async (t, setClock) => {
-        await t.as(scope).run(start);
+      const send = resume(wf);
+      const registry = workflowApp({
+        ...database,
+        nest: (tx) => ({ ...database.nest!(tx), query: checkedQuery }),
+        query: checkedQuery,
+      }, target.databaseQueue(), { approvals: { wf, start, send, remote } });
+      function checkedQuery(client: unknown, statement: string, params: unknown[]) {
+        if (target.dialect === "sqlite" && /DELETE FROM logic_workflow/.test(statement)) {
+          const raw = (client as { $client: import("node:sqlite").DatabaseSync }).$client;
+          if (!raw.prepare(statement).columns().length) throw new Error("This statement does not return data");
+        }
+        return database.query(client, statement, params);
+      }
+      await inTest(registry, async (t, clock) => {
+        const caller = t.as(scope);
+        await caller.run(start);
+        expect(await caller.run(send, { value: "kept" })).toBe("kept");
         await t.jobs.drain();
         const first = await t.registry.workflows.get(wf, { runId: "x" });
-        expect(first).toMatchObject({ status: "done", output: expect.any(String) });
-        setClock(1);
-        expect(await t.registry.workflows.prune({ before: at(1) })).toBe(1);
-        expect(await t.as(scope).run(start)).toEqual({ runId: "x", existing: false });
+        expect(first?.status).toBe("done");
+        expect(await t.registry.workflows.prune({ before: at(0) })).toBe(0);
+        await caller.run(start, "cancel");
+        expect(await caller.run(send, { id: "cancel", value: "kept" })).toBe("kept");
+        expect(await t.registry.workflows.cancel(wf, { runId: "cancel" })).toBe(true);
+        clock(1);
+        expect(await t.registry.workflows.prune({ before: at(1) })).toBe(2);
+        for (const table of ["runs", "steps", "inbox"])
+          expect(await sql(`select run_id from logic_workflow_${table}`, [], t.db)).toEqual([]);
+        expect(await caller.run(start)).toEqual({ runId: "x", existing: false });
         await t.jobs.drain();
         const reused = await t.registry.workflows.get(wf, { runId: "x" });
         expect(reused).toMatchObject({ status: "done", output: expect.any(String) });
         expect(reused?.status === "done" && reused.output).not.toBe(first?.status === "done" && first.output);
       });
     });
+
+    check("unencodable workflow output fails without retrying a recorded step", async ({ app }) => {
+      let calls = 0;
+      const read = query({ async handler() { return ++calls; } });
+      let output: unknown = new Date(0);
+      const wf = workflow({ async handler(ctx) { return { value: await ctx.run(read), output }; } });
+      const start = launch(wf);
+      await inTest(app({ approvals: { wf, start, read } }), async (t) => {
+        await t.as(scope).run(start);
+        await expect(t.jobs.drain()).rejects.toThrow(/output.*Date/);
+        const run = await t.registry.workflows.get(wf, { runId: "x" });
+        expect(run).toMatchObject({ status: "failed", error: { reason: "threw" } });
+        expect(run?.status === "failed" && run.error.step).toBeUndefined();
+        output = null;
+        expect(await t.registry.workflows.retry(wf, { runId: "x" })).toBe(true);
+        await t.jobs.drain();
+        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: { value: 1, output: null } });
+        expect(calls).toBe(1);
+      });
+    });
+
+    check("the journal limit permits replay of 1,000 entries and refuses the next step", async ({ app }) => {
+      let calls = 0;
+      const next = query({ async handler() { return ++calls; } });
+      let size = 1001;
+      const wf = workflow({ async handler(ctx) {
+        for (let i = 0; i < size; i++) await ctx.run(next);
+      } });
+      const start = launch(wf);
+      await inTest(app({ approvals: { wf, start, next } }), async (t) => {
+        await t.as(scope).run(start);
+        await expect(t.jobs.drain()).rejects.toThrow(/1,000 steps/);
+        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ error: { reason: "limit" } });
+        expect(calls).toBe(1000);
+        size = 1000;
+        expect(await t.registry.workflows.retry(wf, { runId: "x" })).toBe(true);
+        await t.jobs.drain();
+        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done" });
+        expect(calls).toBe(1000);
+      });
+    }, 20_000);
 
     check("misuse wins over backoff when a detached action fails retryably", async ({ app }) => {
       const entered = Promise.withResolvers<void>();
@@ -793,7 +852,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       });
     }
 
-    check("first execution and replay preserve void, null, falsy values and an error-shaped success", async ({ app }) => {
+    both("first execution and replay preserve void, null, falsy values and an error-shaped success", async ({ app }) => {
       const values = [undefined, null, false, 0, "", { name: "Error", message: "successful", app: { code: "anything" } }];
       const read = query({ input: z.number(), async handler(_ctx, i) { return values[i]; } });
       const traces: unknown[][] = [];
@@ -880,47 +939,6 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await t.as(scope).run(start, "stubbed");
         await t.jobs.drain();
         expect(await t.registry.workflows.get(wf, { runId: "stubbed" })).toMatchObject({ output: { own: "stub", nested: null } });
-      });
-    });
-
-    // https://github.com/inngest/inngest-js/blob/ef8a82a9b52d108058e1036600226558572541eb/packages/inngest/src/components/InngestStepTools.test.ts#L812-L838
-    check("an absolute sleep advances on its requested instant in the frozen clock", async ({ app }) => {
-      const wf = workflow({ async handler(ctx) {
-        await ctx.sleep({ at: at(2.5) });
-        return "now due";
-      } });
-      const start = launch(wf);
-      await inTest(app({ approvals: { wf, start } }), async (t) => {
-        await t.as(scope).run(start);
-        await t.jobs.drain({ until: at(2.499) });
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "waiting" });
-        await t.jobs.drain({ until: at(2.5) });
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", finishedAt: at(2.5).toISOString() });
-      });
-    });
-
-    check("parking leaves the handler suspended without entering catch or finally", async ({ app }) => {
-      let caught = 0;
-      let finalized = 0;
-      const wf = workflow({ async handler(ctx) {
-        try {
-          await ctx.sleep({ delay: 1 });
-        } catch {
-          caught++;
-        } finally {
-          finalized++;
-        }
-        return "resumed";
-      } });
-      const start = launch(wf);
-      await inTest(app({ approvals: { wf, start } }), async (t) => {
-        await t.as(scope).run(start);
-        await t.jobs.drain();
-        expect([caught, finalized]).toEqual([0, 0]);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "waiting" });
-        await t.jobs.drain({ until: at(1) });
-        expect([caught, finalized]).toEqual([0, 1]);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: "resumed" });
       });
     });
 

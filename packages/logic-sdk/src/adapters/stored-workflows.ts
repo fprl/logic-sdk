@@ -2,7 +2,7 @@ import { AppError } from "../core/errors.ts";
 import { canonical } from "../core/jobs.ts";
 import { decodeWorkflowValue, encodeWorkflowValue } from "../core/workflow-values.ts";
 import type { ResumeResult, SqlDatabase, WorkflowFailure, WorkflowRun } from "../core/types.ts";
-import { decideRun, decideStep, type StepKind, type StepStatus, type WorkflowCapability, type WorkflowClaim } from "../core/workflows.ts";
+import { decideRun, decideSettlement, decideStep, type StepKind, type StepStatus, type WorkflowCapability, type WorkflowClaim } from "../core/workflows.ts";
 
 export interface RunKey {
   workflow: string;
@@ -31,7 +31,6 @@ export interface JournalEntry {
   maxAttempts: number;
   result: unknown;
   error: unknown;
-  stepId: string | null;
 }
 
 export interface ReplaySnapshot {
@@ -85,7 +84,7 @@ export interface WorkflowStore {
   sampleClock(tx: WorkflowClient, clock: WorkflowClock): Promise<Timestamp>;
   lockDue(tx: WorkflowClient, cutoff: Timestamp): Promise<RunRow | undefined>;
   claimLocked(tx: WorkflowClient, row: RunRow, clock: WorkflowClock): Promise<OwnedRun | false>;
-  claim(tx: WorkflowClient, key: RunKey | undefined, clock: WorkflowClock): Promise<OwnedRun | false>;
+  claim(tx: WorkflowClient, key: RunKey, clock: WorkflowClock): Promise<OwnedRun | false>;
   extend(tx: WorkflowClient, run: OwnedRun, clock: WorkflowClock): Promise<boolean | Lost>;
   parkSleep(tx: WorkflowClient, run: OwnedRun, step: string, time: { delay: number; at?: never } | { at: Date; delay?: never }, clock: WorkflowClock, settlement?: Settlement): Promise<"parked" | Lost | Rejected | FailedRun>;
   parkWait(tx: WorkflowClient, run: OwnedRun, step: string, wait: string, timeout: number | undefined, clock: WorkflowClock, settlement?: Settlement): Promise<"parked" | Lost | Rejected | FailedRun | { value: object }>;
@@ -94,8 +93,7 @@ export interface WorkflowStore {
   recordStep(tx: WorkflowClient, run: OwnedRun, step: SettlingStep, outcome: StepOutcome, clock: WorkflowClock, settlement?: Settlement): Promise<Recorded>;
   recordSelfCancelledStep(tx: SelfCancelledTransaction, step: MutationStep, result: unknown, clock: WorkflowClock): Promise<true | Rejected>;
   recordFailure(tx: WorkflowClient, run: OwnedRun, step: SettlingStep, error: unknown, retryable: boolean, clock: WorkflowClock, settlement: Settlement): Promise<Recorded>;
-  backoff(tx: WorkflowClient, run: OwnedRun, step: SettlingStep, error: unknown, clock: WorkflowClock, settlement?: Settlement): Promise<true | Lost | Rejected | FailedRun>;
-  complete(tx: WorkflowClient, run: OwnedRun, completion: Completion, clock: WorkflowClock, settlement?: Settlement & { outstanding?: boolean }): Promise<true | Lost | FailedRun>;
+  complete(tx: WorkflowClient, run: OwnedRun, completion: Completion, clock: WorkflowClock, settlement?: Settlement): Promise<true | Lost | FailedRun>;
   fail(tx: WorkflowClient, run: OwnedRun, failure: WorkflowFailure, clock: WorkflowClock): Promise<true | Lost>;
   retry(tx: WorkflowClient, key: RunKey, clock: WorkflowClock): Promise<boolean>;
   cancel(tx: WorkflowClient, key: RunKey, clock: WorkflowClock): Promise<boolean>;
@@ -160,7 +158,7 @@ function runView(row: RunRow): WorkflowRun {
 const journalView = (row: StepRow): JournalEntry => ({
   step: row.step, kind: row.kind, status: row.status, fn: row.fn, wait: row.wait, inputHash: row.input_hash,
   attempts: row.attempts, maxAttempts: row.max_attempts, result: decodeWorkflowValue(row.result),
-  error: decodeWorkflowValue(row.error), stepId: row.step_id,
+  error: decodeWorkflowValue(row.error),
 });
 
 const matches = (entry: StepRow, step: FunctionStep) =>
@@ -177,7 +175,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
   };
   const one = async <Row>(tx: WorkflowClient, text: string, params: unknown[]) => (await query<Row>(tx, text, params))[0];
   const lock = (tx: WorkflowClient, key: RunKey) => one<RunRow>(tx, statements.lockRun, keyOf(key));
-  const lockOwned = (tx: WorkflowClient, run: OwnedRun) => one<RunRow>(tx, statements.lockOwnedRun, receiptOf(run));
+  const lockOwned = (tx: WorkflowClient, run: OwnedRun) => one(tx, statements.lockOwnedRun, receiptOf(run));
   const getStep = (tx: WorkflowClient, key: RunKey, step: string) => one<StepRow>(tx, statements.getStep, [...keyOf(key), step]);
   const inFlight = async (tx: WorkflowClient, key: RunKey) =>
     (await one<{ step: string }>(tx, statements.inFlight, keyOf(key)))?.step;
@@ -196,7 +194,6 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     Number((await one<{ count: string | number }>(tx, statements.countSteps, keyOf(key)))!.count) < 1_000;
 
   const settlementFacts = (settlement?: Settlement, unresolvedAction?: string) => ({
-    ownership: "owned" as const,
     misuse: Boolean(settlement?.misuse),
     unresolvedAction: unresolvedAction !== undefined,
   });
@@ -214,10 +211,9 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
   }
 
   async function failOwned(tx: WorkflowClient, run: OwnedRun, failure: WorkflowFailure, clock: WorkflowClock): Promise<true | Lost> {
-    const owned = Boolean(await one(tx, statements.fail, [
+    return await one(tx, statements.fail, [
       ...receiptOf(run), encodeWorkflowValue(failure, "workflow failure"), clock(),
-    ]));
-    return decideRun("running", "fail", { owned }) === "fail" ? true : "lost";
+    ]) ? true : "lost";
   }
   const limitFailure: WorkflowFailure = { reason: "limit", message: "The run reached 1,000 steps. Split the work into separate runs." };
 
@@ -269,8 +265,8 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     const now = await nowOf(tx, clock);
     const facts = { ...settlementFacts(settlement, unresolvedAction), eligible };
     const decision = timer.kind === "sleep"
-      ? decideRun("running", "parkSleep", facts)
-      : decideRun("running", "parkWait", { ...facts, matchingInbox: Boolean(inbox) });
+      ? decideSettlement("parkSleep", facts)
+      : decideSettlement("parkWait", { ...facts, matchingInbox: Boolean(inbox) });
     switch (decision) {
       case "failMisuse":
       case "failUnknownOutcome":
@@ -302,7 +298,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
 
   async function settleStep(
     tx: WorkflowClient, run: OwnedRun, step: SettlingStep, outcome: StepOutcome, clock: WorkflowClock,
-    operation: "recordStep" | "backoff" | "retryableFailure", settlement?: Settlement, selfCancelled = false,
+    retryable: boolean, settlement?: Settlement, selfCancelled = false,
   ): Promise<Recorded> {
     if (!selfCancelled && !await lockOwned(tx, run)) return "lost";
     const entry = await getStep(tx, run, step.step);
@@ -312,20 +308,16 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     const maxAttempts = entry?.max_attempts ?? step.maxAttempts;
     const attempts = previousAttempts + (action ? 0 : 1);
     const hasTryLeft = attempts < maxAttempts;
-    const retry = operation === "backoff" || (operation === "retryableFailure" && hasTryLeft);
+    const retry = retryable && hasTryLeft;
     const expected = (!entry || matches(entry, step)) && (!action || (entry?.reservation_receipt === run.receipt && step.reservationAttempt === previousAttempts));
     const journalOperation = retry ? "backoff" : "error" in outcome ? "terminalError" : "success";
     const journal = decideStep(entry?.kind ?? step.kind, entry?.status ?? "absent", journalOperation, {
       expected,
       eligible: retry ? hasTryLeft : attempts <= maxAttempts,
     });
-    const eligible = journal !== "rejected";
-    const decision = retry
-      ? decideRun("running", "backoff", { ...settlementFacts(settlement), eligible })
-      : decideRun("running", "recordStep", { owned: true, eligible });
-    const full = eligible && !entry && !await hasRoom(tx, run);
+    if (journal === "rejected") return "rejected";
+    const full = !entry && !await hasRoom(tx, run);
     const now = await nowOf(tx, clock);
-    if (!eligible) return "rejected";
     if (full) return selfCancelled ? "rejected" : failAt(tx, run, limitFailure, now);
 
     const status = journal === "recordSuccess" || journal === "settleActionSuccess" ? "done"
@@ -340,10 +332,10 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     if (entry) await updateStep(tx, run, entry, result, now, receipt);
     else await insertStep(tx, run, functionEntry(step, result, null), now, receipt);
 
-    if (!selfCancelled && (decision === "failMisuse" || settlement?.misuse))
+    if (!selfCancelled && settlement?.misuse)
       return failAt(tx, run, failureOf("failMisuse", settlement), now);
-    if (decision === "backoff") {
-      requireRow(await query(tx, statements.backoff, [await later(tx, now, backoff(attempts)), ...receiptOf(run)]), "backoff");
+    if (retry) {
+      requireRow(await query(tx, statements.parkSleep, [await later(tx, now, backoff(attempts)), ...receiptOf(run)]), "backoff");
       return "backedOff";
     }
     return true;
@@ -437,14 +429,13 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     lockDue,
     claimLocked,
     async claim(tx, key, clock) {
-      const row = key ? await lock(tx, key) : await lockDue(tx, await nowOf(tx, clock));
+      const row = await lock(tx, key);
       return row ? claimLocked(tx, row, clock) : false;
     },
 
     async extend(tx, run, clock) {
       const row = await one<{ extended: boolean | number }>(tx, statements.extend, [clock(), lease, ...receiptOf(run)]);
-      const decision = decideRun("running", "extend", { owned: !!row, withinRenewalCap: Boolean(row?.extended) });
-      return decision === "lost" ? "lost" : decision === "extend";
+      return row ? Boolean(row.extended) : "lost";
     },
 
     parkSleep: (tx, run, step, time, clock, settlement) =>
@@ -463,8 +454,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
         inherited: inheritedAttempt === spent && entry?.reservation_receipt !== run.receipt,
         hasRoom: Boolean(entry) || await hasRoom(tx, run),
       });
-      if (decideRun("running", "reserveAction", { owned: true, eligible: decision !== "rejected" }) === "rejected")
-        return "rejected";
+      if (decision === "rejected") return "rejected";
       const now = await nowOf(tx, clock);
       if (decision === "limit") return failAt(tx, run, limitFailure, now);
       const stepId = entry ? entry.step_id! : crypto.randomUUID();
@@ -475,22 +465,16 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
       return { stepId, attempt };
     },
 
-    recordStep: (tx, run, step, outcome, clock, settlement) => settleStep(tx, run, step, outcome, clock, "recordStep", settlement),
+    recordStep: (tx, run, step, outcome, clock, settlement) => settleStep(tx, run, step, outcome, clock, false, settlement),
 
     async recordSelfCancelledStep(tx, step, result, clock) {
       if (tx.step !== step.step) return "rejected";
-      const recorded = await settleStep(tx, tx.owner, step, { result }, clock, "recordStep", undefined, true);
+      const recorded = await settleStep(tx, tx.owner, step, { result }, clock, false, undefined, true);
       return recorded === true ? true : "rejected";
     },
 
-    recordFailure: (tx, run, step, error, retryable, clock, settlement) => retryable
-      ? settleStep(tx, run, step, { error }, clock, "retryableFailure", settlement)
-      : settleStep(tx, run, step, { error }, clock, "recordStep", settlement),
-
-    async backoff(tx, run, step, error, clock, settlement) {
-      const result = await settleStep(tx, run, step, { error }, clock, "backoff", settlement);
-      return result === "backedOff" ? true : result;
-    },
+    recordFailure: (tx, run, step, error, retryable, clock, settlement) =>
+      settleStep(tx, run, step, { error }, clock, retryable, settlement),
 
     async complete(tx, run, completion, clock, settlement) {
       if (!await lockOwned(tx, run)) return "lost";
@@ -504,11 +488,10 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
           invalidOutput = { reason: "threw", message: (error as Error).message };
         }
       }
-      const decision = decideRun("running", "complete", {
-        ...settlementFacts(settlement, unresolvedAction), outstanding: Boolean(settlement?.outstanding), validOutput: !invalidOutput,
+      const decision = decideSettlement("complete", {
+        ...settlementFacts(settlement, unresolvedAction), validOutput: !invalidOutput,
       });
       if (decision === "complete") return await one(tx, statements.complete, [...receiptOf(run), output, clock()]) ? true : "lost";
-      if (decision === "lost" || decision === "selfCancelled") return "lost";
       const failure = decision === "failOutput" ? invalidOutput! : failureOf(decision, settlement, unresolvedAction);
       return await failOwned(tx, run, failure, clock) === "lost" ? "lost" : { outcome: "failed", failure };
     },
@@ -553,17 +536,14 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     },
 
     async prune(tx, cutoff) {
-      const candidates = await query<Pick<RunRow, "workflow" | "run_id" | "status">>(tx, statements.lockPrunable, [cutoff]);
-      let deleted = 0;
+      const candidates = await query<Pick<RunRow, "workflow" | "run_id">>(tx, statements.lockPrunable, [cutoff]);
       for (const row of candidates) {
-        if (decideRun(row.status, "prune", { finishedBeforeCutoff: true }) !== "prune") continue;
         const key = [row.workflow, row.run_id];
         await query(tx, statements.deleteSteps, key);
         await query(tx, statements.clearInbox, key);
         requireRow(await query(tx, statements.prune, [...key, cutoff]), "prune");
-        deleted++;
       }
-      return deleted;
+      return candidates.length;
     },
   };
 }

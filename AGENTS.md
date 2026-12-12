@@ -36,6 +36,25 @@ bun run --filter web dev   # docs site
 - **A queued job's life follows one model: a lease the runner extends** (DESIGN.md, "The jobs model", which names the source of each part: SQS's visibility timeout and receipt, Laravel Cloud's and the Vercel Queues SDK's extension, Laravel's worker for retry and fail). Claim, extend, retry, fail and order don't mix in pieces from other stacks. Those are for what surrounds it: enqueue, crons, workers, names.
 - **Keep the core small:** every change names its layer and passes that layer's test (below).
 
+## How we build a feature
+
+One app uses logic-sdk: Behind Stays. So there's no backwards compatibility: rename, remove and migrate the app instead. We built workflows (2026-12) this way, and every step caught something.
+
+1. **Research.** Read how the reference stacks and the closest products do it, from source or docs. They're references, not specs.
+2. **Spec, then converge.** Write the spec. A second model reviews it (Astra: `codex exec -m gpt-6.3-astra`, read-only), and so does a subagent (Fable or Opus) that judges the foundation, not only bugs. Reproduce each finding, then accept it or reject it with one line of reason. Stop when they agree. Then build the full reviewed version: no size cuts.
+3. **Names.** Read every public name and shape yourself against the namespaces that exist before it passes. Calls are `ctx.<verb>(definition, input, options)`. Operators sit beside their siblings (`registry.workflows` next to `registry.jobs`, not `registry.workflowRuns`).
+4. **Build in phases.** Codex (`codex exec -m gpt-6.2-sol`) codes each phase from a written brief, tests first. After each phase, review the diff line by line for:
+   - over-engineering and clever indirection
+   - defensive code for states that can't happen
+   - duplicate helpers
+   - anything a type or one guarded SQL statement already proves
+   Send it back until the diff is clean.
+5. **Checkpoints.** After a risky phase (SQL, concurrency, delivery, hosts), Astra reviews the committed range. Write the brief in plain terms ("a sequence of calls", "when a lease changes hands"): attack wording trips the provider's filter. Fix what reproduces, then reject impossible cases with a reason.
+6. **Tests: the minimum.** Test behavior through the public API, one test per rule. Keep the regressions from real bugs, the races that prove the design (on real Postgres), and permissions and isolation. Don't write matrices over private decisions, what-ifs, or a case repeated per dialect when the SQL doesn't differ. When the count grows, ask Astra for a cut list.
+7. **Fix the lib as you go.** A bug found in existing code gets fixed in the same branch, with a regression test and a line in the changeset.
+8. **Ship it whole.** The API, the CLI (`list`, `show`, `graph`), the concept page, the reference, the guides, `SKILL.md`, an example in `examples/`, DESIGN.md and ROADMAP go in one change. Write the docs in ASD-STE100 (`ste-lint.py` from the asd-ste100 skill: 0 hard findings on new pages), then run `lint:prose`.
+9. **Release.** Add changesets, open a PR, and wait for CI on real Postgres. An Opus code review and Astra's sign-off come before the merge. Then merge the Version Packages PR and check with `npm view logic-sdk version`.
+
 ## Layers
 
 Something that fits no layer, or two, is a design question before it's code. Why, and the stacks behind it: DESIGN.md, "Layers".

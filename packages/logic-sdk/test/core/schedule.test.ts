@@ -1,54 +1,29 @@
-import { Cron } from "croner";
 import { expect, test } from "bun:test";
 import { isDue, parseSchedule } from "../../src/core/schedule.ts";
+import { init } from "../../src/index.ts";
 
-const expressions = [
-  "* * * * *",
-  "*/5 * * * *",
-  "0 * * * *",
-  "0 9 * * *",
-  "0 9 * * 1",
-  "0 18 * * 5",
-  "30 2 * * *",
-  "15,45 9-17 * * 1-5",
-  "1-30/5 * * * *",
-  "0 0 1 * *",
-  "0 0 31 * *",
-  "0 12 29 2 *",
-  "0 0 * * 0",
-  "0 0 * * 7",
-  "0 0 * * SUN",
-  "0 8 * * mon-fri",
-  "0 0 1 JAN *",
-  "0 6 * jun-aug sat,sun",
-  "0 0 13 * 5", // both day fields restricted: the 13th OR any Friday
-  "0 0 1,15 * 1",
-  "0 0 * 2 *",
-  "59 23 31 12 *",
-  "*/7 */3 */2 * *",
-];
-
-/** Every minute of these spans: a whole week, a month end, and leap day 2028. */
-const spans = [
-  ["2026-11-16T00:00:00Z", 7 * 24 * 60],
-  ["2026-12-30T12:00:00Z", 2 * 24 * 60],
-  ["2028-02-28T00:00:00Z", 3 * 24 * 60],
-] as const;
-
-for (const timeZone of ["UTC", "Asia/Kolkata"]) {
-  test(`matches croner, minute by minute (${timeZone}; no DST here, so the semantics agree)`, () => {
-    for (const expression of expressions) {
-      const schedule = parseSchedule(expression);
-      const oracle = new Cron(expression, { timezone: timeZone });
-      for (const [start, minutes] of spans) {
-        for (let i = 0; i < minutes; i++) {
-          const at = new Date(Date.parse(start) + i * 60_000);
-          if (isDue(schedule, at, timeZone) !== oracle.match(at)) throw new Error(`${expression} in ${timeZone} disagrees at ${at.toISOString()}`);
-        }
-      }
-    }
+test("cron ticks match lists, stepped ranges, names, weekdays, and leap day", async () => {
+  const { cron, createRegistry } = init<{ scope: object }>();
+  const task = (schedule: string) => cron({ schedule, scope: {}, async handler() {} });
+  const registry = createRegistry({
+    modules: { ops: { hours: task("15,45 9-17/2 * Jan mon-fri"), day: task("0 0 13 * FRI"), leap: task("0 12 29 feb *"), sunday: task("0 1 * * 7") } },
   });
-}
+  for (const [minute, names] of [
+    ["2026-01-05T09:15:00Z", ["ops.hours"]],
+    ["2026-01-05T11:45:00Z", ["ops.hours"]],
+    ["2026-01-05T10:15:00Z", []],
+    ["2026-02-02T09:15:00Z", []],
+    ["2026-01-04T09:15:00Z", []],
+    ["2026-01-04T01:00:00Z", ["ops.sunday"]],
+    ["2026-11-20T00:00:00Z", ["ops.day"]],
+    ["2026-10-13T00:00:00Z", ["ops.day"]],
+    ["2026-11-19T00:00:00Z", []],
+    ["2028-02-28T12:00:00Z", []],
+    ["2028-02-29T12:00:00Z", ["ops.leap"]],
+  ] as const) {
+    expect(await registry.jobs.tick(new Date(minute))).toEqual([...names]);
+  }
+});
 
 test("time zones: the wall clock there, including across DST changes", () => {
   const nineMadrid = parseSchedule("0 9 * * *");

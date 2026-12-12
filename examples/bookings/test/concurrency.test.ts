@@ -12,7 +12,7 @@ import { scopeAs } from "./setup";
 
 // PGlite runs one transaction at a time, so it can't race. This needs real Postgres:
 // bun run db && bun run test:pg
-test.skipIf(!process.env.DATABASE_URL)("overlapping requests at once: one wins, the rest get a clean conflict", async () => {
+if (process.env.DATABASE_URL) test("overlapping requests at once: one wins, the rest get a clean conflict", async () => {
   const registry = makeRegistry(db, { mailer: memoryMailer(), payments: memoryPayments() });
   const as = (role: Parameters<typeof scopeAs>[0]) => registry.as(scopeAs(role, "acc_race")); // real commits: keep them out of other tests' account
   for (let round = 0; round < 10; round++) {

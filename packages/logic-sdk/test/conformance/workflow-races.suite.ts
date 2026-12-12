@@ -8,14 +8,10 @@ import {
 
 const { workflow, mutation, action, query } = define;
 
-export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "outbox" | "databaseQueue">, open: () => Promise<Connections>, enabled = true) {
+export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "outbox" | "databaseQueue">, open: () => Promise<Connections>) {
   describe(name, () => {
     type Pool = { connect(): SqlDatabase; disconnect(database: SqlDatabase): Promise<void>; dialect: Connections["dialect"] };
     const race = (title: string, run: (pool: Pool) => Promise<void>) => {
-      if (!enabled) {
-        test.skip(title, () => {});
-        return;
-      }
       test(title, async () => {
         const db = await open();
         const peers = new Map<SqlDatabase, () => Promise<void>>();

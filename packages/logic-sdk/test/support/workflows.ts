@@ -21,12 +21,11 @@ export function workflowDb(database: SqlDatabase, dialect: WorkflowTarget["diale
   const pg = dialect === "postgres";
   const param = (index: number) => pg ? `$${index}` : "?";
   const time = (index: number) => pg ? `to_timestamp(${param(index)}::float8 / 1000)` : param(index);
-  const json = (index: number) => pg ? `${param(index)}::text::jsonb` : param(index);
   const query = async (text: string, params: unknown[] = [], on = database.db) => [...await database.query(on, text, params)];
   const effect = (label: string, on: unknown) => query(`insert into seam_items(name) values (${param(1)})`, [label], on);
   const effects = async (on = database.db) => (await query("select name from seam_items order by name", [], on)).map((row) => row.name);
   const jobRows = async () => query("select job from logic_jobs");
-  return { param, time, json, query, effect, effects, jobRows };
+  return { param, time, query, effect, effects, jobRows };
 }
 
 export interface AppOptions {
