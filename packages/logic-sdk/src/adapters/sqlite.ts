@@ -1,7 +1,7 @@
 // The jobs table on SQLite (3.42 or later, for `unixepoch('subsec')`), in SQL. With Drizzle, import from
 // `logic-sdk/drizzle/sqlite` instead: the same two functions, plus the table for your schema. Times are whole milliseconds since 1970, on SQLite's clock.
 // Every statement returns rows: better-sqlite3's `all()` refuses one that doesn't, so one `query` fits every driver.
-import { workflowStatementStubs, type WorkflowsSql } from "../core/workflows.ts";
+import type { WorkflowsSql } from "../core/workflows.ts";
 import { failedStore, storedJobs, type DatabaseQueueOptions, type JobsSql, type OutboxOptions, type StoredJobs } from "./stored-jobs.ts";
 import type { FailedJobs, JobsAdapter } from "../core/types.ts";
 
@@ -93,10 +93,104 @@ CREATE TABLE logic_workflow_inbox (
 );
 `;
 
+const workflowKey = "workflow = ? AND run_id = ?";
+const ownedWorkflow = `${workflowKey} AND status = 'running' AND receipt = ?`;
+const workflowNow = `coalesce(?, ${now})`;
+const clearWait = "waiting_for = NULL, wait_step = NULL, deadline = NULL";
+const releaseWorkflow = "receipt = NULL, claimed_at = NULL";
+const parkWorkflow = `UPDATE logic_workflow_runs SET status = 'waiting', available_at = ?, ${releaseWorkflow} WHERE ${ownedWorkflow} RETURNING run_id`;
+const cancelWorkflow = `status = 'cancelled', output = NULL, error = NULL, available_at = NULL, ${clearWait}, ${releaseWorkflow}`;
+
+// BEGIN IMMEDIATE has already taken the writer lock when any transition samples its clock.
+const terminalWorkflow = (changes: string, hasValue = true) => `
+  WITH args AS (SELECT ? AS workflow, ? AS run_id, ? AS receipt, ${hasValue ? "? AS value, " : ""}${workflowNow} AS at)
+  UPDATE logic_workflow_runs SET ${changes}, finished_at = args.at FROM args
+  WHERE logic_workflow_runs.workflow = args.workflow AND logic_workflow_runs.run_id = args.run_id
+    AND status = 'running' AND logic_workflow_runs.receipt = args.receipt RETURNING run_id`;
+
 const workflowStatements: WorkflowsSql = {
-  ...workflowStatementStubs,
   hasDue: `SELECT 1 FROM logic_workflow_runs
-    WHERE status IN ('waiting', 'running') AND available_at <= coalesce(?, ${now}) LIMIT 1`,
+    WHERE status IN ('waiting', 'running') AND available_at <= ${workflowNow} LIMIT 1`,
+  insertRun: `
+    INSERT INTO logic_workflow_runs (workflow, run_id, input, scope, depth, status, available_at, created_at)
+    SELECT ?, ?, ?, ?, ?, 'waiting', sampled.at, sampled.at FROM (SELECT ${workflowNow} AS at) AS sampled WHERE true
+    ON CONFLICT (workflow, run_id) DO NOTHING RETURNING run_id`,
+  getRun: `SELECT * FROM logic_workflow_runs WHERE ${workflowKey}`,
+  lockRun: `SELECT * FROM logic_workflow_runs WHERE ${workflowKey}`,
+  lockOwnedRun: `SELECT * FROM logic_workflow_runs WHERE ${ownedWorkflow}`,
+  lockDueRun: `SELECT * FROM logic_workflow_runs
+    WHERE status IN ('waiting', 'running') AND available_at <= ${workflowNow}
+    ORDER BY available_at, workflow, run_id LIMIT 1`,
+  compareDue: `WITH times(job, run) AS (VALUES (?, ?))
+    SELECT CASE WHEN job < run THEN -1 WHEN job > run THEN 1 ELSE 0 END AS ordering FROM times`,
+  clock: `SELECT ${workflowNow} AS now`,
+  clockFacts: `WITH times(now, available_at, deadline, claimed_at) AS (VALUES (?, ?, ?, ?))
+    SELECT available_at <= now AS due, now < deadline AS before_deadline,
+      now - claimed_at < 900000 AS within_renewal_cap FROM times`,
+  // Round a positive fractional millisecond up without depending on SQLite's optional math functions.
+  addDelay: `WITH times(now, ms) AS (VALUES (?, CAST(? AS REAL) * 1000))
+    SELECT CASE WHEN ms <= 8640000000000000 - now THEN now + CAST(ms AS INTEGER) + (ms > CAST(ms AS INTEGER)) END AS at FROM times`,
+  sleepAt: `SELECT max(?, ?) AS at`,
+  loadReplay: `SELECT input, scope, depth, created_at FROM logic_workflow_runs WHERE ${ownedWorkflow}`,
+  listSteps: `SELECT * FROM logic_workflow_steps WHERE ${workflowKey}`,
+  getStep: `SELECT * FROM logic_workflow_steps WHERE ${workflowKey} AND step = ?`,
+  claim: `
+    WITH args(receipt, at, lease, workflow, run_id) AS (VALUES (?, ?, ?, ?, ?))
+    UPDATE logic_workflow_runs SET status = 'running', receipt = args.receipt, claimed_at = args.at,
+      available_at = args.lease, ${clearWait} FROM args
+    WHERE logic_workflow_runs.workflow = args.workflow AND logic_workflow_runs.run_id = args.run_id
+      AND status IN ('waiting', 'running') AND available_at <= args.at RETURNING run_id`,
+  extend: `UPDATE logic_workflow_runs SET available_at = ? WHERE ${ownedWorkflow} RETURNING run_id`,
+  countSteps: `SELECT count(*) AS count FROM logic_workflow_steps WHERE ${workflowKey}`,
+  insertStep: `
+    WITH args(workflow, run_id, step, kind, fn, wait, input_hash, status, attempts, max_attempts,
+      result, error, step_id, created_at, finished_at, receipt) AS (VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?))
+    INSERT INTO logic_workflow_steps (workflow, run_id, step, kind, fn, wait, input_hash, status, attempts, max_attempts,
+      result, error, step_id, created_at, finished_at)
+    SELECT workflow, run_id, step, kind, fn, wait, input_hash, status, attempts, max_attempts,
+      result, error, step_id, created_at, finished_at FROM args
+    WHERE args.receipt IS NULL OR EXISTS (SELECT 1 FROM logic_workflow_runs
+      WHERE workflow = args.workflow AND run_id = args.run_id AND status = 'running' AND receipt = args.receipt)
+    ON CONFLICT (workflow, run_id, step) DO NOTHING RETURNING step`,
+  updateStep: `
+    WITH args(status, attempts, result, error, finished_at, workflow, run_id, step, kind, old_status, old_attempts, receipt)
+    AS (VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?))
+    UPDATE logic_workflow_steps SET status = args.status, attempts = args.attempts, result = args.result,
+      error = args.error, finished_at = args.finished_at FROM args
+    WHERE logic_workflow_steps.workflow = args.workflow AND logic_workflow_steps.run_id = args.run_id
+      AND logic_workflow_steps.step = args.step AND logic_workflow_steps.kind = args.kind
+      AND logic_workflow_steps.status = args.old_status AND logic_workflow_steps.attempts = args.old_attempts
+      AND (args.receipt IS NULL OR EXISTS (SELECT 1 FROM logic_workflow_runs
+        WHERE workflow = args.workflow AND run_id = args.run_id AND status = 'running' AND receipt = args.receipt))
+    RETURNING step`,
+  parkSleep: parkWorkflow,
+  parkWait: `UPDATE logic_workflow_runs SET status = 'waiting', waiting_for = ?, wait_step = ?, deadline = ?,
+      available_at = ?, ${releaseWorkflow} WHERE ${ownedWorkflow} RETURNING run_id`,
+  settleWait: `UPDATE logic_workflow_runs SET available_at = ?, ${clearWait}
+    WHERE ${workflowKey} AND status = 'waiting' AND wait_step = ? RETURNING run_id`,
+  complete: terminalWorkflow(`status = 'done', output = args.value, available_at = NULL, ${releaseWorkflow}`),
+  fail: terminalWorkflow(`status = 'failed', error = args.value, output = NULL, available_at = NULL, ${clearWait}, ${releaseWorkflow}`),
+  failAt: `UPDATE logic_workflow_runs SET status = 'failed', error = ?, finished_at = ?, output = NULL,
+      available_at = NULL, ${clearWait}, ${releaseWorkflow} WHERE ${ownedWorkflow} RETURNING run_id`,
+  backoff: parkWorkflow,
+  retry: `UPDATE logic_workflow_runs SET status = 'waiting', error = NULL, finished_at = NULL, available_at = ?
+    WHERE ${workflowKey} AND status = 'failed' RETURNING run_id`,
+  cancel: `UPDATE logic_workflow_runs SET ${cancelWorkflow}, finished_at = ?
+    WHERE ${workflowKey} AND status IN ('waiting', 'running', 'failed') RETURNING run_id`,
+  cancelOwnRun: terminalWorkflow(cancelWorkflow, false),
+  keep: `
+    WITH args(workflow, run_id, wait, value) AS (VALUES (?, ?, ?, ?))
+    INSERT INTO logic_workflow_inbox (workflow, run_id, seq, wait, value)
+    SELECT args.workflow, args.run_id, coalesce((SELECT max(seq) FROM logic_workflow_inbox
+      WHERE workflow = args.workflow AND run_id = args.run_id), 0) + 1, args.wait, args.value FROM args RETURNING seq`,
+  oldestInbox: `SELECT seq, value FROM logic_workflow_inbox WHERE ${workflowKey} AND wait = ? ORDER BY seq LIMIT 1`,
+  deleteInboxValue: `DELETE FROM logic_workflow_inbox WHERE ${workflowKey} AND seq = ? RETURNING seq`,
+  clearInbox: `DELETE FROM logic_workflow_inbox WHERE ${workflowKey}`,
+  lockPrunable: `SELECT workflow, run_id, status FROM logic_workflow_runs
+    WHERE status IN ('done', 'cancelled') AND finished_at < ? ORDER BY workflow, run_id`,
+  deleteSteps: `DELETE FROM logic_workflow_steps WHERE ${workflowKey}`,
+  prune: `DELETE FROM logic_workflow_runs WHERE ${workflowKey}
+    AND status IN ('done', 'cancelled') AND finished_at < ? RETURNING run_id`,
 };
 
 const statements: JobsSql = {

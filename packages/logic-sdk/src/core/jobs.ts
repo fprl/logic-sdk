@@ -38,7 +38,7 @@ export const isPlainObject = (v: unknown): v is Record<string, unknown> =>
  * properties drop out, as in JSON; array order counts. The input as passed, before its schema runs (defaults aren't
  * applied), so a schema change doesn't move what's waiting.
  */
-const canonical = (value: unknown): string =>
+export const canonical = (value: unknown): string =>
   JSON.stringify(value, (_, v) => (isPlainObject(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v)) ?? "";
 
 /**

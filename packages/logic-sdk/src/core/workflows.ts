@@ -25,42 +25,48 @@ export interface WorkflowsSql {
   compareDue: string;
   /** (clockOverride): return a lossless timestamp sampled after locking. */
   clock: string;
-  /** (now, availableAt, deadline, claimedAt, finishedAt, cutoff): exact database comparisons using that sample. */
+  /** (now, availableAt, deadline, claimedAt): eligibility and renewal facts at database precision. */
   clockFacts: string;
+  /** (now, seconds): derive a deadline or lease from that sample, returning null on overflow. */
+  addDelay: string;
+  /** (now, epochMilliseconds): an absolute sleep is due now if its requested time has passed. */
+  sleepAt: string;
   /** (workflow, runId, receipt): owned input, scope, depth and creation time. */
   loadReplay: string;
   /** (workflow, runId): journal for replay. */
   listSteps: string;
   /** (workflow, runId, step): current journal entry for reconciliation. */
   getStep: string;
-  /** (workflow, runId, receipt, now, lease): claim the selected eligible run. */
+  /** (receipt, now, leaseExpiry, workflow, runId): claim a selected and locked eligible run. */
   claim: string;
-  /** (workflow, runId, receipt, nextExpiry): extend the owned lease and return run_id. */
+  /** (nextExpiry, workflow, runId, receipt): extend the owned lease and return run_id. */
   extend: string;
-  /** Require absence. Return the affected key. */
+  /** Count entries under a run lock before admitting a new one. */
+  countSteps: string;
+  /** Insert if absent, with the current run fence (or a self-cancellation already authorized in this transaction). */
   insertStep: string;
-  /** Guard on original kind, identity, status and attempts. Return the affected key. */
+  /** Guard on original kind, identity, status and attempts, including selective operator resets. Return the affected key. */
   updateStep: string;
-  /** Guard the selected terminal error and refresh it to retry. */
-  resetError: string;
-  /** Guard the selected in-flight action and reset only its spent count. */
-  resetUnresolved: string;
-  /** (workflow, runId, receipt, availableAt): publish a sleep and release ownership. */
+  /** (availableAt, workflow, runId, receipt): publish a sleep and release ownership. */
   parkSleep: string;
-  /** (workflow, runId, receipt, wait, step, deadline): publish the open wait and release ownership. */
+  /** (wait, step, deadline, availableAt, workflow, runId, receipt): publish the open wait and release ownership. */
   parkWait: string;
-  /** (workflow, runId, waitStep, availableAt): clear the answered wait and make its run due. */
+  /** (availableAt, workflow, runId, waitStep): clear the answered wait and make its run due. */
   settleWait: string;
-  /** (workflow, runId, receipt, output, now): finish the owned run and return run_id. */
+  /** (workflow, runId, receipt, output, clockOverride): finish the owned run and return run_id. */
   complete: string;
-  /** (workflow, runId, receipt, failure, now): fail the owned run and return run_id. */
+  /** (workflow, runId, receipt, failure, clockOverride): fail the owned run and return run_id. */
   fail: string;
-  /** (workflow, runId, receipt, availableAt): release the owned run into retry backoff. */
+  /** (failure, now, workflow, runId, receipt): fail after recording an outcome with the same clock sample. */
+  failAt: string;
+  /** Same parameters as parkSleep: release the owned run into retry backoff. */
   backoff: string;
-  /** (workflow, runId, now): reopen the failed run after any selected reset. */
+  /** (now, workflow, runId): reopen the failed run after any selected reset. */
   retry: string;
-  /** (workflow, runId, receiptOrNull, now): cancel under the applicable external or self-cancel fence. */
+  /** (now, workflow, runId): cancel a locked waiting, running or failed run. */
   cancel: string;
+  /** (workflow, runId, receipt, clockOverride): cancel the current mutation step's own run. */
+  cancelOwnRun: string;
   /** (workflow, runId, wait, value): append at the next seq under the run lock. */
   keep: string;
   /** (workflow, runId, wait): find the lowest matching seq under the run lock. */
@@ -76,42 +82,6 @@ export interface WorkflowsSql {
   /** (workflow, runId, before): delete the locked terminal run after its dependents. */
   prune: string;
 }
-
-/** Placeholders for statements the phase 2 store stub cannot execute. */
-export const workflowStatementStubs: Omit<WorkflowsSql, "hasDue"> = {
-  insertRun: "",
-  getRun: "",
-  lockRun: "",
-  lockOwnedRun: "",
-  lockDueRun: "",
-  compareDue: "",
-  clock: "",
-  clockFacts: "",
-  loadReplay: "",
-  listSteps: "",
-  getStep: "",
-  claim: "",
-  extend: "",
-  insertStep: "",
-  updateStep: "",
-  resetError: "",
-  resetUnresolved: "",
-  parkSleep: "",
-  parkWait: "",
-  settleWait: "",
-  complete: "",
-  fail: "",
-  backoff: "",
-  retry: "",
-  cancel: "",
-  keep: "",
-  oldestInbox: "",
-  deleteInboxValue: "",
-  clearInbox: "",
-  lockPrunable: "",
-  deleteSteps: "",
-  prune: "",
-};
 
 export interface WorkflowCapability {
   readonly statements: WorkflowsSql;

@@ -129,7 +129,8 @@ test("phase 2: SQLite refuses workflow signals in failed storage and in the jobs
   try {
     const failed = sqlite.failedJobs();
     failed.connect!({ sql: database, workers: { takes: () => false, wake: () => {} } });
-    await expect(failed.fail(wake as Job as StoredJob, new Error("failed wake"))).rejects.toThrow(/workflow signals cannot be stored/);
+    await expect(failed.fail(wake as Job as StoredJob, new Error("failed wake")))
+      .rejects.toMatchObject({ cause: { message: expect.stringMatching(/logic_jobs_no_workflow/) } });
     await expect(database.query(database.db, "insert into logic_jobs (id, job, status) values (?, ?, 'failed') returning id",
       [wake.id, JSON.stringify(wake)])).rejects.toMatchObject({ cause: { message: expect.stringMatching(/logic_jobs_no_workflow/) } });
     expect(await failed.take(wake.id)).toBeUndefined();

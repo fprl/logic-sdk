@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test";
-import { workflowStore, type FunctionStep, type WorkflowMutationTransaction, type WorkflowStore } from "../../src/adapters/stored-workflows.ts";
+import { workflowStore, type FunctionStep, type WorkflowClient, type WorkflowMutationTransaction, type WorkflowStore } from "../../src/adapters/stored-workflows.ts";
 import type { WorkflowRunStatus } from "../../src/index.ts";
 import { at, epoch, scope, withWorkflows, workflowTest, type WorkflowTarget } from "../support/workflows.ts";
 
@@ -77,7 +77,7 @@ function checkStatus(row: Record<string, unknown> | undefined, status: Source) {
   if (status !== "done") expect(row?.output).toBeNull();
 }
 
-type Apply = (store: WorkflowStore, tx: unknown) => Promise<unknown>;
+type Apply = (store: WorkflowStore, tx: WorkflowClient) => Promise<unknown>;
 const operations = {
   claim: (store, tx) => store.claim(tx, key, clock),
   sleep: (store, tx) => store.parkSleep(tx, owner, "sleep#1", { delay: 1 }, clock),
@@ -114,7 +114,7 @@ export function workflowStoreSuite(name: string, target: WorkflowTarget) {
     const matrixTest = (label: string, run: (env: Env, apply: (operation: Apply) => Promise<unknown>) => Promise<void>) =>
       workflowTest("3a", label, () => withWorkflows(target, async (env) => {
         const store = workflowStore(env.database, target.databaseQueue().workflows);
-        await run(env, (operation) => env.database.transaction((tx) => operation(store, tx)));
+        await run(env, (operation) => env.database.transaction((db) => operation(store, { db })));
       }));
 
     for (const [source, results] of Object.entries(expected) as [Source, typeof expected[Source]][]) {
@@ -236,8 +236,8 @@ export function workflowStoreSuite(name: string, target: WorkflowTarget) {
 
     matrixTest("an owning step can self-cancel and a second cancel returns false", async (env, run) => {
       await seed(env, "running", { inbox: true });
-      expect(await run(async (store, db) => {
-        const tx: WorkflowMutationTransaction = { db, owner, step: step.step };
+      expect(await run(async (store, client) => {
+        const tx: WorkflowMutationTransaction = { ...client, owner, step: step.step };
         const cancelled = await store.cancelOwnRun(tx, clock);
         if (!cancelled || cancelled === "lost") throw new Error("self-cancellation did not record authorization");
         return [
@@ -276,7 +276,7 @@ export function workflowStoreSuite(name: string, target: WorkflowTarget) {
       matrixTest(`stale self-cancellation cannot change a ${source} run`, async (env, run) => {
         await seed(env, source);
         const before = await snapshot(env);
-        expect(await run((store, db) => store.cancelOwnRun({ db, owner: stale, step: step.step }, clock))).toBe("lost");
+        expect(await run((store, client) => store.cancelOwnRun({ ...client, owner: stale, step: step.step }, clock))).toBe("lost");
         expect(await snapshot(env)).toEqual(before);
       });
     }
@@ -346,6 +346,45 @@ export function workflowStoreSuite(name: string, target: WorkflowTarget) {
       expect(await run(operations.retry)).toBe(true);
       expect((await snapshot(env)).steps).toEqual(failed.steps);
     });
+
+    matrixTest("an unencodable output fails the run without a step retry target", async (env, run) => {
+      await seed(env, "running");
+      await run(operations.record);
+      const before = await snapshot(env);
+      expect(await run((store, tx) => store.complete(tx, owner, { output: { value: "\ud800" } }, clock))).toEqual({
+        outcome: "failed", failure: { reason: "threw", message: expect.stringMatching(/output.*value.*surrogate/) },
+      });
+      const after = await snapshot(env);
+      checkStatus(after.run, "failed");
+      expect(after.steps).toEqual(before.steps);
+    });
+
+    for (const kind of ["terminalError", "unresolvedAction"] as const) {
+      matrixTest(`retry resets only the responsible ${kind} entry`, async (env, run) => {
+        await seed(env, "running", { inbox: true });
+        const caught = { ...step, step: "caught#1" };
+        const error = { name: "Error", message: "offline" };
+        await run(operations.record);
+        await run((store, tx) => store.recordStep(tx, owner, caught, { error }, clock));
+        const target = kind === "terminalError" ? { ...step, step: "uncaught#1" } : action;
+        if (kind === "terminalError") {
+          await run((store, tx) => store.recordStep(tx, owner, { ...step, step: target.step }, { error }, clock));
+        } else {
+          await run(operations.reserve);
+        }
+        const reason = kind === "terminalError" ? "threw" : "unknownOutcome";
+        await run((store, tx) => store.fail(tx, owner, { reason, message: "failed", step: target.step }, clock));
+        const before = await snapshot(env);
+        expect(await run(operations.retry)).toBe(true);
+        const after = await snapshot(env);
+        checkStatus(after.run, "waiting");
+        expect(after.steps).toEqual(before.steps.map((entry) => entry.step === target.step ? {
+          ...entry, attempts: 0, error: null, finished_at: null,
+          status: kind === "terminalError" ? "retry" : "in_flight",
+        } : entry));
+        expect(after.inbox).toEqual(before.inbox);
+      });
+    }
 
     matrixTest("backoff cannot spend a try after the budget is exhausted", async (env, run) => {
       await seed(env, "running");

@@ -1,8 +1,9 @@
+import { workflowStore, type WorkflowClient } from "../adapters/stored-workflows.ts";
 import { AppError, CaughtNestedFailure, describeIssues, forbiddenOf, messageOf, moduleOf, PRIVATE, callerOf, type ErrorKind } from "./errors.ts";
 import { inProcess } from "./in-process.ts";
 import { ADAPTERS, deliveryOf, isPlainObject, makeJobs, replaceKeyOf, workersOf } from "./jobs.ts";
 import { assertTimeZone, parseSchedule } from "./schedule.ts";
-import { workflowsNotImplemented } from "./workflows.ts";
+import { decodeWorkflowValue, encodeWorkflowValue } from "./workflow-values.ts";
 import { BRAND, INTERNAL } from "./types.ts";
 import type {
   ActionCtx,
@@ -52,6 +53,8 @@ import type {
   RegisteredWorkflow,
   WorkflowDef,
   WorkflowDefiner,
+  WorkflowJob,
+  WorkflowRun,
 } from "./types.ts";
 
 /* ────────────────────────────────────────────────────────────────────────────
@@ -305,7 +308,10 @@ interface TxState {
   parsed: Map<Envelope, unknown>;
   /** What `ctx.schedule` asked for, enqueued with the events at commit. */
   calls: CallJob[];
-  pending: Promise<void>[];
+  pending: Promise<unknown>[];
+  wakes: WorkflowJob[];
+  workflowTail?: Promise<unknown>;
+  admissionClosed?: true;
   /** Set before COMMIT or ROLLBACK: the mutation's ctx refuses use from then on (see `live`). */
   ended?: true;
 }
@@ -411,7 +417,7 @@ function live(tx: TxState, id: string): unknown {
   const methods = new WeakMap<Function, Function>(); // one wrapper per method: `ctx.db.select === ctx.db.select`
   const proxy: object = new Proxy(db, {
     get(target, key) {
-      if (tx.ended) throw usedAfterEnd(id, "ctx.db");
+      if (tx.admissionClosed || tx.ended) throw usedAfterEnd(id, "ctx.db");
       const value = Reflect.get(target, key, target);
       if (typeof value !== "function") return value;
       // called on the real handle: native ones (node:sqlite) refuse a Proxy as `this`. Checked again when called,
@@ -419,7 +425,7 @@ function live(tx: TxState, id: string): unknown {
       let method = methods.get(value);
       if (!method) {
         method = function (this: unknown, ...args: unknown[]) {
-          if (tx.ended) throw usedAfterEnd(id, "ctx.db");
+          if (tx.admissionClosed || tx.ended) throw usedAfterEnd(id, "ctx.db");
           return Reflect.apply(value, this === proxy || this == null ? target : this, args);
         };
         methods.set(value, method);
@@ -505,6 +511,8 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     if (!jobScope?.load)
       throw new Error("[logic-sdk] Workflows need jobs.scope.load to rebuild the starter's scope.");
   }
+  const store = workflows.length ? workflowStore(sql!, jobsAdapter.workflows!) : undefined;
+  const workflowClock = () => o.now?.().getTime() ?? null;
   if (jobScope?.store && !jobScope.load) throw new Error("[logic-sdk] jobs.scope has store but no load. Jobs run as a scope, so rebuild it from what store saved.");
   // a job any adapter but inProcess() keeps runs as a scope saved earlier: rebuild it, or its roles are the ones from
   // back then (AshOban's actor_persister). The app's adapter, so a test registry agrees with the app it wraps.
@@ -557,6 +565,15 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
       );
     return id;
   };
+
+  const workflowIds = new Map(workflows.map(({ workflow, id }) => [workflow, id]));
+  function workflowId(workflow: WorkflowDef): string {
+    const id = workflowIds.get(workflow);
+    if (!id) throw new Error("[logic-sdk] This workflow isn't registered. Export it from its module's index.ts and add the module to createRegistry({ modules }).");
+    return id;
+  }
+  const wake = (workflow: string, runId: string): WorkflowJob =>
+    ({ kind: "workflow", id: crypto.randomUUID(), workflow, runId, queue: "default", attempts: 1 });
 
   /** Bad input from a caller is their error. Bad input from your own code (a nested call) is a bug. */
   async function parseInput(schema: Schema, value: unknown, id: string, nested: boolean) {
@@ -617,15 +634,67 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     ...baseCtx(frame, id, ["query"]),
     db: frame.tx ? live(frame.tx, id) : database?.db,
   });
+
+  function admitWorkflow<T>(
+    tx: TxState, id: string, verb: string, prepare: (client: WorkflowClient) => () => Promise<T>,
+  ): Promise<T> {
+    if (tx.admissionClosed || tx.ended) return Promise.reject(usedAfterEnd(id, verb));
+    const client = { db: tx.db, check: () => { if (tx.ended) throw usedAfterEnd(id, verb); } };
+    // A transaction's row lock does not order two operations running on its own connection.
+    let work: () => Promise<T>;
+    const pending = (tx.workflowTail ?? Promise.resolve()).then(() => work());
+    tx.pending.push(pending);
+    tx.workflowTail = pending;
+    pending.catch(() => {}); // surfaced at commit even if the handler didn't await it
+    try {
+      work = prepare(client);
+    } catch (error) {
+      work = () => Promise.reject(error);
+    }
+    return pending;
+  }
+
   function mutationCtx(frame: Frame, tx: TxState, id: string): MutationCtx<any> {
     return {
       ...baseCtx(frame, id, ["query", "mutation"]),
       db: live(tx, id),
-      start: async () => workflowsNotImplemented(),
-      resume: async () => workflowsNotImplemented(),
-      cancel: async () => workflowsNotImplemented(),
+      start: (workflow, ...[input, options]) => admitWorkflow(tx, id, "ctx.start", (client) => {
+        const name = workflowId(workflow);
+        const runId = options?.runId ?? crypto.randomUUID();
+        const depth = frame.eventDepth + 1;
+        if (depth > maxEventDepth) throw new Error(`[logic-sdk] ctx.start(${name}) passed maxEventDepth (${maxEventDepth}).`);
+        const raw = encodeWorkflowValue(input, `${name} input`);
+        const scope = decodeWorkflowValue(encodeWorkflowValue(scopeToStore(frame.scope), `${name} scope`)) as object;
+        return async () => {
+          client.check?.();
+          if (workflow.input) await parseOwn(workflow.input, decodeWorkflowValue(raw), `${name} input`);
+          const result = await store!.start(client, { workflow: name, runId }, { input: decodeWorkflowValue(raw), scope, depth }, workflowClock);
+          if (!result.existing) tx.wakes.push(wake(name, runId));
+          return result;
+        };
+      }),
+      resume: (workflow, value, options) => admitWorkflow(tx, id, "ctx.resume", (client) => {
+        const name = workflowId(workflow);
+        const { runId, wait } = options;
+        if (!workflow.waits || !Object.hasOwn(workflow.waits, wait))
+          throw new Error(`[logic-sdk] ${name} does not declare a wait named "${wait}".`);
+        const schema = workflow.waits[wait]!;
+        const raw = structuredClone(value);
+        return async () => {
+          client.check?.();
+          const parsed = await parseOwn(schema, raw, `${name} wait "${wait}" value`);
+          const result = await store!.resume(client, { workflow: name, runId }, wait, parsed, workflowClock);
+          if (result === "resumed") tx.wakes.push(wake(name, runId));
+          return result;
+        };
+      }),
+      cancel: (workflow, options) => admitWorkflow(tx, id, "ctx.cancel", (client) => {
+        const name = workflowId(workflow);
+        const { runId } = options;
+        return () => store!.cancel(client, { workflow: name, runId }, workflowClock);
+      }),
       emit: (event, payload) => {
-        if (tx.ended) throw usedAfterEnd(id, "ctx.emit");
+        if (tx.admissionClosed || tx.ended) throw usedAfterEnd(id, "ctx.emit");
         // reserve the slot now so events keep emit order, even with async schemas
         const envelope = envelopeOf(event, payload, frame.scope, frame.eventDepth + 1);
         tx.events.push(envelope);
@@ -634,7 +703,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         return Object.freeze({ id: envelope.id, name: envelope.name, payload: structuredClone(envelope.payload) as typeof payload, occurredAt: envelope.occurredAt });
       },
       schedule: (fn, input, { at, delay, attempts = 1, replace, scope, queue }) => {
-        if (tx.ended) throw usedAfterEnd(id, "ctx.schedule");
+        if (tx.admissionClosed || tx.ended) throw usedAfterEnd(id, "ctx.schedule");
         const fnId = ids.get(fn);
         if (!fnId)
           throw new Error(
@@ -686,9 +755,10 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     assertPlain(payload, `${name} payload`, "Events travel through queues as JSON: send an ISO string and let the schema turn it into a Date");
     return { id: crypto.randomUUID(), name, payload: structuredClone(payload), scope: storedScope(scope, `the scope emitting ${name}`), occurredAt: now().toISOString(), depth };
   }
+  const scopeToStore = (scope: object) => jobScope?.store ? jobScope.store(scope) : scope;
   /** What a job keeps of the scope it runs as: `jobs.scope.store`'s pick, as a JSON copy. */
   function storedScope(scope: object, what: string): object {
-    const stored = jobScope?.store ? jobScope.store(scope) : scope;
+    const stored = scopeToStore(scope);
     assertPlain(stored, what, "Jobs carry the scope through queues as JSON: keep it to ids (jobs.scope.store picks what's saved)");
     return structuredClone(stored);
   }
@@ -733,7 +803,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
   async function invoke(fn: Fn, rawInput: unknown, outer: Frame, allowed: Kind[], callerModule?: string): Promise<any> {
     // anything else that runs one finds it by name, and it has none: idOf throws, saying so
     const id = ids.get(fn) ?? (callerModule ? `${callerModule}.${fn.id ?? PRIVATE}` : idOf(fn));
-    if (outer.tx?.ended) throw usedAfterEnd(outer.trail.at(-1)!, "ctx.run");
+    if (outer.tx?.admissionClosed || outer.tx?.ended) throw usedAfterEnd(outer.trail.at(-1)!, "ctx.run");
     if (!allowed.includes(fn.kind))
       throw new Error(`[logic-sdk] ${id} is a ${fn.kind}; it can't be run from here (allowed: ${allowed.join(", ")}).`);
     const depth = outer.trail.length;
@@ -759,11 +829,12 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
       // no `input`: the function takes nothing, whatever an integration sends (AI tools send `{}`)
       return fn.input ? parseInput(fn.input, rawInput, id, depth > 0) : undefined;
     };
-    const execute = async (input: unknown, ctx: unknown) => {
+    const execute = async (input: unknown, ctx: unknown, tx?: TxState) => {
       // SAFETY: the handler's types were erased when it was registered. `ctx` was built for its kind,
       // and `input` just passed its own schema (or it takes none).
       const handler = o.stubs?.get(fn) ?? fn.handler;
       const out = await handler(ctx as never, input as never);
+      if (tx) tx.admissionClosed = true;
       return fn.output ? parseOwn(fn.output, out, `${id} output`) : out;
     };
 
@@ -790,7 +861,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
       // createRegistry checks for one, but a private mutation isn't registered, so it can only be checked here
       if (!database) throw new Error(noDatabase);
       const input = await prepare();
-      const committed = await commitWithRetries(database, frame, id, (tx) => execute(input, mutationCtx({ ...frame, tx }, tx, id)));
+      const committed = await commitWithRetries(database, frame, id, (tx) => execute(input, mutationCtx({ ...frame, tx }, tx, id), tx));
 
       // committed. Nothing below may fail the caller.
       // a try past its timeout is settled already: what it still commits is delivered now, not after it
@@ -816,13 +887,15 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
           // fresh per attempt, so a retry never reuses events from a failed attempt
           const tx: TxState = {
             db: txDb, doomed: false, reason: undefined, from: frame.trail.length - 1, doomedBy: undefined,
-            events: [], parsed: new Map(), calls: [], pending: [],
+            events: [], parsed: new Map(), calls: [], pending: [], wakes: [],
           };
           attemptTx.current = tx;
           let out: unknown;
           try {
             out = await run(tx);
-            await Promise.all(tx.pending);
+            const pending = await Promise.allSettled(tx.pending);
+            const rejected = pending.find((result) => result.status === "rejected");
+            if (rejected) throw rejected.reason;
           } finally {
             tx.ended = true; // before COMMIT or ROLLBACK, as postgres.js does: what floats past here can't reach it
           }
@@ -831,7 +904,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
           if (tx.doomed) throw caughtNestedFailure(id, tx);
           const jobs = toJobs(tx.events, tx.calls, tx.parsed);
           if (jobs.length) await jobsAdapter.enqueue?.(txDb, jobs);
-          return { out, events: tx.events, jobs };
+          return { out, events: tx.events, jobs: [...jobs, ...tx.wakes] };
         });
       } catch (e) {
         // a lost race dooms the transaction even when a caller caught it and went on: Postgres then fails the next
@@ -876,10 +949,25 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     },
     definitions: { functions, events, listeners, crons, errors, workflows },
     workflows: {
-      get: async () => workflowsNotImplemented(),
-      retry: async () => workflowsNotImplemented(),
-      cancel: async () => workflowsNotImplemented(),
-      prune: async () => workflowsNotImplemented(),
+      async get<I, O>(workflow: WorkflowDef<I, O>, { runId }: { runId: string }) {
+        const name = workflowId(workflow);
+        return store!.get({ db: sql!.db }, { workflow: name, runId }) as Promise<WorkflowRun<I, O> | null>;
+      },
+      async retry(workflow, { runId }) {
+        const name = workflowId(workflow);
+        const retried = await sql!.transaction((db) => store!.retry({ db }, { workflow: name, runId }, workflowClock));
+        if (retried) await afterCommit([], [wake(name, runId)], undefined);
+        return retried;
+      },
+      async cancel(workflow, { runId }) {
+        const name = workflowId(workflow);
+        return sql!.transaction((db) => store!.cancel({ db }, { workflow: name, runId }, workflowClock));
+      },
+      async prune({ before }) {
+        const cutoff = new Date(before.getTime());
+        if (!store) return 0;
+        return sql!.transaction((db) => store.prune({ db }, cutoff));
+      },
     },
     idOf,
     jobs,

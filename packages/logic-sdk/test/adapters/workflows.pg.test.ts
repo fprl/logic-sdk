@@ -116,7 +116,7 @@ for (const [name, microseconds, expected, stepStatus] of [
       let resuming: ReturnType<typeof store.resume> | undefined;
       await holder.database.transaction(async (tx) => {
         await env.query("select run_id from logic_workflow_runs where run_id = $1 for update", [key.runId], tx);
-        resuming = sender.database.transaction((db) => store.resume(db, key, "decision", { value: "late" }, clock));
+        resuming = sender.database.transaction((db) => store.resume({ db }, key, "decision", { value: "late" }, clock));
         void resuming.catch(() => {});
         let blocked = false;
         for (let i = 0; i < 100 && !blocked; i++) {

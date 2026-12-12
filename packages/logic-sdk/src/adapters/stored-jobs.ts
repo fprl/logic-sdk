@@ -438,8 +438,7 @@ export function failedStore(sql: JobsSql): FailedJobs {
 /** Failed rows in the jobs table: kept, listed, taken back for a retry, forgotten. A waiting or running row is never touched. */
 function rowsOfFailed(sql: JobsSql, query: Query) {
   return {
-    async fail(job: Job, error: unknown) {
-      if (job.kind === "workflow") throw new Error("[logic-sdk] workflow signals cannot be stored as jobs");
+    async fail(job: StoredJob, error: unknown) {
       await query(sql.fail, [job.id, JSON.stringify(job), describe(error)]);
     },
     /**
