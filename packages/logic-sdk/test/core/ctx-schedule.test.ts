@@ -29,9 +29,9 @@ test("ctx.schedule: a job committed with the mutation, as the caller's scope, fo
 
 test("ctx.schedule: refused where nothing can hold it (in-process), or for longer than the adapter can", async () => {
   const { app, book } = scheduleSetup({ jobs: {} });
-  await expect(app.run(book, { who: "guest" })).rejects.toThrow(/ctx\.schedule\(bookings\.remind\) waits 3600s, but your jobs adapter, inProcess\(\), can't hold jobs/);
-  const short = scheduleSetup({ jobs: { adapter: { holds: { max: 60 }, async deliver() {} }, scope: { load: (_ctx, saved) => saved } } });
-  await expect(short.app.run(short.book, { who: "guest" })).rejects.toThrow(/holds jobs for at most 60s/);
+  await expect(app.run(book, { who: "guest" })).rejects.toThrow(/ctx\.schedule\(bookings\.remind\) waits 3600000 milliseconds, but your jobs adapter, inProcess\(\), can't hold jobs/);
+  const short = scheduleSetup({ jobs: { adapter: { holds: { max: 60_000 }, async deliver() {} }, scope: { load: (_ctx, saved) => saved } } });
+  await expect(short.app.run(short.book, { who: "guest" })).rejects.toThrow(/holds jobs for at most 60000 milliseconds/);
   await expect(short.app.run(short.book, { who: "guest", at: "not a date" })).rejects.toThrow(/needs an `at` date or a `delay`/);
 });
 
@@ -62,7 +62,7 @@ test("ctx.schedule: due now runs after commit like a listener; a negative delay 
   const app = createRegistry({ modules: { x: { ping, go } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" });
   await app.run(go, { delay: 0, n: 1 }); // in-process can't hold, but nothing waits
   expect(ran).toEqual(["ping 1"]);
-  await expect(app.run(go, { delay: -5, n: 1 })).rejects.toThrow(/needs an `at` date or a `delay` in seconds, 0 or more/);
+  await expect(app.run(go, { delay: -5, n: 1 })).rejects.toThrow(/needs an `at` date or a `delay` in milliseconds, 0 or more/);
   await expect(app.run(go, { delay: 0, n: "one" })).rejects.toThrow(/x\.ping input is invalid/);
 });
 
@@ -71,7 +71,7 @@ test("ctx.schedule: attempts are stamped on the job; an action that fails retrie
   const charge = action({ async handler() { calls++; throw new Error("timeout"); } });
   const go = mutation({
     input: z.object({ attempts: z.number().optional() }),
-    async handler(ctx, { attempts }) { ctx.schedule(charge, undefined, { delay: 60, attempts }); },
+    async handler(ctx, { attempts }) { ctx.schedule(charge, undefined, { delay: 60_000, attempts }); },
   });
   const sent: Job[] = [];
   const registry = createRegistry({
@@ -110,7 +110,7 @@ test("ctx.schedule: events and calls share one chain, and a real delay starts a 
 
   // a commit past the limit drops what's too deep, not a call that waits: that one starts a new chain
   const held: Job[] = [];
-  const deep = mutation({ async handler(ctx) { ctx.emit(pinged, {}); ctx.schedule(ping, undefined, { delay: 60 }); } });
+  const deep = mutation({ async handler(ctx) { ctx.emit(pinged, {}); ctx.schedule(ping, undefined, { delay: 60_000 }); } });
   const r2 = createRegistry({
     modules: { x: { pinged, ping, deep } },
     database: { adapter: memoryDatabase() },
@@ -129,7 +129,7 @@ test("ctx.schedule takes a scope, whole, to run as; wrap's call says which job a
   const book = mutation({
     input: z.object({}),
     async handler(ctx) {
-      ctx.schedule(remind, { who: "guest" }, { delay: 60, attempts: 2, scope: { actor: "system", locale: "en" } });
+      ctx.schedule(remind, { who: "guest" }, { delay: 60_000, attempts: 2, scope: { actor: "system", locale: "en" } });
     },
   });
   const registry = createRegistry({
@@ -152,23 +152,23 @@ test("ctx.schedule replace: in tests too, a newer call to the function with the 
   const book = mutation({
     input: z.object({ bookingId: z.string(), delay: z.number(), twice: z.boolean().optional() }),
     async handler(ctx, { bookingId, delay, twice }) {
-      if (twice) ctx.schedule(remind, { bookingId }, { delay: 60, replace: true }); // the later one in this transaction wins
+      if (twice) ctx.schedule(remind, { bookingId }, { delay: 60_000, replace: true }); // the later one in this transaction wins
       ctx.schedule(remind, { bookingId }, { delay, replace: true });
     },
   });
   const replacing = { holds: true as const, replaces: true as const, async deliver() {} };
   const registry = createRegistry({ modules: { x: { remind, book } }, database: { adapter: memoryDatabase() }, jobs: { adapter: replacing, scope: { load: (_ctx, saved) => saved } } });
-  const t = createTestRegistry(registry, { now: "2026-07-01T10:00:00Z" });
+  const t = createTestRegistry(registry, { now: new Date("2026-07-01T10:00:00Z") });
   await t.begin();
   const app = t.as({ actor: "ana", locale: "es" });
-  await app.run(book, { bookingId: "b1", delay: 3600, twice: true });
-  await app.run(book, { bookingId: "b1", delay: 7200 }); // the dates changed
-  await app.run(book, { bookingId: "b2", delay: 3600 }); // another input: its own call
+  await app.run(book, { bookingId: "b1", delay: 3_600_000, twice: true });
+  await app.run(book, { bookingId: "b1", delay: 7_200_000 }); // the dates changed
+  await app.run(book, { bookingId: "b2", delay: 3_600_000 }); // another input: its own call
   expect(t.jobs.scheduled.map((j) => [j.input, j.runAt])).toEqual([
     [{ bookingId: "b1" }, "2026-07-01T12:00:00.000Z"],
     [{ bookingId: "b2" }, "2026-07-01T11:00:00.000Z"],
   ]);
-  await t.jobs.drain({ until: "2026-07-02T00:00:00Z" });
+  await t.jobs.drain({ until: new Date("2026-07-02T00:00:00Z") });
   expect(sent).toEqual(["b2", "b1"]);
   await t.rollback();
 });

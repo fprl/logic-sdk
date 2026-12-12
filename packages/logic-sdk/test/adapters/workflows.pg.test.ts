@@ -71,7 +71,7 @@ pgRace("a stale self-cancelling mutation rolls back and leaves the newer owner u
     if (++dispatched === 1) {
       await env.effect("stale effect", ctx.db);
       await ctx.start(child, undefined, { runId: "stale-child" });
-      ctx.schedule(ordinary, undefined, { delay: 3600 });
+      ctx.schedule(ordinary, undefined, { delay: 3_600_000 });
       entered.resolve();
       await release.promise;
       await ctx.cancel(wf, runId);
@@ -84,8 +84,8 @@ pgRace("a stale self-cancelling mutation rolls back and leaves the newer owner u
   } });
   const start = mutation({ async handler(ctx) { return ctx.start(wf, undefined, { runId: "x" }); } });
   const modules = { approvals: { wf, start, write, child, ordinary } };
-  const original = workflowApp(a.database, outbox(dropSignals(), { lease: 3600 }), modules);
-  const current = workflowApp(b.database, outbox(dropSignals(), { lease: 3600 }), modules);
+  const original = workflowApp(a.database, outbox(dropSignals(), { lease: 3_600_000 }), modules);
+  const current = workflowApp(b.database, outbox(dropSignals(), { lease: 3_600_000 }), modules);
   try {
     await original.as(scope).run(start);
     const interrupted = original.jobs.sweep({ limit: 1 });
@@ -203,7 +203,7 @@ pgRace("a blocked completion samples the clock after obtaining the receipt lock"
 pgRace("the ordinary job winner gets a full lease after the shared selection", async (db) => {
   const { database, close } = db.connect();
   const { query } = workflowDb(database, "postgres");
-  const adapter = databaseQueue({ runIn: "worker", lease: 3600 });
+  const adapter = databaseQueue({ runIn: "worker", lease: 3_600_000 });
   let selectedAt: string;
   let received: Record<string, unknown>[] | undefined;
   const wf = workflow({ async handler() {} });
@@ -242,7 +242,7 @@ for (const renewal of ["loses its receipt", "throws"] as const) {
     const terminals = new Set<unknown>();
     const losses = new Set<unknown>();
     const reports: unknown[] = [];
-    const adapter = outbox(dropSignals(), { lease: 0.03 });
+    const adapter = outbox(dropSignals(), { lease: 30 });
     const statements = adapter.workflows!.statements;
     const read = define.query({ async handler() { throw new Error("replacement ran"); } });
     const wf = workflow({ async handler(ctx) { await ctx.run(read); } });
@@ -383,7 +383,7 @@ pgRace("sweepers recover interrupted claims while running and expired turns race
     return ctx.resume(wf, runId, { wait, value: { value: runId } });
   } });
   const modules = { approvals: { wf, write, probe, seed, seedJobs, resume, replaced, incoming, keyed, unique } };
-  const adapter = () => outbox(dropSignals(), { lease: 3600 });
+  const adapter = () => outbox(dropSignals(), { lease: 3_600_000 });
   const controlApp = workflowApp(control, adapter(), modules);
   const ids = Array.from({ length: 18 }, (_, i) => `id-${String(i).padStart(2, "0")}`);
   const sweepers = connections.slice(1, 5).map(({ database }) =>

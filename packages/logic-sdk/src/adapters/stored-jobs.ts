@@ -7,13 +7,13 @@ import type { AdapterSetup, FailedJobs, FailedQuery, FailedRow, Job, JobOutcome,
 
 /**
  * The table's statements for one database. Parameters are strings and numbers only, so no driver has to guess a type:
- * lists of ids and rows travel as one JSON string, times as seconds from the database's clock. Each appears once, in
+ * lists of ids and rows travel as one JSON string, durations as milliseconds. Each appears once, in
  * the order written here, so a database with positional `?` works too. Each returns the columns named, lowercase.
  */
 export interface JobsSql {
   /**
    * `(pickup, rows)`: rows is JSON `[{ id, job, at, unique, order }]`, `at` in epoch ms or null (due now, a sweep's
-   * after `pickup` seconds). A waiting row with the same `unique` is replaced by a call, and kept over a delivery.
+   * after `pickup` milliseconds). A waiting row with the same `unique` is replaced by a call, and kept over a delivery.
    */
   insert: string;
   /** `(ids)`: records cron ticks nobody recorded yet. Returns `id`. */
@@ -23,7 +23,7 @@ export interface JobsSql {
   /** `(receipt, lease, id)`: the first claim, of a row nobody claimed. Returns `id`. */
   claimNew: string;
   /**
-   * `(receipt, lease, grace, queue)`: claims the one row due first (`grace` seconds ago) in `queue` (`''`: any; a job
+   * `(receipt, lease, grace, queue)`: claims the one row due first (`grace` milliseconds ago) in `queue` (`''`: any; a job
    * without one is in `"default"`), the first open one of its key. Returns `job` (JSON text) and `attempts`.
    */
   claimDue: string;
@@ -35,7 +35,7 @@ export interface JobsSql {
   claimNext: string;
   /** `(lease, id, receipt)`, on a row this receipt still owns, like the three below. */
   extend: string;
-  /** `(seconds, error, id, receipt)` */
+  /** `(delay, error, id, receipt)` */
   backOff: string;
   /** `(error, id, receipt)` */
   markFailed: string;
@@ -58,25 +58,25 @@ export interface JobsSql {
 }
 
 /**
- * Seconds a job due now waits for the request that queued it before a sweep may take it (how soon a crash after
+ * Milliseconds a job due now waits for the request that queued it before a sweep may take it (how soon a crash after
  * commit is noticed). Behind an outbox, also how long past due a sweep leaves a row to its signal.
  */
-const PICKUP = 30;
+const PICKUP = 30_000;
 
 /** A signal for a later time goes out this much later, so a clock ahead of the database's doesn't land it early. */
 const SLACK = 1000;
 
 /**
- * Seconds a runner keeps extending a job's lease: the limit of a Workers cron or queue consumer. Past it, a job that
+ * Milliseconds a runner keeps extending a job's lease: the limit of a Workers cron or queue consumer. Past it, a job that
  * hangs is taken over like a crashed one. A longer job needs a `lease` that long.
  */
-const MAX_EXTEND = 15 * 60;
+const MAX_EXTEND = 15 * 60 * 1000;
 
 /**
- * Seconds a queue consumer keeps running one key's jobs before it hands the rest to the next message: one busy key
+ * Milliseconds a queue consumer keeps running one key's jobs before it hands the rest to the next message: one busy key
  * can't hold a consumer, and the messages behind it, until the platform stops it.
  */
-const DRAIN = 60;
+const DRAIN = 60_000;
 
 /** A delivery's `key`: its jobs run one at a time, in insert order. */
 const keyOf = (job: Job) => (job.kind === "delivery" ? job.key : undefined);
@@ -89,12 +89,12 @@ interface Claim {
 
 export interface OutboxOptions {
   /**
-   * Seconds a runner owns a job before a sweep may take it over: how soon a crash is noticed. Default 300. A running
-   * job extends it every third of it, for 15 minutes, so it needn't cover your slowest listener, unless one takes
-   * longer than that.
+   * Milliseconds a runner owns a job before a sweep may take it over: how soon a crash is noticed. Default 300,000.
+   * A running job extends it every third of it, for 15 minutes, so it needn't cover your slowest listener, unless
+   * one takes longer than that.
    */
   lease?: number;
-  /** Seconds to wait after a failed try. Default `defaultBackoff`, the curve Graphile Worker uses. */
+  /** Milliseconds to wait after a failed try. Default `defaultBackoff`, the curve Graphile Worker uses. */
   backoff?: (attempt: number) => number;
 }
 
@@ -157,7 +157,7 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
   if (via?.enqueue)
     throw new Error(`[logic-sdk] outbox(queue) got a queue that writes its jobs in your transaction itself (it has \`enqueue\`): use it on its own, without an outbox.`);
   const database = registryDatabase(name);
-  const lease = options.lease ?? 300;
+  const lease = options.lease ?? 300_000;
   const backoff = options.backoff ?? defaultBackoff;
   const inWorker = options.runIn === "worker";
   /**
@@ -176,7 +176,7 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
    * backoff, it would replace the backoff.
    */
   function keepExtending(job: Job, claim: Claim, runner: Runner): () => Promise<unknown> {
-    const until = Date.now() + MAX_EXTEND * 1000;
+    const until = Date.now() + MAX_EXTEND;
     let extending: Promise<unknown> = Promise.resolve();
     const timer = setInterval(
       () => {
@@ -185,7 +185,7 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
           .then(() => query(sql.extend, [lease, job.id, claim.receipt]))
           .catch((e) => runner.report(e, job, claim.attempt));
       },
-      (lease * 1000) / 3,
+      lease / 3,
     );
     return () => {
       clearInterval(timer);
@@ -210,9 +210,9 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
         })
         .finally(stopExtending);
     } catch (e) {
-      const seconds = backoff(claim.attempt);
-      await query(sql.backOff, [seconds, describe(e), job.id, claim.receipt]);
-      if (via) await signal([{ ...job, runAt: new Date(Date.now() + seconds * 1000).toISOString() }], runner);
+      const delay = backoff(claim.attempt);
+      await query(sql.backOff, [delay, describe(e), job.id, claim.receipt]);
+      if (via) await signal([{ ...job, runAt: new Date(Date.now() + delay).toISOString() }], runner);
       return "retrying";
     }
     if (outcome !== "failed") await query(sql.remove, [job.id, claim.receipt]);
@@ -222,10 +222,10 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
   /**
    * Run a key's next jobs here, one by one, as they come free: after a job in the request, rather than leave them to a
    * sweep (which runs them as they're due, one per claim), and for a consumer's signal behind an outbox. There, after
-   * `DRAIN` seconds the rest get one more signal.
+   * `DRAIN` milliseconds the rest get one more signal.
    */
   async function runKey(key: string, runner: Runner) {
-    const until = Date.now() + DRAIN * 1000;
+    const until = Date.now() + DRAIN;
     for (;;) {
       const receipt = crypto.randomUUID();
       const [row] = await query(sql.claimNext, [receipt, lease, key]);
@@ -253,7 +253,7 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
   }
 
   /** Can `via` hold a signal until `at`? */
-  const canHold = (at: number) => via?.holds === true || (!!via?.holds && (at - Date.now()) / 1000 <= via.holds.max);
+  const canHold = (at: number) => via?.holds === true || (!!via?.holds && at - Date.now() <= via.holds.max);
 
   /**
    * Behind an outbox, every job stays a row and the queue gets a signal: whoever gets one runs the row from the table
@@ -309,7 +309,7 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
     sql: true,
     connect: database.connect,
     /**
-     * Inside the mutation's transaction: one unclaimed row per job. Due now: a sweep leaves it `PICKUP` seconds to this
+     * Inside the mutation's transaction: one unclaimed row per job. Due now: a sweep leaves it `PICKUP` milliseconds to this
      * request, or none when the request runs nothing (workers take it, or a signal, which the sweep's grace covers). Delayed:
      * available from `runAt`. A cron's minute runs once: only ticks nobody recorded yet.
      */
@@ -361,7 +361,7 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
     },
     /**
      * What's due (retries, delayed jobs, what a crash left behind), claimed one at a time, so every claim gets a full
-     * lease. Behind an outbox, only rows `PICKUP` seconds past due: until then they're their signal's.
+     * lease. Behind an outbox, only rows `PICKUP` milliseconds past due: until then they're their signal's.
      */
     async sweep(runner, { limit = 100, queues } = {}) {
       const result: SweepResult = { done: 0, failed: 0, discarded: 0, retrying: 0 };

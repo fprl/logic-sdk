@@ -52,7 +52,7 @@ export default {
 
 In `app.fetch`, build the registry per request with `makeRegistry(env, ctx)` too.
 
-`handleQueue` acknowledges completed messages and signals for missing rows. On a throw, exponential backoff overrides `retry_delay`.
+`handleQueue` acknowledges completed messages and signals for missing rows. On a throw, exponential backoff overrides `retry_delay`. The adapter rounds SDK delays up to whole seconds for Cloudflare Queues.
 
 `handleScheduled` ticks at `controller.scheduledTime`, then sweeps. Ordinary outbox jobs are eligible 30 seconds after they are due. A workflow wake asks the queue consumer to claim the run. Due runs can also be claimed in the sweep. Keep a Cron Trigger to advance sleeps, wait deadlines, and retries. The sweep also recovers lost wakes and expired leases.
 

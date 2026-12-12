@@ -24,9 +24,9 @@ export const awaitPayment = workflow({
   input: bookingInput,
   waits: { paid: z.object({ chargeId: z.string() }) },
   async handler(ctx, { bookingId }) {
-    await ctx.sleep({ delay: 12 * 60 * 60 });
+    await ctx.sleep({ delay: 12 * 60 * 60 * 1000 });
     await ctx.run(remindToPay, { bookingId });
-    const paid = await ctx.wait("paid", { timeout: 12 * 60 * 60 });
+    const paid = await ctx.wait("paid", { timeout: 12 * 60 * 60 * 1000 });
     if (paid === null) await ctx.run(expire, { bookingId });
   },
 });
@@ -50,7 +50,7 @@ Pass the action's `ctx.stepId` to the provider as its idempotency key. The key s
 
 ## Sleep, wait, and resume
 
-Use `ctx.sleep({ delay })` for seconds or `ctx.sleep({ at })` for a date. The worker can claim the run when the sleep ends.
+Use `ctx.sleep({ delay })` for milliseconds or `ctx.sleep({ at })` for a date. The worker can claim the run when the sleep ends.
 
 Each wait name has an object schema. An untimed wait returns the parsed value. A timed wait also returns `null` when its deadline expires.
 
@@ -62,7 +62,9 @@ await ctx.resume(awaitPayment, bookingId, { wait: "paid", value: { chargeId } })
 await ctx.cancel(awaitPayment, bookingId);
 ```
 
-A start with the same ID and input returns `existing: true`. A start with different input throws `differentInput`.
+Pass `scope` in the start options to replace the caller's whole scope. The SDK saves it through `jobs.scope.store`.
+A start with the same ID and input returns `existing: true` and keeps the first scope.
+A start with different input throws `differentInput`. Resume and retry keep the stored scope.
 If a mutation catches an error from `ctx.start`, `ctx.resume`, or `ctx.cancel` and returns, commit still throws.
 The transaction rolls back.
 

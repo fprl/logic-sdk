@@ -107,7 +107,7 @@ test("timeout: the try is stopped, ctx.signal aborts and no new ctx.run starts; 
   const slow = listener({
     event: () => said,
     attempts: 2,
-    timeout: 0.05,
+    timeout: 50,
     async handler(ctx) {
       await new Promise((resolve) => ctx.signal?.addEventListener("abort", resolve));
       seen.push(`aborted: ${ctx.signal?.aborted}`);
@@ -124,7 +124,7 @@ test("timeout: the try is stopped, ctx.signal aborts and no new ctx.run starts; 
   await registry.as({ who: "ana" }).run(say, { conversation: "c1", text: "hi" });
   const [job] = queued;
 
-  const why = "[logic-sdk] chat.slow ran past its timeout of 0.05s, so this try was stopped.";
+  const why = "[logic-sdk] chat.slow ran past its timeout of 50 milliseconds, so this try was stopped.";
   await expect(registry.jobs.run(job!, { attempt: 1 })).rejects.toThrow(why); // a try is left: retry
   await until(() => seen.length === 2);
   expect(seen).toEqual(["aborted: true", why]);
@@ -137,7 +137,7 @@ test("timeout: what a stopped try still commits is delivered, not lost with the 
   const late = gate();
   const noted = event({ payload: z.object({ text: z.string() }) });
   const note = mutation({ async handler(ctx) { await late.closed; ctx.emit(noted, { text: "late" }); } });
-  const slow = listener({ event: () => said, timeout: 0.05, async handler(ctx) { await ctx.run(note); } });
+  const slow = listener({ event: () => said, timeout: 50, async handler(ctx) { await ctx.run(note); } });
   const echo = listener({ event: () => noted, async handler(_ctx, { text }) { seen.push(text); } });
   const app = createRegistry({ modules: { chat: { said, say, slow, note, noted, echo } }, database: { adapter: memoryDatabase() }, onError: () => {} }).as({ who: "ana" });
   await app.run(say, { conversation: "c1", text: "hi" }); // the try is stopped while note runs

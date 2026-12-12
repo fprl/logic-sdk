@@ -30,7 +30,7 @@ export interface TestOptions<Cf = unknown, Sv = unknown> {
   /** Override parts of `config` (e.g. `{ orders: { maxItems: 1 } }`). Merged over the registry's, section by section. */
   config?: DeepPartial<Cf>;
   /** Freeze time. */
-  now?: Date | string | (() => Date);
+  now?: Date | (() => Date);
   /**
    * `"inline"` (default): listeners run right after each mutation, inside the test. `"manual"`: jobs wait in
    * `t.jobs.queued` until you `drain()` them, to test one module without the others reacting. Like Oban's
@@ -50,7 +50,7 @@ export interface TestJobs<S> {
    * Run what's due at the test's now (or `until`), and what that queues, until nothing due is left. Throws a failure.
    * Like Rails' `perform_enqueued_jobs(at:)` and Oban's `drain_queue(with_scheduled:)`.
    */
-  drain(options?: { until?: Date | string }): Promise<void>;
+  drain(options?: { until?: Date }): Promise<void>;
   /**
    * Run one listener by hand, as if its event had been emitted as `scope`. A listener that declares its own `scope`
    * runs as that, so leave `scope` out for it. Throws its failure, like `drain()`.
@@ -60,9 +60,9 @@ export interface TestJobs<S> {
    * Run one cron by hand, as its own scope, for the minute `at` (default: the test's now), whatever its schedule. Throws
    * its failure. `t.jobs.tick(at)` runs every cron due that minute instead.
    */
-  perform(cron: Cron, options?: { at?: Date | string; attempt?: number }): Promise<JobOutcome>;
+  perform(cron: Cron, options?: { at?: Date; attempt?: number }): Promise<JobOutcome>;
   /** Run the crons due in `at`'s minute (default: the test's now), here and now. Resolves their ids; throws a failure. */
-  tick(at?: Date | string): Promise<string[]>;
+  tick(at?: Date): Promise<string[]>;
 }
 
 export interface TestRegistry<S extends object, Mods extends Record<string, object>, Cf, Sv = unknown, E = AppError> {
@@ -168,7 +168,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
 ): TestRegistry<S, Mods, Cf, Sv, E> {
   const { options: registryOptions } = registry[INTERNAL];
   const fixed = options.now;
-  const now = typeof fixed === "function" ? fixed : fixed === undefined ? undefined : () => new Date(fixed);
+  const now = typeof fixed === "function" ? fixed : fixed === undefined ? undefined : () => new Date(fixed.getTime());
   /** While `drain()` runs a job that waited, the time it was due: what `ctx.now()` reads then. */
   let travelled: number | undefined;
   let draining = false;
@@ -288,7 +288,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
       async drain({ until } = {}) {
         const state = current();
         const start = clock().getTime();
-        const cutoff = until === undefined ? start : new Date(until).getTime();
+        const cutoff = until?.getTime() ?? start;
         if (Number.isNaN(cutoff)) throw new Error(`[logic-sdk] drain({ until }) needs a valid date (got ${String(until)}).`);
         const ordinary = new WeakMap<Delivery | CallJob, number>();
         let runs = new Map<string, { at: string | number; generation: number }>();
@@ -343,10 +343,10 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
       perform(target: Listener<any> | Cron, ...rest: any[]) {
         const state = current();
         if (target.kind === "cron") {
-          const { at, attempt } = (rest[0] ?? {}) as { at?: Date | string; attempt?: number };
+          const { at, attempt } = (rest[0] ?? {}) as { at?: Date; attempt?: number };
           const cron = state.registry.definitions.crons.find((c) => c.cron === target);
           if (!cron) throw new Error("[logic-sdk] t.jobs.perform got a cron that isn't registered: export it from its module.");
-          const when = at === undefined ? clock() : new Date(at);
+          const when = at ?? clock();
           if (Number.isNaN(when.getTime())) throw new Error(`[logic-sdk] t.jobs.perform({ at }) needs a valid date (got ${String(at)}).`);
           const [job] = state.registry[INTERNAL].due(when, cron.id);
           return settle(state, () => state.registry.jobs.run(job!, { attempt }));
@@ -360,7 +360,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
       },
       async tick(at) {
         const state = current();
-        const jobs = state.registry[INTERNAL].due(at === undefined ? clock() : new Date(at));
+        const jobs = state.registry[INTERNAL].due(at ?? clock());
         for (const job of jobs) await settle(state, () => state.registry.jobs.run(job));
         return jobs.map((job) => job.cron);
       },

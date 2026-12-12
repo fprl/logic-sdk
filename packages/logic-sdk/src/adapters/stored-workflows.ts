@@ -189,8 +189,8 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     ))!;
     return { due: Boolean(facts.due), beforeDeadline: Boolean(facts.before_deadline) };
   };
-  const later = async (tx: WorkflowClient, now: Timestamp, seconds: number) =>
-    (await one<{ at: Timestamp }>(tx, statements.addDelay, [now, String(seconds)]))!.at;
+  const later = async (tx: WorkflowClient, now: Timestamp, delay: number) =>
+    (await one<{ at: Timestamp }>(tx, statements.addDelay, [now, String(delay)]))!.at;
   const hasRoom = async (tx: WorkflowClient, key: RunKey) =>
     Number((await one<{ count: string | number }>(tx, statements.countSteps, keyOf(key)))!.count) < 1_000;
 

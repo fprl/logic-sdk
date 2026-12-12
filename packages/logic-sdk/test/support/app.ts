@@ -176,7 +176,7 @@ export function scheduleSetup(extra: FixtureOverrides = {}) {
   const book = mutation({
     input: z.object({ who: z.string(), fail: z.boolean().optional(), at: z.string().optional() }),
     async handler(ctx, { who, fail, at }) {
-      ctx.schedule(remind, { who }, at ? { at: new Date(at) } : { delay: 3600 });
+      ctx.schedule(remind, { who }, at ? { at: new Date(at) } : { delay: 3_600_000 });
       if (fail) throw ctx.error(nope);
     },
   });

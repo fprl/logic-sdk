@@ -100,7 +100,7 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
       clearInterval(timer);
       return stopAfterPublishing(error);
     }).finally(() => { extending = undefined; });
-  }, deps.lease * 1000 / 3);
+  }, deps.lease / 3);
 
   async function publish<T>(write: () => Promise<T>): Promise<T> {
     const pending = write();
@@ -216,7 +216,7 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
       return false;
     }
 
-    const validDelay = (seconds: number) => seconds >= 0 && Number.isFinite(new Date(Date.now() + seconds * 1000).getTime());
+    const validDelay = (delay: number) => delay >= 0 && Number.isFinite(new Date(Date.now() + delay).getTime());
 
     function durable(base: string, perform: (step: string) => Promise<StepResult>): Promise<unknown> {
       const occurrence = (occurrences.get(base) ?? 0) + 1;
@@ -343,7 +343,7 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
         const { at, delay } = options;
         const time = at === undefined ? { delay: delay! } : { at: new Date(at.getTime()) };
         if (time.at === undefined ? !validDelay(time.delay) : Number.isNaN(time.at.getTime()))
-          throw new Error("[logic-sdk] ctx.sleep needs an `at` date or a `delay` in seconds, 0 or more.");
+          throw new Error("[logic-sdk] ctx.sleep needs an `at` date or a `delay` in milliseconds, 0 or more.");
         return durable(base, (step) => replay(step, "sleep", () => true, async () => {
           await applyWrite(() => settleSchedule(
             (client) => store.parkSleep(client, run, step, time, clock, settlement),
@@ -357,7 +357,7 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
         if (!admit(base)) return suspended;
         const timeout = options?.timeout;
         if (timeout !== undefined && !validDelay(timeout))
-          throw new Error("[logic-sdk] ctx.wait needs a `timeout` in seconds, 0 or more.");
+          throw new Error("[logic-sdk] ctx.wait needs a `timeout` in milliseconds, 0 or more.");
         return durable(base, (step) => replay(step, "wait", (entry) => entry.wait === name, async () => {
           const result = await applyWrite(() => settleSchedule(
             (client) => store.parkWait(client, run, step, name, timeout, clock, settlement),

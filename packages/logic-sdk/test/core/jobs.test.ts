@@ -90,7 +90,7 @@ test("delay: the job says when it may run; an adapter that can't hold it (in-pro
   const happened = event({ payload: z.object({}) });
   const doIt = mutation({ async handler(ctx) { ctx.emit(happened, {}); } });
   const ran: string[] = [];
-  const later = listener({ event: () => happened, delay: 90, async handler() { ran.push("later"); } });
+  const later = listener({ event: () => happened, delay: 90_000, async handler() { ran.push("later"); } });
   const now = listener({ event: () => happened, async handler() { ran.push("now"); } });
   const jobs: Delivery[] = [];
   const make = (adapter?: JobsAdapter) =>
@@ -98,8 +98,8 @@ test("delay: the job says when it may run; an adapter that can't hold it (in-pro
   await make({ holds: true, async deliver(d) { jobs.push(...deliveriesIn(d)); } }).as({ actor: "a", locale: "es" }).run(doIt);
   expect(jobs.map((j) => [j.listener, j.runAt])).toEqual([["x.later", "2026-07-01T10:01:30.000Z"], ["x.now", undefined]]);
   // Laravel's sync queue drops the delay; running a "tomorrow" job now would be wrong, so we refuse
-  expect(() => make()).toThrow(/x\.later waits 90s, but your jobs adapter, inProcess\(\), can't hold jobs\. Use one that holds them/);
-  expect(() => make({ holds: { max: 60 }, async deliver() {} })).toThrow(/holds jobs for at most 60s\. Use one that holds them longer, or a jobs table in front of it/);
+  expect(() => make()).toThrow(/x\.later waits 90000 milliseconds, but your jobs adapter, inProcess\(\), can't hold jobs\. Use one that holds them/);
+  expect(() => make({ holds: { max: 60_000 }, async deliver() {} })).toThrow(/holds jobs for at most 60000 milliseconds\. Use one that holds them longer, or a jobs table in front of it/);
   expect(ran).toEqual([]);
 });
 

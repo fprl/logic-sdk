@@ -5,8 +5,8 @@ import * as properties from "../src/properties";
 import { scopeAs, testRegistry } from "./setup";
 
 const { t, mailer } = await testRegistry({ jobs: "manual" });
-const reminderAt = "2026-06-01T21:00:00Z";
-const expiresAt = "2026-06-02T09:00:00Z";
+const reminderAt = new Date("2026-06-01T21:00:00Z");
+const expiresAt = new Date("2026-06-02T09:00:00Z");
 
 async function requestBooking() {
   const guest = t.as(scopeAs("guest"));
@@ -23,7 +23,7 @@ test("an unpaid booking sends one reminder and releases the hold at the deadline
   const { guest, bookingId, range } = await requestBooking();
   await t.jobs.drain({ until: reminderAt });
   const run = () => t.registry.workflows.get(bookings.awaitPayment, bookingId);
-  expect(await run()).toMatchObject({ status: "waiting", waitingFor: "paid", deadline: new Date(expiresAt).toISOString() });
+  expect(await run()).toMatchObject({ status: "waiting", waitingFor: "paid", deadline: expiresAt.toISOString() });
   expect(mailer.sent.map((mail) => mail.subject)).toEqual(["Payment reminder"]);
   expect(await guest.run(availability.check, range)).toEqual({ available: false });
 

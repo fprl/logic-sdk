@@ -113,10 +113,10 @@ function scopeMatches(filter: unknown): ScopeMatch[] {
 }
 
 /**
- * Seconds to wait after a failed try: e^attempt, capped at e^10 (about 6 hours), the curve Graphile Worker uses. The
- * core's, so every adapter that backs off (the jobs table, Cloudflare's redelivery) waits the same.
+ * Milliseconds to wait after a failed try: e^attempt seconds, capped at e^10 (about 6 hours), the curve Graphile
+ * Worker uses. The core's, so every adapter that backs off (the jobs table, Cloudflare's redelivery) waits the same.
  */
-export const defaultBackoff = (attempt: number) => Math.exp(Math.min(attempt, 10));
+export const defaultBackoff = (attempt: number) => Math.exp(Math.min(attempt, 10)) * 1000;
 
 /** Where the docs list each adapter and what it can do. */
 export const ADAPTERS = "see Jobs, Adapters in the docs";
@@ -176,14 +176,14 @@ function declaredScopeOf(l: RegisteredListener, event: string, payload: unknown,
  * A try that runs past its timeout: aborts its signal (its `ctx.signal`, and no new `ctx.run` starts) and fails the try,
  * as Laravel's `$timeout` and Oban's `timeout/1` count it. JavaScript can't kill it, so what it still does is ignored.
  */
-async function stopAfter<T>(work: Promise<T>, seconds: number, stop: AbortController, why: string): Promise<T> {
+async function stopAfter<T>(work: Promise<T>, timeout: number, stop: AbortController, why: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       const error = new Error(`[logic-sdk] ${why}`);
       stop.abort(error);
       reject(error);
-    }, seconds * 1000);
+    }, timeout);
   });
   work.catch(() => {}); // it may still settle after the timeout: not this try's anymore
   try {
@@ -274,11 +274,11 @@ export function makeJobs(deps: JobsDeps) {
    * A job that waits (a listener's `delay`, `ctx.schedule`) needs an adapter that holds it: run early it'd be wrong,
    * kept in memory it'd be lost on restart. Laravel's sync queue drops the delay; we refuse instead.
    */
-  function checkHold(what: string, seconds: number) {
+  function checkHold(what: string, delay: number) {
     const { holds } = jobsAdapter;
-    if (!holds) throw new Error(`[logic-sdk] ${what} waits ${seconds}s, but ${yours} can't hold jobs. Use one that holds them (${ADAPTERS}).`);
-    if (holds !== true && seconds > holds.max)
-      throw new Error(`[logic-sdk] ${what} waits ${seconds}s; ${yours} holds jobs for at most ${holds.max}s. Use one that holds them longer, or a jobs table in front of it (${ADAPTERS}).`);
+    if (!holds) throw new Error(`[logic-sdk] ${what} waits ${delay} milliseconds, but ${yours} can't hold jobs. Use one that holds them (${ADAPTERS}).`);
+    if (holds !== true && delay > holds.max)
+      throw new Error(`[logic-sdk] ${what} waits ${delay} milliseconds; ${yours} holds jobs for at most ${holds.max} milliseconds. Use one that holds them longer, or a jobs table in front of it (${ADAPTERS}).`);
   }
   /** `attempts` above 1 need an adapter that runs a job again: ignored, a failure would just be lost. Rails' inline adapter refuses too. */
   function checkRetries(what: string, attempts: number) {
@@ -334,7 +334,7 @@ export function makeJobs(deps: JobsDeps) {
       (byEvent.get(e.name) ?? []).filter((l) => wants(l, e, parsed.get(e))).flatMap((l): Delivery[] => {
         const job = deliveryOf(l, e);
         const delay = l.listener.delay;
-        if (delay) job.runAt = new Date(Date.parse(e.occurredAt) + delay * 1000).toISOString();
+        if (delay) job.runAt = new Date(Date.parse(e.occurredAt) + delay).toISOString();
         const key = valueOf(l, "key", e, parsed.get(e));
         if (key) job.key = key;
         const scope = declaredScopeOf(l, e.name, parsed.get(e), storedScope);
@@ -498,7 +498,7 @@ export function makeJobs(deps: JobsDeps) {
         const ctxEvent: ListenerEvent = { id: envelope.id, name: envelope.name, payload, occurredAt: envelope.occurredAt, attempt };
         return l.listener.handler({ ...handlerCtx(scope, envelope.depth, l.id, queued, stop?.signal), event: ctxEvent } as never, payload); // SAFETY: as in registry.ts's invoke: the ctx was built for a listener
       });
-      await (timeout && stop ? stopAfter(handled, timeout, stop, `${l.id} ran past its timeout of ${timeout}s, so this try was stopped.`) : handled);
+      await (timeout && stop ? stopAfter(handled, timeout, stop, `${l.id} ran past its timeout of ${timeout} milliseconds, so this try was stopped.`) : handled);
       return "done";
     });
   }
