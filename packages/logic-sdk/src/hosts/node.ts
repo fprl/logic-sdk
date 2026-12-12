@@ -84,7 +84,7 @@ export function work(registry: { jobs: Pick<Jobs, "tick" | "sweep" | "attach"> }
         onError(error);
         wait = Math.min(wait * 2, MAX_WAIT);
       }
-      await sleep(wait);
+      if (!stopping) await sleep(wait);
     }
   }
 

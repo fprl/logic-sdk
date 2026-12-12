@@ -185,15 +185,6 @@ test("phase 2: workflow-only sweeps and drains reach execution when a run is due
       "insert into logic_workflow_runs (workflow, run_id, status, scope, depth, available_at, created_at) values ('app.ready', ?, 'waiting', '{}', 1, ?, 0) returning run_id",
       [id, availableAt],
     );
-  const reachedExecution = async (execute: () => Promise<unknown>) => {
-    try {
-      await execute();
-    } catch (failure) {
-      expect(failure).toMatchObject({ message: "[logic-sdk] workflows: not implemented" });
-      return;
-    }
-    expect(turns).toBeGreaterThan(0);
-  };
   try {
     const registry = createRegistry({
       modules: { app: { ready } }, database: { adapter: database },
@@ -201,7 +192,8 @@ test("phase 2: workflow-only sweeps and drains reach execution when a run is due
     });
     await insert(database.db, instant, "sweep");
     expect(await registry.jobs.sweep({ queues: ["urgent"] })).toEqual({ done: 0, failed: 0, discarded: 0, retrying: 0 });
-    await reachedExecution(() => registry.jobs.sweep());
+    expect(await registry.jobs.sweep()).toEqual({ done: 1, failed: 0, discarded: 0, retrying: 0 });
+    expect(turns).toBe(1);
     turns = 0;
 
     const t = createTestRegistry(registry, { jobs: "manual", now: new Date(0) });
@@ -210,7 +202,8 @@ test("phase 2: workflow-only sweeps and drains reach execution when a run is due
       await insert(t.db, 2 * instant, "drain");
       await t.jobs.drain();
       expect(turns).toBe(0);
-      await reachedExecution(() => t.jobs.drain({ until: new Date(2 * instant) }));
+      await t.jobs.drain({ until: new Date(2 * instant) });
+      expect(turns).toBe(1);
     } finally {
       await t.rollback();
     }

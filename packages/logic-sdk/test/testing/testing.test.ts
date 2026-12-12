@@ -67,6 +67,16 @@ test("testing: a listener failure from a call through t.registry fails the test 
   await expect(t.rollback()).rejects.toThrow("listener exploded");
 });
 
+test("testing: an unrelated rejected call does not clear a prior inline failure", async () => {
+  const { registry } = setup();
+  const t = createTestRegistry(registry);
+  const scope = { actor: "a", locale: "es" };
+  await t.begin();
+  await t.registry.as(scope).run(items.add, { name: "listener-fails" });
+  await expect(t.as(scope).run(items.add, { name: "boom" })).rejects.toMatchObject({ code: "items.boom" });
+  await expect(t.rollback()).rejects.toThrow("listener exploded");
+});
+
 test("testing: perform runs one listener by hand, as a scope; drain and perform throw its failure", async () => {
   const { registry, services } = setup();
   const t = createTestRegistry(registry, { jobs: "manual", services });

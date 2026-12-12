@@ -135,6 +135,163 @@ for (const [name, microseconds, expected, stepStatus] of [
   });
 }
 
+pgRace("workflow ordering and timestamps survive a DST fold and a non-ISO DateStyle", async (db) => {
+  const { database, close } = db.connect();
+  const { query } = workflowDb(database, "postgres");
+  try {
+    await query("set time zone 'America/New_York'");
+    await query(`insert into logic_workflow_runs (workflow,run_id,status,scope,depth,created_at,available_at) values
+      ('approvals.wf','older','waiting','{}',1,'2026-11-01T04:00Z','2026-11-01T05:55Z'),
+      ('approvals.wf','newer','waiting','{}',1,'2026-11-01T04:00Z','2026-11-01T06:05Z')`);
+    const store = workflowStore(database, databaseQueue().workflows);
+    const clock = () => Date.parse("2026-11-01T07:00Z");
+    const claim = await database.transaction((db) => store.claim({ db }, undefined, clock));
+    expect(claim).toMatchObject({ runId: "older" });
+    if (!claim) throw new Error("workflow was not claimed");
+    await query("set datestyle to 'SQL, DMY'");
+    expect(await database.transaction((db) => store.loadReplay({ db }, claim))).toMatchObject({ createdAt: "2026-11-01T04:00:00.000Z" });
+    expect(await database.transaction((db) => store.get({ db }, claim))).toMatchObject({ createdAt: "2026-11-01T04:00:00.000Z" });
+  } finally {
+    await close();
+  }
+});
+
+pgRace("a blocked completion samples the clock after obtaining the receipt lock", async (db) => {
+  const holder = db.connect();
+  const worker = db.connect();
+  const env = workflowDb(holder.database, "postgres");
+  try {
+    const pid = (await workflowDb(worker.database, "postgres").query("select pg_backend_pid() as pid"))[0]?.pid;
+    const run = { workflow: "approvals.wf", runId: "x", receipt: "receipt" };
+    await env.query(`insert into logic_workflow_runs
+      (workflow,run_id,status,scope,depth,created_at,claimed_at,available_at,receipt)
+      values ($1,$2,'running','{}',1,${env.time(3)},${env.time(3)},${env.time(3)},$4)`,
+      [run.workflow, run.runId, +at(0), run.receipt]);
+    const store = workflowStore(worker.database, databaseQueue().workflows);
+    let now = +at(0);
+    const samples: number[] = [];
+    const clock = () => { samples.push(now); return now; };
+    let completion: ReturnType<typeof store.complete> | undefined;
+    await holder.database.transaction(async (tx) => {
+      await env.query("select run_id from logic_workflow_runs where run_id = $1 for update", [run.runId], tx);
+      completion = worker.database.transaction((db) => store.complete({ db }, run, { output: undefined }, clock));
+      void completion.catch(() => {});
+      let blocked = false;
+      for (let i = 0; i < 100 && !blocked; i++) {
+        const [row] = await env.query("select cardinality(pg_blocking_pids($1)) as count", [pid], tx);
+        blocked = Number(row?.count) > 0;
+      }
+      expect(blocked).toBe(true);
+      now = +at(2);
+    });
+    expect(await completion).toBe(true);
+    expect(samples).toEqual([+at(2)]);
+    expect(await store.get({ db: worker.database.db }, run)).toMatchObject({ finishedAt: at(2).toISOString() });
+  } finally {
+    await Promise.all([holder.close(), worker.close()]);
+  }
+});
+
+pgRace("a renewal that sees a released receipt waits for the failure acknowledgement", async (db) => {
+  const { database, close } = db.connect();
+  const { query } = workflowDb(database, "postgres");
+  const committed = Promise.withResolvers<void>();
+  const acknowledge = Promise.withResolvers<void>();
+  const lostRenewal = Promise.withResolvers<void>();
+  const terminals = new Set<unknown>();
+  const losses = new Set<unknown>();
+  const reports: { message: string; outcome: string | undefined }[] = [];
+  const adapter = outbox(dropSignals(), { lease: 0.03 });
+  const statements = adapter.workflows!.statements;
+  const read = define.query({ async handler() { throw new Error("replacement ran"); } });
+  const wf = workflow({ async handler(ctx) { await ctx.run(read); } });
+  const registry = workflowApp({
+    ...database,
+    async query(client, text, params) {
+      const rows = await database.query(client, text, params);
+      if (text === statements.fail && rows.length) terminals.add(client);
+      if (text === statements.extend && !rows.length) losses.add(client);
+      return rows;
+    },
+    async transaction(run) {
+      let terminal = false;
+      let lost = false;
+      const result = await database.transaction(async (client) => {
+        const value = await run(client);
+        terminal = terminals.delete(client);
+        lost = losses.delete(client);
+        return value;
+      });
+      if (terminal) {
+        committed.resolve();
+        await acknowledge.promise;
+      }
+      if (lost) lostRenewal.resolve();
+      return result;
+    },
+  }, adapter, { approvals: { wf, read } }, {
+    onError(error, info) { reports.push({ message: (error as Error).message, outcome: info.outcome }); },
+  });
+  try {
+    await query(`insert into logic_workflow_runs (workflow,run_id,status,scope,depth,available_at,created_at)
+      values ('approvals.wf','x','waiting','{}',1,'2026-01-01T00:00Z','2026-01-01T00:00Z')`);
+    await query(`insert into logic_workflow_steps
+      (workflow,run_id,step,kind,fn,status,attempts,max_attempts,step_id,reservation_receipt,created_at)
+      values ('approvals.wf','x','charge#1','action','approvals.charge','in_flight',1,2,'old-key','interrupted','2026-01-01T00:00Z')`);
+    let returned = false;
+    const turning = registry.jobs.run({ kind: "workflow", id: "wake", workflow: "approvals.wf", runId: "x", queue: "default", attempts: 1 })
+      .then((outcome) => { returned = true; return outcome; });
+    try {
+      await Promise.race([committed.promise, turning]);
+      expect(await registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "failed", error: { reason: "unknownOutcome" } });
+      await Promise.race([lostRenewal.promise, turning]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(returned).toBe(false);
+    } finally {
+      acknowledge.resolve();
+      await turning;
+    }
+    expect(reports).toEqual([{ message: "The outcome of action charge#1 is unknown.", outcome: "failed" }]);
+  } finally {
+    await close();
+  }
+});
+
+pgRace("a caught workflow deadlock survives the transaction aborted error and retries", async (db) => {
+  const connection = db.connect();
+  const env = workflowDb(connection.database, "postgres");
+  let injected = false;
+  let attempts = 0;
+  try {
+    const wf = workflow({ async handler() {} });
+    const start = mutation({ async handler(ctx) {
+      attempts++;
+      try {
+        await ctx.start(wf, undefined, { runId: "once" });
+      } catch {
+        // The next write will report only the aborted transaction.
+      }
+      await env.effect("once", ctx.db);
+    } });
+    const app = workflowApp({
+      ...connection.database,
+      query(client, statement, params) {
+        if (!injected && /insert into logic_workflow_runs/i.test(statement)) {
+          injected = true;
+          return connection.database.query(client, `DO $$ BEGIN RAISE EXCEPTION USING ERRCODE = '40P01', MESSAGE = 'fixture deadlock'; END $$`, []);
+        }
+        return connection.database.query(client, statement, params);
+      },
+    }, outbox(dropSignals()), { approvals: { wf, start } });
+    await app.as(scope).run(start);
+    expect(attempts).toBe(2);
+    expect(await env.effects()).toEqual(["once"]);
+    expect(await app.workflows.get(wf, { runId: "once" })).toMatchObject({ status: "waiting" });
+  } finally {
+    await connection.close();
+  }
+});
+
 pgRace("several sweepers recover every third interrupted claim beside resumes, cancels and ordinary jobs", async (db) => {
   const connections = Array.from({ length: 6 }, () => db.connect());
   const control = connections[0]!.database;
@@ -210,13 +367,17 @@ pgRace("several sweepers recover every third interrupted claim beside resumes, c
     }
     const runs = await Promise.all(ids.map((id) => controlApp.workflows.get(wf, { runId: id })));
     expect(runs.map((run) => run?.status)).toEqual(ids.map((_, index) => index % 2 === 0 ? "cancelled" : "done"));
-    expect(await env.effects()).toEqual(ids);
+    const effects = await env.effects();
+    const duplicates = effects.length - new Set(effects).size;
+    expect(effects).toEqual(ids);
+    expect(duplicates).toBe(0);
     expect(interrupts).toBeGreaterThan(0);
     expect(interrupts).toBe(Math.floor(claimed / 3));
     expect(ordinary.filter((value) => value.startsWith("key:"))).toEqual(["key:one", "key:two", "key:three"]);
     expect(ordinary.filter((value) => value.startsWith("unique:"))).toEqual(["unique:one"]);
     expect(ordinary.filter((value) => value === "replaced")).toHaveLength(1);
     expect(await env.jobRows()).toEqual([]);
+    console.info(`workflow race: ${runs.length} runs, ${interrupts} kills, ${sweepers.length} sweepers, ${duplicates} duplicates (${claimed} claims)`);
   } finally {
     await Promise.all(connections.map((connection) => connection.close()));
   }

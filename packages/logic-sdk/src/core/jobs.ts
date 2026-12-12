@@ -1,4 +1,4 @@
-import { workflowsNotImplemented } from "./workflows.ts";
+import type { WorkflowClaim, WorkflowSweep } from "./workflows.ts";
 import { AppError, CaughtNestedFailure, describeIssues, StalePayload } from "./errors.ts";
 import { isDue, parseSchedule } from "./schedule.ts";
 import type {
@@ -206,8 +206,8 @@ export interface JobsDeps {
   storedScope(scope: object, what: string): object;
   /** `jobs.failed`: where failed jobs are kept when the adapter keeps none. */
   failedStore: FailedJobs | undefined;
-  hasDueWorkflows?(): Promise<boolean>;
-  runWorkflow(job: WorkflowJob, queued?: Job[]): Promise<WorkflowFailure | undefined>;
+  claimNext?: WorkflowSweep["claimNext"];
+  runWorkflow(job: WorkflowJob, queued?: Job[], claim?: WorkflowClaim): Promise<WorkflowFailure | undefined>;
   maxEventDepth: number;
   /** `jobs.queues`: the queues besides `"default"`. */
   queues: readonly string[];
@@ -370,6 +370,20 @@ export function makeJobs(deps: JobsDeps) {
     return loaded;
   }
 
+  async function workflowOutcome(job: WorkflowJob, queued?: Job[], claim?: WorkflowClaim): Promise<"done" | "failed"> {
+    const info = infoOf(job);
+    try {
+      const failure = await deps.runWorkflow(job, queued, claim);
+      if (failure) {
+        report(new Error(failure.message), { ...info, outcome: "failed" });
+        return "failed";
+      }
+    } catch (error) {
+      report(error, info);
+    }
+    return "done";
+  }
+
   /**
    * Run one job: a listener's share of an event, a cron's run, or a scheduled call. Reports every failure; throws only when a retry might
    * help and there are tries left. `fail` keeps a job that failed for good. The jobs it queues land in `queued`, for
@@ -377,13 +391,7 @@ export function makeJobs(deps: JobsDeps) {
    */
   async function runJob(job: Job, { attempt = 1, fail }: RunJobOptions = {}, queued?: Job[]): Promise<JobOutcome> {
     if (job.kind === "workflow") {
-      const info = infoOf(job);
-      try {
-        const failure = await deps.runWorkflow(job, queued);
-        if (failure) report(new Error(failure.message), { ...info, outcome: "failed" });
-      } catch (error) {
-        report(error, info);
-      }
+      await workflowOutcome(job, queued);
       return "done";
     }
     const info = infoOf(job, attempt);
@@ -503,6 +511,14 @@ export function makeJobs(deps: JobsDeps) {
       return runJob(job, { ...options, fail: options?.fail ?? (failedStore && ((error) => failedStore.fail(job, error))) }, queued);
     },
     report: (e, job, attempt) => report(e, infoOf(job, attempt)),
+    ...(deps.claimNext && {
+      workflowSweep: {
+        claimNext: deps.claimNext,
+        run: (claim) => workflowOutcome({
+          kind: "workflow", id: crypto.randomUUID(), workflow: claim.workflow, runId: claim.runId, queue: "default", attempts: 1,
+        }, queued, claim),
+      },
+    }),
   });
 
   /**
@@ -556,9 +572,6 @@ export function makeJobs(deps: JobsDeps) {
       const queued: Job[] = [];
       const result = (await jobsAdapter.sweep?.(runnerInto(queued), options)) ?? { done: 0, failed: 0, discarded: 0, retrying: 0 };
       await deliver(queued);
-      const used = result.done + result.failed + result.discarded + result.retrying;
-      if (deps.hasDueWorkflows && used < (options?.limit ?? 100) &&
-          (!options?.queues?.length || options.queues.includes("default")) && await deps.hasDueWorkflows()) return workflowsNotImplemented();
       return result;
     },
     attach(worker) {

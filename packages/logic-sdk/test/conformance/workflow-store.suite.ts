@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test";
-import { workflowStore, type FunctionStep, type WorkflowClient, type WorkflowMutationTransaction, type WorkflowStore } from "../../src/adapters/stored-workflows.ts";
+import type { DatabaseSync } from "node:sqlite";
+import { workflowStore, type FunctionStep, type WorkflowClient, type WorkflowMutationTransaction, type WorkflowStore, type OwnedRun } from "../../src/adapters/stored-workflows.ts";
 import type { WorkflowRunStatus } from "../../src/index.ts";
 import { at, epoch, scope, withWorkflows, workflowTest, type WorkflowTarget } from "../support/workflows.ts";
 
@@ -87,12 +88,12 @@ const operations = {
   retry: (store, tx) => store.retry(tx, key, clock),
   cancel: (store, tx) => store.cancel(tx, key, clock),
   resume: (store, tx) => store.resume(tx, key, "decision", response, clock),
-  start: (store, tx) => store.start(tx, key, start, clock),
+  start: (store, tx) => store.start(tx, key, { ...start, input: JSON.stringify(start.input), scope: JSON.stringify(start.scope) }, clock),
   extend: (store, tx) => store.extend(tx, owner, clock),
   reserve: (store, tx) => store.reserveAction(tx, owner, action, clock),
   record: (store, tx) => store.recordStep(tx, owner, step, { result: false }, clock),
   backoff: (store, tx) => store.backoff(tx, owner, step, { name: "Error", message: "offline" }, clock),
-  prune: (store, tx) => store.prune(tx, at(1)),
+  prune: (store, tx) => store.prune(tx, +at(1)),
 } satisfies Record<string, Apply>;
 
 const expected = {
@@ -222,15 +223,42 @@ export function workflowStoreSuite(name: string, target: WorkflowTarget) {
     matrixTest("conflicting raw input leaves the existing run unchanged", async (env, run) => {
       await seed(env, "waiting");
       const before = await snapshot(env);
-      await expect(run((store, tx) => store.start(tx, key, { ...start, input: "changed" }, clock)))
+      await expect(run((store, tx) => store.start(tx, key, { ...start, scope: JSON.stringify(start.scope), input: JSON.stringify("changed") }, clock)))
         .rejects.toMatchObject({ code: "approvals.ask.differentInput", kind: "rejected" });
       expect(await snapshot(env)).toEqual(before);
     });
 
+    matrixTest("a 2.007 second wait treats its exact millisecond deadline as expired", async (env, run) => {
+      await seed(env, "running");
+      expect(await run((store, tx) => store.parkWait(tx, owner, "decision#1", "decision", 2.007, clock))).toBe("parked");
+      expect(await run((store, tx) => store.get(tx, key))).toMatchObject({ deadline: at(2.007).toISOString() });
+      expect(await run((store, tx) => store.resume(tx, key, "decision", response, () => now + 2007))).toBe("kept");
+    });
+
+    if (target.dialect === "sqlite") {
+      matrixTest("cancel and prune work with SQLite readers that require result columns", async (env) => {
+        await seed(env, "waiting", { wait: true, inbox: true });
+        const sql = {
+          ...env.database,
+          query: (client: unknown, text: string, params: unknown[]) => {
+            const raw = (client as { $client: DatabaseSync }).$client;
+            if (!raw.prepare(text).columns().length) throw new Error("This statement does not return data");
+            return env.database.query(client, text, params);
+          },
+        };
+        const store = workflowStore(sql, target.databaseQueue().workflows);
+        await sql.transaction(async (db) => {
+          expect(await store.cancel({ db }, key, clock)).toBe(true);
+          expect(await store.prune({ db }, +at(1))).toBe(1);
+        });
+        expect(await snapshot(env)).toEqual({ run: undefined, inbox: [], steps: [] });
+      });
+    }
+
     matrixTest("the prune cutoff is strict", async (env, run) => {
       await seed(env, "done");
       const before = await snapshot(env);
-      expect(await run((store, tx) => store.prune(tx, at(0)))).toBe(0);
+      expect(await run((store, tx) => store.prune(tx, +at(0)))).toBe(0);
       expect(await snapshot(env)).toEqual(before);
     });
 
@@ -281,25 +309,34 @@ export function workflowStoreSuite(name: string, target: WorkflowTarget) {
       });
     }
 
-    matrixTest("action reservation at exhausted budget leaves the provider key and attempts unchanged", async (env, run) => {
+    matrixTest("a takeover cannot settle another receipt's reservation or dispatch unrelated work", async (env, run) => {
       await seed(env, "running");
       const once = { ...action, maxAttempts: 1 };
       expect(await run((store, tx) => store.reserveAction(tx, owner, once, clock))).toMatchObject({ stepId: expect.any(String) });
+      const next = await run(operations.claim) as OwnedRun;
       const before = await snapshot(env);
-      expect(await run((store, tx) => store.reserveAction(tx, owner, once, clock, 1))).toBe("rejected");
+      expect(next.receipt).not.toBe(owner.receipt);
+      expect(await run((store, tx) => store.recordStep(tx, next, { ...once, reservationAttempt: 1 }, { result: "forged" }, clock))).toBe("rejected");
+      const claimedState = { misuse: false, unresolvedAction: action.step };
+      expect(await run((store, tx) => store.recordStep(tx, next, step, { result: "unrelated" }, clock, claimedState))).toBe("rejected");
+      expect(await run((store, tx) => store.reserveAction(tx, next, { ...action, step: "other#1" }, clock))).toBe("rejected");
+      expect(await run((store, tx) => store.reserveAction(tx, next, once, clock, 1))).toBe("rejected");
       expect(await snapshot(env)).toEqual(before);
     });
 
     matrixTest("an unresolved action with remaining budget keeps its key but rejects changed identity", async (env, run) => {
       await seed(env, "running");
       const first = await run((store, tx) => store.reserveAction(tx, owner, action, clock)) as { stepId: string; attempt: number };
+      expect(await run((store, tx) => store.reserveAction(tx, owner, action, clock, first.attempt))).toBe("rejected");
+      const next = await run(operations.claim) as OwnedRun;
       const before = await snapshot(env);
-      expect(await run((store, tx) => store.reserveAction(tx, owner, { ...action, inputHash: "changed" }, clock, first.attempt))).toBe("rejected");
+      expect(await run((store, tx) => store.reserveAction(tx, next, { ...action, inputHash: "changed" }, clock, first.attempt))).toBe("rejected");
       expect(await snapshot(env)).toEqual(before);
       expect(await run((store, tx) =>
-        store.reserveAction(tx, owner, { ...action, inputHash: "changed", unstableInput: true }, clock, first.attempt),
+        store.reserveAction(tx, next, { ...action, inputHash: "changed", unstableInput: true }, clock, first.attempt),
       )).toEqual({ stepId: first.stepId, attempt: 2 });
-      expect((await snapshot(env)).steps[0]).toMatchObject({ status: "in_flight", attempts: 2, max_attempts: 2, input_hash: action.inputHash });
+      expect((await snapshot(env)).steps[0]).toMatchObject({ status: "in_flight", attempts: 2, input_hash: action.inputHash });
+      expect(await run((store, tx) => store.recordStep(tx, next, { ...action, reservationAttempt: 2 }, { result: "real" }, clock))).toBe(true);
     });
 
     matrixTest("the last admitted try can settle only once and only under its reservation", async (env, run) => {
@@ -379,7 +416,7 @@ export function workflowStoreSuite(name: string, target: WorkflowTarget) {
         const after = await snapshot(env);
         checkStatus(after.run, "waiting");
         expect(after.steps).toEqual(before.steps.map((entry) => entry.step === target.step ? {
-          ...entry, attempts: 0, error: null, finished_at: null,
+          ...entry, attempts: 0, error: null, finished_at: null, reservation_receipt: null,
           status: kind === "terminalError" ? "retry" : "in_flight",
         } : entry));
         expect(after.inbox).toEqual(before.inbox);

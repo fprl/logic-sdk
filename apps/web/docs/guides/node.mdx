@@ -3,7 +3,7 @@ title: Node workers
 description: Run due jobs and tick crons in a long-running Node or Bun process.
 ---
 
-`work(registry)` polls the jobs table and ticks crons on the minute.
+`work(registry)` runs due jobs and workflow turns, and ticks crons on the minute.
 
 <Steps>
 <Step title="Set up the database queue">
@@ -40,6 +40,7 @@ process.on("SIGTERM", async () => {
 - **Slots.** `concurrency` defaults to 1. Give the pool `concurrency + 1` connections for job work and lease renewal.
 - **Polling.** An idle slot waits `pollEvery` seconds, default 2. A local commit wakes it. When a sweep throws, the slot doubles the wait, up to 30 seconds, and calls the worker's `onError`.
 - **Queues.** List `queues` in priority order to dedicate a process to selected queues. Omit the list to run all queues.
+- **Workflows.** Keep a worker polling `"default"` so sleeping runs, wait deadlines, retry backoff, lost wakes, and expired leases are picked up.
 - **Ticks.** The worker starts them every minute. It reports and skips the next minute when ten ticks remain in progress.
 - **Shutdown.** `stop()` waits for running jobs and ticks. Its default timeout is 30 seconds.
 

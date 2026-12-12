@@ -1,9 +1,10 @@
 import { describe, expect } from "bun:test";
 import { z } from "zod";
-import { type WorkflowDef } from "../../src/index.ts";
-import { at, define, inTest, payload, scope, withWorkflows, workflowTest, type AppOptions, type WorkflowTarget } from "../support/workflows.ts";
+import { AppError, type WorkflowDef } from "../../src/index.ts";
+import { createTestRegistry } from "../../src/testing.ts";
+import { at, define, dropSignals, inTest, payload, scope, withWorkflows, workflowApp, workflowTest, type AppOptions, type WorkflowTarget } from "../support/workflows.ts";
 
-const { workflow, mutation, action, query, error } = define;
+const { workflow, mutation, action, query, error, event, listener } = define;
 
 function launch<O>(wf: WorkflowDef<undefined, O>) {
   return mutation({
@@ -207,21 +208,20 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
     });
 
     // https://github.com/laravel/go-framework/blob/dd3169b0f6b76af4b5de96b4a7ca2f7c3ba928a8/workflows_test.go#L345-L363
-    check("rejects undeclared wait names and invalid values before changing an open wait", async ({ app }) => {
+    check("rejects invalid values before changing an open wait", async ({ app }) => {
       const wf = workflow({ waits: { decision: payload }, async handler(ctx) { return ctx.wait("decision"); } });
       const start = launch(wf);
       const send = resume(wf);
-      const invalid = mutation({ input: z.boolean(), async handler(ctx, changeName) {
-        return ctx.resume(wf, changeName ? { value: "valid" } : ({ value: 3 } as never), {
-          runId: "x", wait: changeName ? ("unknown" as never) : "decision",
-        });
+      class Answer { value = "valid"; }
+      const invalid = mutation({ input: z.boolean(), async handler(ctx, classValue) {
+        return ctx.resume(wf, classValue ? new Answer() : ({ value: 3 } as never), { runId: "x", wait: "decision" });
       } });
       await inTest(app({ approvals: { wf, start, send, invalid } }), async (t) => {
         const caller = t.as(scope);
         await caller.run(start);
         await t.jobs.drain();
         const before = await t.registry.workflows.get(wf, { runId: "x" });
-        await expect(caller.run(invalid, true)).rejects.toThrow(/wait/i);
+        await expect(caller.run(invalid, true)).rejects.toThrow(/plain data.*Answer/i);
         await expect(caller.run(invalid, false)).rejects.toThrow(/value|input|payload/i);
         expect(await t.registry.workflows.get(wf, { runId: "x" })).toEqual(before);
         expect(await caller.run(send, { value: "valid" })).toBe("resumed");
@@ -544,6 +544,176 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       });
     });
 
+    check("a recovered action uses the input waiver supplied when ctx.run was called", async ({ app, query: sql, param, time }) => {
+      const providerKeys: (string | undefined)[] = [];
+      const charge = action({ input: z.string(), async handler(ctx) { providerKeys.push(ctx.stepId); } });
+      const wf = workflow({ async handler(ctx) {
+        const options: { unstableInput?: true } = {};
+        const pending = ctx.run(charge, "changed", options);
+        options.unstableInput = true;
+        await pending;
+      } });
+      const start = launch(wf);
+      await inTest(app({ approvals: { wf, start, charge } }), async (t) => {
+        await t.as(scope).run(start);
+        await sql(`update logic_workflow_runs set status = 'running', receipt = 'interrupted', claimed_at = ${time(1)} where run_id = 'x'`, [+at(-1)], t.db);
+        await sql(`insert into logic_workflow_steps
+          (workflow,run_id,step,kind,fn,status,attempts,max_attempts,step_id,reservation_receipt,input_hash,created_at)
+          values ('approvals.wf','x','approvals.charge#1','action','approvals.charge','in_flight',1,2,'old-key','interrupted',${param(1)},${time(2)})`,
+          [JSON.stringify("original"), +at(-1)], t.db);
+        await expect(t.jobs.drain()).rejects.toThrow(/charge#1.*unknown/);
+        expect(providerKeys).toEqual([]);
+        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "failed", error: { reason: "unknownOutcome" } });
+      });
+    });
+
+    check("a throwing listener filter rolls back a mutation step and records its failure", async ({ app, effect, effects, query: sql }) => {
+      const changed = event({ payload });
+      const filtered = listener({
+        event: () => changed,
+        when() { throw new Error("listener filter failed"); },
+        async handler() {},
+      });
+      const write = mutation({ async handler(ctx) {
+        await effect("rolled back", ctx.db);
+        ctx.emit(changed, { value: "change" });
+      } });
+      const wf = workflow({ async handler(ctx) { await ctx.run(write); } });
+      const start = launch(wf);
+      await inTest(app({ approvals: { wf, start, write, changed, filtered } }), async (t) => {
+        await t.as(scope).run(start);
+        await expect(t.jobs.drain()).rejects.toThrow("listener filter failed");
+        expect(await effects(t.db)).toEqual([]);
+        expect(await sql("select step, status from logic_workflow_steps", [], t.db)).toEqual([
+          { step: "approvals.write#1", status: "error" },
+        ]);
+        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({
+          status: "failed", error: { reason: "threw", step: "approvals.write#1" },
+        });
+      });
+    });
+
+    check("an unregistered concurrent call latches misuse before registration can throw", async ({ app }) => {
+      const registered = query({ async handler() { return true; } });
+      const privateQuery = query({ async handler() { throw new Error("private query ran"); } });
+      const wf = workflow({ async handler(ctx) {
+        const pending = ctx.run(registered);
+        try { void ctx.run(privateQuery); } catch {}
+        return pending;
+      } });
+      const start = launch(wf);
+      await inTest(app({ approvals: { wf, start, registered } }), async (t) => {
+        await t.as(scope).run(start);
+        await expect(t.jobs.drain()).rejects.toThrow(/await each durable call/i);
+        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "failed", error: { reason: "misuse" } });
+      });
+    });
+
+    check("a pathless validation issue keeps its AppError through the journal", async ({ app }) => {
+      const rejected = query({
+        input: { "~standard": { version: 1, vendor: "test", validate: () => ({ issues: [{ message: "root issue" }] }) } },
+        async handler() { throw new Error("validation did not run"); },
+      });
+      const wf = workflow({ async handler(ctx) {
+        try { await ctx.run(rejected); } catch (error) {
+          if (!(error instanceof AppError)) throw error;
+          await ctx.sleep({ delay: 0 });
+          return { code: error.code, details: error.details };
+        }
+      } });
+      const start = launch(wf);
+      await inTest(app({ approvals: { wf, start, rejected } }), async (t) => {
+        await t.as(scope).run(start);
+        await t.jobs.drain();
+        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({
+          status: "done", output: { code: "approvals.rejected.invalidInput", details: { issues: [{ message: "root issue" }] } },
+        });
+      });
+    });
+
+    check("an exhausted query checks ownership before dispatch and reads its entry once at settlement", async ({ database }) => {
+      const reads: string[] = [];
+      let readsAtDispatch: string[] = [];
+      const adapter = target.outbox(dropSignals());
+      const statements = adapter.workflows!.statements;
+      const read = query({ async handler() {
+        readsAtDispatch = [...reads];
+        throw new Error("query failed");
+      } });
+      const wf = workflow({ async handler(ctx) { await ctx.run(read); } });
+      const start = launch(wf);
+      const registry = workflowApp({
+        ...database,
+        query(client, text, params) {
+          if (text === statements.lockOwnedRun) reads.push("owner");
+          if (text === statements.getStep) reads.push("entry");
+          return database.query(client, text, params);
+        },
+      }, adapter, { approvals: { wf, start, read } }, { onError() {} });
+      await registry.as(scope).run(start);
+      await registry.jobs.run({ kind: "workflow", id: "wake", workflow: "approvals.wf", runId: "x", queue: "default", attempts: 1 });
+      expect(readsAtDispatch).toEqual(["owner"]);
+      expect(reads.filter((read) => read === "entry")).toEqual(["entry"]);
+      expect(await registry.workflows.get(wf, { runId: "x" })).toMatchObject({
+        status: "failed", error: { reason: "threw", message: "query failed", step: "approvals.read#1" },
+      });
+    });
+
+    check("a rolled-back self-cancellation leaves the next mutation attempt free to cancel", async ({ app, effect, effects }) => {
+      const cancelled: boolean[] = [];
+      const wf = workflow({ async handler(ctx) {
+        await ctx.run(write, ctx.workflow.runId, { attempts: 2 });
+        throw new Error("continued after cancellation");
+      } });
+      const write = mutation({ input: z.string(), async handler(ctx, runId) {
+        cancelled.push(await ctx.cancel(wf, { runId }));
+        await effect("cancelled", ctx.db);
+        if (cancelled.length === 1) throw new Error("roll back the first cancellation");
+      } });
+      const start = launch(wf);
+      const registry = app({ approvals: { wf, start, write } }, { adapter: target.databaseQueue({ backoff: () => 1 }) });
+      await inTest(registry, async (t) => {
+        await t.as(scope).run(start);
+        await t.jobs.drain();
+        expect(cancelled).toEqual([true]);
+        expect(await effects(t.db)).toEqual([]);
+        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "waiting" });
+        await t.jobs.drain({ until: at(1) });
+        expect(cancelled).toEqual([true, true]);
+        expect(await effects(t.db)).toEqual(["cancelled"]);
+        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "cancelled" });
+      });
+    });
+
+    check("an unfrozen drain runs newly scheduled immediate jobs and zero sleeps at its cutoff", async ({ app }) => {
+      const seen: number[] = [];
+      const ordinary = action({ async handler(ctx) { seen.push(+ctx.now()); } });
+      const schedule = mutation({ async handler(ctx) {
+        seen.push(+ctx.now());
+        ctx.schedule(ordinary, undefined, { delay: 0 });
+      } });
+      const wf = workflow({ async handler(ctx) {
+        await ctx.run(schedule);
+        await ctx.sleep({ delay: 0 });
+        return "complete";
+      } });
+      const start = launch(wf);
+      let now = +at(0);
+      const t = createTestRegistry(app({ approvals: { wf, start, schedule, ordinary } }), {
+        jobs: "manual", now: () => new Date(++now),
+      });
+      await t.begin();
+      try {
+        await t.as(scope).run(start);
+        await t.jobs.drain();
+        expect(seen).toEqual([now, now]);
+        expect(t.jobs.scheduled).toEqual([]);
+        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: "complete" });
+      } finally {
+        await t.rollback();
+      }
+    });
+
     check("pruning and reusing a run ID gives its action a fresh provider key", async ({ app }) => {
       const remote = action({ async handler(ctx) { return ctx.stepId; } });
       const wf = workflow({ async handler(ctx) { return ctx.run(remote); } });
@@ -590,6 +760,38 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ error: { reason: "misuse" } });
       });
     });
+
+    for (const kind of ["sleep", "backoff"] as const) {
+      check(`misuse latched during the ${kind} deadline calculation rolls back the release`, async ({ database, query: sql }) => {
+        const entered = Promise.withResolvers<void>();
+        const released = Promise.withResolvers<void>();
+        const duration = target.databaseQueue().workflows.statements.addDelay;
+        const broken = action({ async handler() { throw new Error("try again"); } });
+        const wf = workflow({ async handler(ctx) {
+          const pending = kind === "sleep" ? ctx.sleep({ delay: 2 }) : ctx.run(broken, undefined, { attempts: 2 });
+          await entered.promise;
+          void ctx.sleep({ delay: 1 });
+          released.resolve();
+          await pending;
+        } });
+        const start = launch(wf);
+        const app = workflowApp({
+          ...database,
+          async query(client, statement, params) {
+            if (statement === duration && params[1] === "2") {
+              entered.resolve();
+              await released.promise;
+            }
+            return database.query(client, statement, params);
+          },
+        }, target.outbox(dropSignals(), { backoff: () => 2 }), { approvals: { wf, start, broken } }, { onError() {} });
+        await app.as(scope).run(start);
+        await app.jobs.run({ kind: "workflow", id: "wake", workflow: "approvals.wf", runId: "x", queue: "default", attempts: 1 });
+        expect(await app.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "failed", error: { reason: "misuse" } });
+        const rows = await sql("select kind,status,attempts from logic_workflow_steps");
+        expect(rows).toEqual(kind === "sleep" ? [] : [{ kind: "action", status: "retry", attempts: 1 }]);
+      });
+    }
 
     check("first execution and replay preserve void, null, falsy values and an error-shaped success", async ({ app }) => {
       const values = [undefined, null, false, 0, "", { name: "Error", message: "successful", app: { code: "anything" } }];

@@ -366,13 +366,32 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
      */
     async sweep(runner, { limit = 100, queues } = {}) {
       const result: SweepResult = { done: 0, failed: 0, discarded: 0, retrying: 0 };
+      const grace = via ? PICKUP : 0;
+      const shared = runner.workflowSweep;
+      if (shared && (!queues?.length || queues.includes("default"))) {
+        for (let slot = 0; slot < limit; slot++) {
+          const selected = await shared.claimNext({ statements: sql.sharedSweep, lease, grace }, queues);
+          if (!selected) break;
+          if (selected.kind === "workflow") {
+            result[await shared.run(selected.claim)]++;
+          } else {
+            const { job, receipt, attempt } = selected;
+            try {
+              result[await run(job, { receipt, attempt }, runner)]++;
+            } catch (error) {
+              runner.report(error, job, attempt);
+            }
+          }
+        }
+        return result;
+      }
       // in the order given: each claim takes the first queue with a job due, as a worker listing queues does
       const order = queues?.length ? queues : [""];
       for (let i = 0; i < limit; i++) {
         const receipt = crypto.randomUUID();
         let row: Record<string, unknown> | undefined;
         for (const queue of order) {
-          [row] = await query(sql.claimDue, [receipt, lease, via ? PICKUP : 0, queue]);
+          [row] = await query(sql.claimDue, [receipt, lease, grace, queue]);
           if (row) break;
         }
         if (!row) break;

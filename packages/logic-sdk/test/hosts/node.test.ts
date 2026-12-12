@@ -128,6 +128,18 @@ test("stop() takes no new jobs, and resolves once the running ones finish", asyn
   expect([stopped, claims]).toEqual([true, 2]);
 });
 
+test("stop() finishes when an in-flight sweep returns no work", async () => {
+  jest.useFakeTimers();
+  const sweeping = Promise.withResolvers<typeof none>();
+  const stop = work({ jobs: { attach: () => () => {}, tick: async () => [], sweep: () => sweeping.promise } }, { pollEvery: 60 });
+  let stopped = false;
+  const stopping = stop().then(() => { stopped = true; });
+  sweeping.resolve(none);
+  await flush();
+  expect(stopped).toBe(true);
+  await stopping;
+});
+
 test("stop() gives up on stuck work after its timeout, so a shutdown can't hang", async () => {
   jest.useFakeTimers({ now: new Date("2026-11-23T09:00:00Z") });
   const registry = { jobs: { attach: () => () => {}, tick: async () => [], sweep: () => new Promise<typeof none>(() => {}) } }; // a job that never returns

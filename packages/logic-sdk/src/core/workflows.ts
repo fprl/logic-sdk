@@ -1,16 +1,10 @@
 import type { StoredJob, WorkflowRunStatus } from "./types.ts";
 
-export function workflowsNotImplemented(): never {
-  throw new Error("[logic-sdk] workflows: not implemented");
-}
-
 /**
  * Dialect statements run through the registry's SQL handle. Journal JSON crosses the driver as text:
  * SQL NULL is absence and the text "null" is JSON null. Time comparisons stay at database precision.
  */
 export interface WorkflowsSql {
-  /** (clockOverride): a row exists when a workflow is due. */
-  hasDue: string;
   /** (cutoff): due runs in database order for the test clock, with exact at and the next whole millisecond. */
   drainDue: string;
   /** (workflow, runId, rawInput, scope, depth, now): return run_id only on insertion. */
@@ -23,11 +17,11 @@ export interface WorkflowsSql {
   lockOwnedRun: string;
   /** (clockOverride): lock a candidate and return its identity and lossless available_at. */
   lockDueRun: string;
-  /** (jobAvailableAt, runAvailableAt): compare at stored database precision. */
+  /** (jobAvailableAt, runAvailableAt, jobCreatedAt, runCreatedAt): compare at stored database precision. */
   compareDue: string;
   /** (clockOverride): return a lossless timestamp sampled after locking. */
   clock: string;
-  /** (now, availableAt, deadline, claimedAt): eligibility and renewal facts at database precision. */
+  /** (now, availableAt, deadline): eligibility facts at database precision. */
   clockFacts: string;
   /** (now, seconds): derive a deadline or lease from that sample, returning null on overflow. */
   addDelay: string;
@@ -37,11 +31,13 @@ export interface WorkflowsSql {
   loadReplay: string;
   /** (workflow, runId): journal for replay. */
   listSteps: string;
+  /** (workflow, runId): the unresolved action, if any, read under the run lock. */
+  inFlight: string;
   /** (workflow, runId, step): current journal entry for reconciliation. */
   getStep: string;
   /** (receipt, now, leaseExpiry, workflow, runId): claim a selected and locked eligible run. */
   claim: string;
-  /** (nextExpiry, workflow, runId, receipt): extend the owned lease and return run_id. */
+  /** (clockOverride, lease, workflow, runId, receipt): return whether the owned lease extended. */
   extend: string;
   /** Count entries under a run lock before admitting a new one. */
   countSteps: string;
@@ -93,7 +89,7 @@ export interface WorkflowCapability {
 
 /** The ordinary-job statements a registry uses for a shared slot. Each runs on the selection transaction. */
 export interface JobSweepSql {
-  /** `(grace, queue)`: lock the oldest eligible job and return its id and lossless available_at. `''` means any queue. */
+  /** `(grace, queue)`: lock the oldest eligible job and return its id and lossless available and creation times. `''` means any queue. */
   lockDue: string;
   /** `(receipt, lease, grace, id)`: recheck the selected job and claim it, returning job JSON and attempts. */
   claimLocked: string;
@@ -316,7 +312,7 @@ type StepDecision = {
   success: "recordSuccess" | "settleActionSuccess";
   terminalError: "recordError" | "settleActionError";
   backoff: "recordRetry" | "settleActionRetry";
-  replay: "dispatch" | "reserve" | "recover" | "return" | "throw" | "register" | "hold" | "diverged" | "unknownOutcome" | "limit";
+  replay: "dispatch" | "reserve" | "recover" | "return" | "throw" | "register" | "diverged" | "unknownOutcome" | "limit";
   operatorReset: "keep" | "resetError" | "resetUnresolved";
 };
 type StepCells = Table<StepFacts, { [K in keyof StepDecision]: StepDecision[K] | "invalid" | "rejected" }>;
@@ -420,7 +416,7 @@ export const WORKFLOW_STEP_LIFECYCLE: Record<StepKind, Record<StepSource, StepCe
     open: {
       ...noWrites,
       answer: [{ when: ({ matchesWait }) => matchesWait, then: "settleWait" }, { otherwise: "rejected" }],
-      replay: [replaySettled, { otherwise: "hold" }],
+      replay: invalid,
       operatorReset: keep,
     },
     in_flight: invalidEntry, retry: invalidEntry, error: invalidEntry, done,

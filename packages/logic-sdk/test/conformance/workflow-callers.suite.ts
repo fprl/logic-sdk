@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test";
 import { z } from "zod";
-import { at, define, inTest, payload, scope, withWorkflows, workflowTest, type WorkflowTarget } from "../support/workflows.ts";
+import { at, define, inTest, payload, scope, withWorkflows, workflowApp, workflowTest, type WorkflowTarget } from "../support/workflows.ts";
 
 const { workflow, mutation } = define;
 const shape = z.object({ left: z.number(), right: z.number() });
@@ -21,6 +21,29 @@ const modules = { approvals: { ask, start, send, cancel } };
 
 export function workflowCallersSuite(name: string, target: WorkflowTarget) {
   describe(name, () => {
+    workflowTest("3a", "prune captures the cutoff before its transaction opens", () =>
+      withWorkflows(target, async ({ database, query, time }) => {
+        await query(`insert into logic_workflow_runs (workflow,run_id,status,scope,depth,created_at,finished_at)
+          values ('approvals.ask','finished','done','{}',1,${time(1)},${time(2)})`, [+at(0), +at(1)]);
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const registry = workflowApp({
+          ...database,
+          async transaction(run) {
+            entered.resolve();
+            await release.promise;
+            return database.transaction(run);
+          },
+        }, target.databaseQueue(), modules);
+        const before = at(2);
+        const pruning = registry.workflows.prune({ before });
+        await entered.promise;
+        before.setTime(+at(0));
+        release.resolve();
+        expect(await pruning).toBe(1);
+        expect(await registry.workflows.get(ask, { runId: "finished" })).toBeNull();
+      }));
+
     workflowTest("3a", "start exposes the raw run and dedupes equivalent raw objects", () =>
       withWorkflows(target, ({ app }) => inTest(app(modules), async (t) => {
         const caller = t.as(scope);

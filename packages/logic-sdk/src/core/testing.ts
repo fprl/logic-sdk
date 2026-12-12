@@ -171,10 +171,8 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
   /** While `drain()` runs a job that waited, the time it was due: what `ctx.now()` reads then. */
   let travelled: number | undefined;
   let draining = false;
-  const clock = () => {
-    const base = (now ?? registryOptions.now ?? (() => new Date()))();
-    return travelled !== undefined && travelled > base.getTime() ? new Date(travelled) : base;
-  };
+  const baseClock = now ?? registryOptions.now ?? (() => new Date());
+  const clock = () => travelled === undefined ? baseClock() : new Date(travelled);
   let open: Open<S, Mods, Cf, Sv, E> | undefined;
 
   const current = () => {
@@ -210,11 +208,12 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
 
   /** Run `work`, then throw the first listener failure since the last one thrown (calls through `t.registry` included). */
   async function settle<T>(state: Open<S, Mods, Cf, Sv, E>, work: () => Promise<T>): Promise<T> {
+    const firstNewFailure = state.failures.length;
     let out: T;
     try {
       out = await work();
     } catch (e) {
-      state.failures.length = 0; // what it threw is the failure: don't report it again on the next call
+      state.failures.splice(firstNewFailure);
       throw e;
     }
     throwFailures(state);
@@ -289,15 +288,16 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
       },
       async drain({ until } = {}) {
         const state = current();
-        const end = until === undefined ? clock() : new Date(until);
-        if (Number.isNaN(end.getTime())) throw new Error(`[logic-sdk] drain({ until }) needs a valid date (got ${String(until)}).`);
-        const cutoff = end.getTime();
+        const start = clock().getTime();
+        const cutoff = until === undefined ? start : new Date(until).getTime();
+        if (Number.isNaN(cutoff)) throw new Error(`[logic-sdk] drain({ until }) needs a valid date (got ${String(until)}).`);
         const ordinary = new WeakMap<Delivery | CallJob, number>();
         let runs = new Map<string, { at: string | number; generation: number }>();
         let lastRun: string | undefined;
         let createdIn = 1;
         const previousTime = travelled;
         const wasDraining = draining;
+        travelled = start;
         draining = true;
         try {
           for (;;) {

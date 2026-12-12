@@ -1,6 +1,6 @@
-import type {
-  OwnedRun, WorkflowClock, WorkflowStore, WorkflowClient, WorkflowMutationTransaction,
-  SelfCancelledTransaction, SettlingStep, JournalEntry,
+import {
+  isSelfCancelled, type OwnedRun, type WorkflowClock, type WorkflowStore, type WorkflowClient, type WorkflowMutationTransaction,
+  type SettlingStep, type JournalEntry,
 } from "../adapters/stored-workflows.ts";
 import { AppError, CaughtNestedFailure, type ErrorKind } from "./errors.ts";
 import type { Fn, RegisteredError, Schema, SqlDatabase, WorkflowCtx, WorkflowDef, WorkflowFailure } from "./types.ts";
@@ -18,7 +18,7 @@ export class WorkflowStorageError extends Error {
 export interface MutationCheckpoint {
   run: OwnedRun;
   step: string;
-  record(tx: WorkflowMutationTransaction, out: unknown, cancelled?: SelfCancelledTransaction): Promise<void>;
+  record(tx: WorkflowMutationTransaction, out: unknown): Promise<void>;
   cancelled(): void;
 }
 
@@ -74,26 +74,43 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
   let outstanding: { step: string; work: Promise<StepResult> } | undefined;
   let closed = false;
   let failure: WorkflowFailure | undefined;
-  const settlement: { misuse: boolean; misuseMessage?: string; unresolvedAction?: string } = { misuse: false };
+  const settlement: { misuse: boolean; misuseMessage?: string } = { misuse: false };
   const noteMisuse = (message: string) => {
     settlement.misuse = true;
     settlement.misuseMessage ??= message;
   };
 
   let extending: Promise<void> | undefined;
+  let publishing: Promise<unknown> | undefined;
   const timer = setInterval(() => {
     if (extending) return;
-    extending = tx((client) => store.extend(client, run, clock)).then((result) => {
+    extending = tx((client) => store.extend(client, run, clock)).then(async (result) => {
       if (result !== true) clearInterval(timer);
-      if (result === "lost") stopped.reject(endWorkflowTurn);
+      if (result === "lost") {
+        // A committed release can clear the receipt before its writer gets the result.
+        await publishing?.catch((error) => stopped.reject(error));
+        stopped.reject(endWorkflowTurn);
+      }
     }, (error) => {
       clearInterval(timer);
       stopped.reject(error);
     }).finally(() => { extending = undefined; });
   }, deps.lease * 1000 / 3);
 
+  async function publish<T>(write: () => Promise<T>): Promise<T> {
+    const pending = write();
+    publishing = pending;
+    try {
+      return await pending;
+    } finally {
+      publishing = undefined;
+    }
+  }
+
   const fail = async (because: WorkflowFailure) => {
-    if (await tx((client) => store.fail(client, run, because, clock)) === true) failure = because;
+    await publish(async () => {
+      if (await tx((client) => store.fail(client, run, because, clock)) === true) failure = because;
+    });
     throw endWorkflowTurn;
   };
   const applied = <T>(outcome: T | "lost" | "rejected" | { outcome: "failed"; failure: WorkflowFailure }): T => {
@@ -105,6 +122,10 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
     }
     return outcome as T;
   };
+  const applyWrite = <T>(write: () => Promise<T | "lost" | "rejected" | { outcome: "failed"; failure: WorkflowFailure }>) =>
+    publish(async () => applied(await write()));
+  const complete = (completion: Parameters<WorkflowStore["complete"]>[2]) =>
+    applyWrite(() => tx((client) => store.complete(client, run, completion, clock, settlement)));
 
   async function settleSchedule<T>(write: (client: WorkflowClient) => Promise<T>, scheduled: (outcome: T) => boolean) {
     let latched = false;
@@ -129,7 +150,6 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
     const snapshot = await tx((client) => store.loadReplay(client, run));
     if (snapshot === "lost") return;
     let inherited = snapshot.journal.find((entry) => entry.status === "in_flight");
-    settlement.unresolvedAction = inherited?.step;
     const unknownOutcome = (step: string) => fail({
       reason: "unknownOutcome", step, message: `The outcome of action ${step} is unknown.`,
     });
@@ -178,8 +198,6 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
           return fail({ reason: "diverged", step, message: `Workflow ${run.workflow} diverged at ${step}: the step's kind, target or input changed.` });
         case "limit":
           return fail({ reason: "limit", step, message: "The workflow journal is limited to 1,000 steps." });
-        case "hold":
-          throw new Error("[logic-sdk] an open workflow wait reached replay.");
         default: {
           const result = await dispatch(entry);
           if (!entry && (!("error" in result) || errors.has(result.error))) entries++;
@@ -198,8 +216,7 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
         return suspended;
       }
       const work = Promise.resolve().then(() => perform(step)).then(async (result) => {
-        if (settlement.misuse)
-          applied(await tx((client) => store.complete(client, run, { output: undefined }, clock, settlement)));
+        if (settlement.misuse) await complete({ output: undefined });
         return result;
       });
       outstanding = { step, work };
@@ -222,12 +239,12 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
       let selfCancelled = false;
       const checkpoint = step.kind === "mutation" ? {
         run, step: step.step,
-        async record(client, output, cancelled) {
+        async record(client, output) {
           if (closed) throw endWorkflowTurn;
           const result = durableCopy(output, "workflow step result");
           try {
-            applied(cancelled
-              ? await store.recordSelfCancelledStep(cancelled, step, result, clock)
+            applied(isSelfCancelled(client)
+              ? await store.recordSelfCancelledStep(client, step, result, clock)
               : await store.recordStep(client, run, step, { result }, clock));
           } catch (error) {
             throw error === endWorkflowTurn ? error : new WorkflowStorageError(error);
@@ -260,7 +277,7 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
       }
       if ("value" in known) {
         const { value } = known;
-        applied(await tx((client) => store.recordStep(client, run, step, { result: value }, clock, settlement)));
+        await applyWrite(() => tx((client) => store.recordStep(client, run, step, { result: value }, clock, settlement)));
         return { value };
       }
       const decisive = known.error instanceof CaughtNestedFailure ? known.error.cause : known.error;
@@ -272,11 +289,11 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
         error = normalizeError(invalid);
         retryable = false;
       }
-      const result = await settleSchedule(
+      const result = await applyWrite(() => settleSchedule(
         (client) => store.recordFailure(client, run, step, error, retryable, clock, settlement),
         (outcome) => outcome === "backedOff",
-      );
-      if (applied(result) === "backedOff") throw endWorkflowTurn;
+      ));
+      if (result === "backedOff") throw endWorkflowTurn;
       return replayError(step.step, error);
     };
 
@@ -285,23 +302,27 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
       error: deps.error,
       run(fn: Fn, ...[raw, options]) {
         if (closed) return suspended;
+        if (outstanding) {
+          noteMisuse(`Workflow ${run.workflow} called ctx.run while ${outstanding.step} was still open. Await each durable call.`);
+          return suspended;
+        }
+        const { step: name, attempts = 1, unstableInput } = options ?? {};
         const id = deps.idOf(fn);
         const inputHash = encodeWorkflowValue(raw, `${id} input`);
-        return durable(options?.step ?? id, async (step) => {
-          return replay(step, fn.kind, (entry) => entry.fn === id && (options?.unstableInput === true || entry.inputHash === inputHash), async (entry) => {
-            const maxAttempts = entry?.maxAttempts ?? options?.attempts ?? 1;
+        return durable(name ?? id, async (step) => {
+          return replay(step, fn.kind, (entry) => entry.fn === id && (unstableInput === true || entry.inputHash === inputHash), async (entry) => {
+            const maxAttempts = entry?.maxAttempts ?? attempts;
             if (!entry && (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1))
               return { error: new Error(`[logic-sdk] workflow step ${step} needs attempts of 1 or more.`) };
-            const facts = { step, fn: id, inputHash, unstableInput: options?.unstableInput, maxAttempts };
+            const facts = { step, fn: id, inputHash, unstableInput, maxAttempts };
             const input = decodeWorkflowValue(inputHash);
             if (fn.kind === "action") {
               const action = { ...facts, kind: "action" as const };
-              const reserved = applied(await tx((client) => store.reserveAction(client, run, action, clock, inherited?.attempts)));
+              const reserved = await applyWrite(() => tx((client) => store.reserveAction(client, run, action, clock, inherited?.attempts)));
               inherited = undefined;
-              settlement.unresolvedAction = undefined;
               return invokeStep(fn, input, { ...action, reservationAttempt: reserved.attempt }, reserved.stepId);
             }
-            applied(await tx((client) => store.reconcileStep(client, run, step)));
+            if (!await tx((client) => store.owns(client, run))) throw endWorkflowTurn;
             return invokeStep(fn, input, fn.kind === "query" ? { ...facts, kind: "query" } : { ...facts, kind: "mutation" });
           });
         }) as never;
@@ -309,18 +330,8 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
       sleep(options) {
         if (closed) return suspended;
         return durable(options.step ?? "sleep", (step) => replay(step, "sleep", () => true, async () => {
-          let time: { delay: number } | { at: Date };
-          try {
-            if (options.at === undefined) time = { delay: seconds(options.delay) };
-            else {
-              if (!Number.isFinite(options.at.getTime())) throw new Error("[logic-sdk] workflow sleep needs a valid date.");
-              time = { at: options.at };
-            }
-          } catch (error) {
-            return { error: error as Error };
-          }
-          applied(await settleSchedule(
-            (client) => store.parkSleep(client, run, step, time, clock, settlement),
+          await applyWrite(() => settleSchedule(
+            (client) => store.parkSleep(client, run, step, options, clock, settlement),
             (outcome) => outcome === "parked",
           ));
           throw endWorkflowTurn;
@@ -328,17 +339,9 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
       },
       wait(name, options) {
         if (closed) return suspended;
-        if (!definition.waits || !Object.hasOwn(definition.waits, name))
-          throw new Error(`[logic-sdk] ${run.workflow} does not declare a wait named "${name}".`);
         return durable(options?.step ?? name, (step) => replay(step, "wait", (entry) => entry.wait === name, async () => {
-          let timeout: number | undefined;
-          try {
-            if (options?.timeout !== undefined) timeout = seconds(options.timeout);
-          } catch (error) {
-            return { error: error as Error };
-          }
-          const result = applied(await settleSchedule(
-            (client) => store.parkWait(client, run, step, name, timeout, clock, settlement),
+          const result = await applyWrite(() => settleSchedule(
+            (client) => store.parkWait(client, run, step, name, options?.timeout, clock, settlement),
             (outcome) => outcome === "parked" || (typeof outcome === "object" && "value" in outcome),
           ));
           if (result === "parked") throw endWorkflowTurn;
@@ -354,7 +357,7 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
     }
     closed = true;
     if (settlement.misuse) {
-      applied(await tx((client) => store.complete(client, run, { output: undefined }, clock, settlement)));
+      await complete({ output: undefined });
     } else if ("error" in exit) {
       const step = exit.error instanceof Error ? errors.get(exit.error) : undefined;
       const code = exit.error instanceof AppError ? exit.error.code : undefined;
@@ -367,7 +370,7 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
       const completion = "error" in result
         ? { failure: { reason: "threw" as const, message: diagnostic(result.error) } }
         : { output: result.value };
-      applied(await tx((client) => store.complete(client, run, completion, clock, settlement)));
+      await complete(completion);
     }
   } catch (error) {
     if (error !== endWorkflowTurn) throw error;
@@ -377,9 +380,4 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
     await extending;
   }
   return failure;
-}
-
-function seconds(value: number): number {
-  if (!Number.isFinite(value) || value < 0) throw new Error(`[logic-sdk] workflow duration must be a finite number of seconds, 0 or more (got ${value}).`);
-  return value;
 }

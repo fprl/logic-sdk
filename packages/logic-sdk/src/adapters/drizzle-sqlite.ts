@@ -264,7 +264,7 @@ export const workflowRunsTable = sqliteTable("logic_workflow_runs", {
   finishedAt: workflowTime("finished_at"),
 }, (t) => [
   primaryKey({ columns: [t.workflow, t.runId] }),
-  index("logic_workflow_runs_due").on(t.availableAt, t.workflow, t.runId)
+  index("logic_workflow_runs_due").on(t.availableAt, t.createdAt, t.workflow, t.runId)
     .where(sql`status IN ('waiting', 'running') AND available_at IS NOT NULL`),
 ]);
 
@@ -282,6 +282,7 @@ export const workflowStepsTable = sqliteTable("logic_workflow_steps", {
   result: workflowJson("result").$type<unknown>(),
   error: workflowJson("error").$type<unknown>(),
   stepId: text("step_id"),
+  reservationReceipt: text("reservation_receipt"),
   createdAt: workflowTime("created_at").notNull(),
   finishedAt: workflowTime("finished_at"),
 }, (t) => [primaryKey({ columns: [t.workflow, t.runId, t.step] })]);

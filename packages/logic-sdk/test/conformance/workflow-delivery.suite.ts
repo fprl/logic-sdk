@@ -4,7 +4,7 @@ import { handleQueue, handleScheduled } from "../../src/cloudflare.ts";
 import { work } from "../../src/node.ts";
 import type { Job } from "../../src/index.ts";
 import {
-  at, define, dropSignals, noWork, payload, scope, withWorkflows, workflowTest, type WorkflowTarget,
+  at, define, dropSignals, noWork, payload, scope, withWorkflows, workflowApp, workflowTest, type WorkflowTarget,
 } from "../support/workflows.ts";
 
 const { workflow, mutation, action, event, listener } = define;
@@ -144,6 +144,38 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       expect(order).toEqual(["oldest", "job:1"]);
       expect(await registry.jobs.sweep({ limit: 1 })).toEqual({ ...noWork, done: 1 });
       expect(order).toEqual(["oldest", "job:1", "newest"]);
+    });
+
+    check("a lost claim retries the slot and creation time breaks equal due times", async ({ database, query, time }) => {
+      const incoming = event({ payload });
+      const order: string[] = [];
+      const ordinary = listener({ event: () => incoming, async handler() { order.push("job"); } });
+      const wf = workflow({ async handler() { order.push("workflow"); } });
+      const seed = mutation({ async handler(ctx) {
+        await ctx.start(wf, undefined, { runId: "x" });
+        ctx.emit(incoming, { value: "ordinary" });
+      } });
+      const adapter = target.databaseQueue({ runIn: "worker" });
+      let lost = 0;
+      const registry = workflowApp({
+        ...database,
+        async query(client, statement, params) {
+          if (statement === adapter.workflows!.statements.claim && lost === 0) {
+            lost++;
+            return [];
+          }
+          return database.query(client, statement, params);
+        },
+      }, adapter, { approvals: { wf, seed, ordinary, incoming } });
+      await registry.as(scope).run(seed);
+      await query(`update logic_workflow_runs set available_at = ${time(1)}, created_at = ${time(2)}`, [+at(2), +at(0)]);
+      await query(`update logic_jobs set available_at = ${time(1)}, created_at = ${time(2)}`, [+at(2), +at(1)]);
+      expect(await registry.jobs.sweep({ limit: 1 })).toEqual({ ...noWork, done: 1 });
+      expect(lost).toBe(1);
+      expect(order).toEqual(["workflow"]);
+      expect(await query("select attempts from logic_jobs")).toEqual([{ attempts: 0 }]);
+      expect(await registry.jobs.sweep({ limit: 1 })).toEqual({ ...noWork, done: 1 });
+      expect(order).toEqual(["workflow", "job"]);
     });
 
     check("mixed sweeps honor queue priority, keyed order, unique jobs, replacements and outbox grace", async ({ app, query, time, jobRows }) => {

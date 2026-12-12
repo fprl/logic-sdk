@@ -77,7 +77,9 @@ export const forbiddenOf = (id: string) => `${id === `${moduleOf(id)}.${PRIVATE}
 
 /** What a schema said, as JSON: `[{ message, path }]`. */
 export const describeIssues = (issues: readonly StandardSchemaV1.Issue[]) =>
-  issues.map((i) => ({ message: i.message, path: i.path?.map((p) => (typeof p === "object" ? p.key : p)) }));
+  issues.map(({ message, path }) => path === undefined
+    ? { message }
+    : { message, path: path.map((p) => (typeof p === "object" ? p.key : p)) });
 
 /** A payload that stopped matching its event's schema (a deploy changed it while it waited): delivering again won't help. */
 export class StalePayload extends Error {}

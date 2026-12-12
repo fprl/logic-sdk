@@ -136,7 +136,7 @@ const steps = {
   },
   sleep: { absent: ["registerSleep", x, x, x, x, x, "register", "keep"], open: invalid, in_flight: invalid, retry: invalid, done, error: invalid },
   wait: {
-    absent: ["registerWait", x, x, x, x, x, "register", "keep"], open: [x, "settleWait", x, x, x, x, "hold", "keep"],
+    absent: ["registerWait", x, x, x, x, x, "register", "keep"], open: [x, "settleWait", x, x, x, x, "!", "keep"],
     in_flight: invalid, retry: invalid, done, error: invalid,
   },
 } as const;
@@ -191,7 +191,7 @@ test("phase 2: the last admitted action can settle but cannot back off or use a 
 
 test("phase 2: only the matching wait is answerable and only a selected failed step is reset", () => {
   expect(decideStep("wait", "open", "answer", { matchesWait: false })).toBe("rejected");
-  expect(decideStep("wait", "open", "replay", { ...replay, matches: false })).toBe("diverged");
+  expect(() => decideStep("wait", "open", "replay", replay)).toThrow(/invalid workflow journal state/);
   expect(decideStep("mutation", "done", "replay", { ...replay, matches: false })).toBe("diverged");
   expect(decideStep("action", "error", "operatorReset", { selected: false })).toBe("keep");
   expect(decideStep("action", "in_flight", "operatorReset", { selected: false })).toBe("keep");

@@ -54,7 +54,7 @@ In `app.fetch`, build the registry per request with `makeRegistry(env, ctx)` too
 
 `handleQueue` acknowledges completed messages and signals for missing rows. On a throw, exponential backoff overrides `retry_delay`.
 
-`handleScheduled` ticks at `controller.scheduledTime`, then sweeps. The outbox sweep takes rows at least 30 seconds past due.
+`handleScheduled` ticks at `controller.scheduledTime`, then sweeps. Ordinary outbox jobs are eligible 30 seconds after they are due. Workflows are eligible as soon as they are due. Keep a periodic Cron Trigger so the sweep can recover lost wakes and expired leases and advance sleeps, wait deadlines, and retry backoff.
 
 </Step>
 <Step title="Configure Wrangler and check delivery">
