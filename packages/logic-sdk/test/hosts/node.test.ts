@@ -128,6 +128,31 @@ test("stop() takes no new jobs, and resolves once the running ones finish", asyn
   expect([stopped, claims]).toEqual([true, 2]);
 });
 
+test("a wake during an empty sweep skips the poll delay", async () => {
+  jest.useFakeTimers();
+  const first = Promise.withResolvers<typeof none>();
+  let wake!: (count: number) => void;
+  let claims = 0;
+  const stop = work({ jobs: {
+    attach(worker) {
+      wake = worker.wake;
+      return () => {};
+    },
+    tick: async () => [],
+    async sweep() {
+      return ++claims === 1 ? first.promise : none;
+    },
+  } }, { pollEvery: 60 });
+  try {
+    wake(1);
+    first.resolve(none);
+    await flush();
+    expect(claims).toBe(2);
+  } finally {
+    await stop();
+  }
+});
+
 test("stop() finishes when an in-flight sweep returns no work", async () => {
   jest.useFakeTimers();
   const sweeping = Promise.withResolvers<typeof none>();

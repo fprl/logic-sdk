@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Job, SqlDatabase } from "../../src/index.ts";
 import { watchTransactions, type Connections } from "../support/workflow-connections.ts";
 import {
-  define, dropSignals, expireLease, noWork, payload, scope, workflowApp, workflowDb, workflowTest, type WorkflowTarget,
+  define, dropSignals, expireLease, noWork, payload, scope, workflowApp, workflowDb, type WorkflowTarget,
 } from "../support/workflows.ts";
 
 const { workflow, mutation, action, query } = define;
@@ -13,10 +13,10 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
     type Pool = { connect(): SqlDatabase; disconnect(database: SqlDatabase): Promise<void>; dialect: Connections["dialect"] };
     const race = (title: string, run: (pool: Pool) => Promise<void>) => {
       if (!enabled) {
-        test.skip(`workflow 3c: ${title}`, () => {});
+        test.skip(title, () => {});
         return;
       }
-      workflowTest("3c", title, async () => {
+      test(title, async () => {
         const db = await open();
         const peers = new Map<SqlDatabase, () => Promise<void>>();
         try {

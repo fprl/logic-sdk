@@ -333,7 +333,7 @@ test("SQLite's jobsSchema is the table Drizzle users re-export", () => {
   db.close();
 });
 
-test("phase 2: SQLite workflow DDL matches the Drizzle tables", () => {
+test("SQLite workflow DDL matches the Drizzle tables", () => {
   const db = new DatabaseSync(":memory:");
   try {
     db.exec(sqlite.workflowsSchema);

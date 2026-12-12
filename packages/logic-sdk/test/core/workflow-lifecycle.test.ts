@@ -33,16 +33,16 @@ const runOperations = Object.keys(runFacts) as (keyof typeof runFacts)[];
 
 for (const source of sources) {
   runOperations.forEach((operation, index) => {
-    test(`phase 2: run ${source} × ${operation}`, () =>
+    test(`run ${source} × ${operation}`, () =>
       expect(decideRun(source, operation, runFacts[operation])).toBe(runs[source][index]!));
   });
-  test(`phase 2: run ${source} classifies stale and repeated self-cancellation`, () => {
+  test(`run ${source} classifies stale and repeated self-cancellation`, () => {
     expect(decideRun(source, "cancel", { caller: "staleStep" })).toBe("lost");
     expect(decideRun(source, "cancel", { caller: "alreadyCancelled" })).toBe(false);
   });
 }
 
-test("phase 2: a waiting claim distinguishes an untimed wait, an early deadline and an expired wait", () => {
+test("a waiting claim distinguishes an untimed wait, an early deadline and an expired wait", () => {
   expect(decideRun("waiting", "claim", { scheduled: false, due: false, wait: "open" })).toBe(false);
   expect(decideRun("waiting", "claim", { scheduled: true, due: false, wait: "open" })).toBe(false);
   expect(decideRun("waiting", "claim", { scheduled: true, due: true, wait: "expired" })).toBe("expireAndClaim");
@@ -50,20 +50,20 @@ test("phase 2: a waiting claim distinguishes an untimed wait, an early deadline 
   expect(decideRun("running", "claim", { ...runFacts.claim, due: false })).toBe(false);
 });
 
-test("phase 2: resume answers only the matching open wait strictly before its deadline", () => {
+test("resume answers only the matching open wait strictly before its deadline", () => {
   expect(decideRun("waiting", "resume", { matchesWait: false, timed: false, beforeDeadline: false })).toBe("keep");
   expect(decideRun("waiting", "resume", { matchesWait: true, timed: true, beforeDeadline: false })).toBe("keep");
   expect(decideRun("waiting", "resume", { matchesWait: true, timed: false, beforeDeadline: false })).toBe("resume");
 });
 
-test("phase 2: an inbox hit consumes only after park eligibility is established", () => {
+test("an inbox hit consumes only after park eligibility is established", () => {
   expect(decideRun("running", "parkWait", { ...runFacts.parkWait, matchingInbox: true })).toBe("consume");
   expect(decideRun("running", "parkWait", { ...runFacts.parkWait, matchingInbox: true, eligible: false })).toBe("rejected");
   expect(decideRun("running", "parkSleep", { ...runFacts.parkSleep, eligible: false })).toBe("rejected");
 });
 
 for (const operation of ["parkSleep", "parkWait", "complete", "backoff"] as const) {
-  test(`phase 2: ${operation} honors ownership, self-cancellation and misuse before the requested settlement`, () => {
+  test(`${operation} honors ownership, self-cancellation and misuse before the requested settlement`, () => {
     const facts = { ...runFacts[operation], misuse: true, unresolvedAction: true };
     expect(decideRun("running", operation, { ...facts, ownership: "lost" })).toBe("lost");
     expect(decideRun("running", operation, { ...facts, ownership: "selfCancelled" })).toBe("selfCancelled");
@@ -72,18 +72,18 @@ for (const operation of ["parkSleep", "parkWait", "complete", "backoff"] as cons
   });
 }
 
-test("phase 2: completion classifies outstanding calls and invalid output separately", () => {
+test("completion classifies outstanding calls and invalid output separately", () => {
   expect(decideRun("running", "complete", { ...runFacts.complete, outstanding: true, validOutput: false })).toBe("failMisuse");
   expect(decideRun("running", "complete", { ...runFacts.complete, validOutput: false })).toBe("failOutput");
 });
 
-test("phase 2: retry resets only the selected entry and refuses invalid persisted reset targets", () => {
+test("retry resets only the selected entry and refuses invalid persisted reset targets", () => {
   expect(decideRun("failed", "retry", { reset: "terminalError" })).toBe("resetErrorAndRetry");
   expect(decideRun("failed", "retry", { reset: "unresolvedAction" })).toBe("resetUnresolvedAndRetry");
   expect(() => decideRun("failed", "retry", { reset: "invalid" })).toThrow(/invalid workflow run state/);
 });
 
-test("phase 2: running ownership fences settlement and renewal before other guards", () => {
+test("running ownership fences settlement and renewal before other guards", () => {
   expect(decideRun("running", "cancel", { caller: "owningStep" })).toBe("selfCancel");
   expect(decideRun("running", "fail", { owned: false })).toBe("lost");
   expect(decideRun("running", "extend", { owned: false, withinRenewalCap: true })).toBe("lost");
@@ -95,7 +95,7 @@ test("phase 2: running ownership fences settlement and renewal before other guar
   expect(decideRun("running", "backoff", { ...runFacts.backoff, eligible: false })).toBe("rejected");
 });
 
-test("phase 2: changed raw input is refused and prune requires a strictly earlier finish", () => {
+test("changed raw input is refused and prune requires a strictly earlier finish", () => {
   for (const source of sources) {
     if (source !== "missing") expect(decideRun(source, "start", { equalInput: false })).toBe("differentInput");
   }
@@ -145,7 +145,7 @@ for (const kind of Object.keys(steps) as (keyof typeof steps)[]) {
   for (const status of Object.keys(steps[kind]) as (keyof typeof steps[typeof kind])[]) {
     (Object.keys(stepFacts) as (keyof typeof stepFacts)[]).forEach((operation, index) => {
       const expected = steps[kind][status][index];
-      test(`phase 2: journal ${kind}/${status} × ${operation}`, () => {
+      test(`journal ${kind}/${status} × ${operation}`, () => {
         if (expected === "!") {
           expect(() => decideStep(kind, status, operation, stepFacts[operation])).toThrow(/invalid workflow journal state/);
         } else {
@@ -156,7 +156,7 @@ for (const kind of Object.keys(steps) as (keyof typeof steps)[]) {
   }
 }
 
-test("phase 2: the journal cap bars new dispatch and registration but leaves existing entries eligible", () => {
+test("the journal cap bars new dispatch and registration but leaves existing entries eligible", () => {
   for (const kind of ["query", "mutation", "action", "sleep", "wait"] as const)
     expect(decideStep(kind, "absent", "replay", { ...replay, hasRoom: false })).toBe("limit");
   expect(decideStep("query", "retry", "replay", { ...replay, hasRoom: false })).toBe("dispatch");
@@ -165,7 +165,7 @@ test("phase 2: the journal cap bars new dispatch and registration but leaves exi
     expect(decideStep(kind, "absent", "registerTimer", { hasRoom: false })).toBe("limit");
 });
 
-test("phase 2: recovery requires the matching unresolved action and available budget", () => {
+test("recovery requires the matching unresolved action and available budget", () => {
   expect(decideStep("mutation", "absent", "replay", { ...replay, blockedByUnresolved: true })).toBe("unknownOutcome");
   expect(decideStep("sleep", "absent", "replay", { ...replay, blockedByUnresolved: true })).toBe("unknownOutcome");
   expect(decideStep("query", "done", "replay", { ...replay, blockedByUnresolved: true })).toBe("return");
@@ -179,7 +179,7 @@ test("phase 2: recovery requires the matching unresolved action and available bu
   expect(decideStep("action", "absent", "reserveAction", { ...reservation, hasBudget: false })).toBe("rejected");
 });
 
-test("phase 2: the last admitted action can settle but cannot back off or use a different reservation", () => {
+test("the last admitted action can settle but cannot back off or use a different reservation", () => {
   expect(decideStep("action", "in_flight", "success", { expected: true, eligible: false })).toBe("settleActionSuccess");
   expect(decideStep("action", "in_flight", "terminalError", { expected: true, eligible: false })).toBe("settleActionError");
   expect(decideStep("action", "in_flight", "backoff", { expected: true, eligible: false })).toBe("rejected");
@@ -189,7 +189,7 @@ test("phase 2: the last admitted action can settle but cannot back off or use a 
   }
 });
 
-test("phase 2: only the matching wait is answerable and only a selected failed step is reset", () => {
+test("only the matching wait is answerable and only a selected failed step is reset", () => {
   expect(decideStep("wait", "open", "answer", { matchesWait: false })).toBe("rejected");
   expect(() => decideStep("wait", "open", "replay", replay)).toThrow(/invalid workflow journal state/);
   expect(decideStep("mutation", "done", "replay", { ...replay, matches: false })).toBe("diverged");

@@ -82,18 +82,23 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
 
   let extending: Promise<void> | undefined;
   let publishing: Promise<unknown> | undefined;
+  const stopAfterPublishing = async (reason: unknown) => {
+    // A committed release can precede the writer's acknowledgement.
+    try {
+      await publishing;
+      stopped.reject(failure ? endWorkflowTurn : reason);
+    } catch (error) {
+      stopped.reject(error);
+    }
+  };
   const timer = setInterval(() => {
     if (extending) return;
-    extending = tx((client) => store.extend(client, run, clock)).then(async (result) => {
+    extending = tx((client) => store.extend(client, run, clock)).then((result) => {
       if (result !== true) clearInterval(timer);
-      if (result === "lost") {
-        // A committed release can clear the receipt before its writer gets the result.
-        await publishing?.catch((error) => stopped.reject(error));
-        stopped.reject(endWorkflowTurn);
-      }
+      if (result === "lost") return stopAfterPublishing(endWorkflowTurn);
     }, (error) => {
       clearInterval(timer);
-      stopped.reject(error);
+      return stopAfterPublishing(error);
     }).finally(() => { extending = undefined; });
   }, deps.lease * 1000 / 3);
 
@@ -151,7 +156,7 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
     if (snapshot === "lost") return;
     let inherited = snapshot.journal.find((entry) => entry.status === "in_flight");
     const unknownOutcome = (step: string) => fail({
-      reason: "unknownOutcome", step, message: `The outcome of action ${step} is unknown.`,
+      reason: "unknownOutcome", step, message: `The outcome of action ${step} is unknown. Check the provider before you retry.`,
     });
     if (inherited && decideStep("action", "in_flight", "replay", {
       matches: true, hasBudget: inherited.attempts < inherited.maxAttempts, hasRoom: true, blockedByUnresolved: false,
@@ -159,7 +164,7 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
 
     const loaded = await observe(() => deps.load(snapshot.scope));
     if ("error" in loaded) return await fail({ reason: "scope", message: diagnostic(loaded.error) });
-    if (loaded.value === null) return await fail({ reason: "scope", message: `[logic-sdk] jobs.scope.load returned null for workflow ${run.workflow}.` });
+    if (loaded.value === null) return await fail({ reason: "scope", message: `[logic-sdk] jobs.scope.load returned null for ${run.workflow}. Restore the scope before you retry.` });
     const loadedScope = loaded.value;
 
     const parsed = definition.input
@@ -195,9 +200,9 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
         case "unknownOutcome":
           return unknownOutcome(inherited!.step);
         case "diverged":
-          return fail({ reason: "diverged", step, message: `Workflow ${run.workflow} diverged at ${step}: the step's kind, target or input changed.` });
+          return fail({ reason: "diverged", step, message: `Workflow ${run.workflow} changed the kind, target, or input for ${step}. Restore the recorded step.` });
         case "limit":
-          return fail({ reason: "limit", step, message: "The workflow journal is limited to 1,000 steps." });
+          return fail({ reason: "limit", step, message: "The run reached 1,000 steps. Split the work into separate runs." });
         default: {
           const result = await dispatch(entry);
           if (!entry && (!("error" in result) || errors.has(result.error))) entries++;
@@ -313,7 +318,7 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
           return replay(step, fn.kind, (entry) => entry.fn === id && (unstableInput === true || entry.inputHash === inputHash), async (entry) => {
             const maxAttempts = entry?.maxAttempts ?? attempts;
             if (!entry && (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1))
-              return { error: new Error(`[logic-sdk] workflow step ${step} needs attempts of 1 or more.`) };
+              return { error: new Error(`[logic-sdk] Set attempts for workflow step ${step} to a positive integer.`) };
             const facts = { step, fn: id, inputHash, unstableInput, maxAttempts };
             const input = decodeWorkflowValue(inputHash);
             if (fn.kind === "action") {

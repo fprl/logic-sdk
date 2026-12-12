@@ -1,6 +1,6 @@
 import { buildApplication, buildCommand, buildRouteMap, type CommandContext } from "@stricli/core";
 import { ParseError } from "./analyze.ts";
-import { CliError, loadProject, type CronInfo, type FnInfo, type ListenerInfo, type Project } from "./project.ts";
+import { CliError, loadProject, type CronInfo, type FnInfo, type ListenerInfo, type Project, type WorkflowInfo } from "./project.ts";
 import { bold, dim, kind, paint, shape, table, where } from "./render.ts";
 
 export interface Context extends CommandContext {
@@ -49,36 +49,40 @@ const plainRuns = (runs: { to: string; scope?: string[] }[]) => ({
   scopeChanges: runs.flatMap((e) => (e.scope ? [{ run: e.to, keys: e.scope }] : [])),
 });
 const plainFn = (f: FnInfo) => ({ ...f, ...plainRuns(f.runs), emits: f.emits.map((e) => e.to), schedules: f.schedules.map((e) => e.to), fails: f.fails.map((e) => e.to) });
-/** A listener or cron as `show --json` prints it: with its `kind`, like a function. */
-const plainJob = (x: ListenerInfo | CronInfo) => ({ ...x, ...plainRuns(x.runs) });
+/** Format runs for `show --json`. */
+const plainJob = (x: ListenerInfo | CronInfo | WorkflowInfo) => ({ ...x, ...plainRuns(x.runs) });
 /** The listeners an event triggers, by id. */
 const listenersOf = (p: Project, eventId: string) => p.listeners.filter((l) => l.event === eventId).map((l) => l.id);
 
 // ── list ─────────────────────────────────────────────────────────────────────
 const list = buildCommand({
-  docs: { brief: "List every function, listener, cron and error, like a route list" },
+  docs: { brief: "List functions, listeners, crons, workflows and errors" },
   parameters: {
     flags: {
       module: { kind: "parsed", parse: String, brief: "Only this module", optional: true },
-      kind: { kind: "enum", values: ["query", "mutation", "action", "listener", "cron", "event", "error"], brief: "Only this kind", optional: true },
+      kind: { kind: "enum", values: ["query", "mutation", "action", "listener", "cron", "workflow", "event", "error"], brief: "Only this kind", optional: true },
       json,
       envFile,
     },
   },
-  func: guarded(async function (this: Context, flags: { module?: string; kind?: FnInfo["kind"] | "listener" | "cron" | "event" | "error"; json?: boolean; envFile?: string[] }) {
+  func: guarded(async function (this: Context, flags: { module?: string; kind?: FnInfo["kind"] | "listener" | "cron" | "workflow" | "event" | "error"; json?: boolean; envFile?: string[] }) {
     const p = await loadProject(this.cwd, { envFiles: flags.envFile });
     const rows = [
       ...p.functions.map((f) => plainFn(f)),
       ...p.listeners.map((l) => ({ id: l.id, module: l.module, kind: l.kind, authorize: null, description: l.description ?? `on ${l.event}`, event: l.event })),
       ...p.crons.map((c) => ({ ...c, authorize: null, description: [`${c.schedule} ${c.timezone}`, c.description].filter(Boolean).join(" · ") })),
+      ...p.workflows.map((w) => {
+        const names = Object.keys(w.waits);
+        return { ...plainJob(w), authorize: null, description: [names.length && `waits for ${names.join(", ")}`, w.description].filter(Boolean).join(" · ") };
+      }),
       ...p.errors.map((e) => ({ id: e.id, module: e.module, kind: "error" as const, authorize: null, description: `${e.kind} · raised by ${e.raisedBy.join(", ") || "nothing"}` })),
     ].filter(
       (r) => (!flags.module || r.module === flags.module) && (!flags.kind || r.kind === flags.kind),
     );
     const unregistered = p.unregistered.filter((u) => (!flags.module || u.module === flags.module) && (!flags.kind || u.kind === flags.kind));
     if (flags.json) return print(this, [...rows, ...unregistered.map((u) => ({ id: null, ...u, unregistered: true }))]);
-    out(this, table(["NAME", "KIND", "POLICY", "DESCRIPTION"], rows.map((r) => [bold(r.id), "private" in r && r.private ? `${kind(r.kind)} ${dim("private")}` : kind(r.kind), r.kind === "listener" || r.kind === "cron" || r.kind === "error" ? dim("-") : policy(r), r.description ?? ""])));
-    out(this, dim(`\n${rows.length} of ${p.functions.length + p.listeners.length + p.crons.length + p.errors.length} · logic-sdk show <name> for details`));
+    out(this, table(["NAME", "KIND", "POLICY", "DESCRIPTION"], rows.map((r) => [bold(r.id), "private" in r && r.private ? `${kind(r.kind)} ${dim("private")}` : kind(r.kind), r.kind === "listener" || r.kind === "cron" || r.kind === "workflow" || r.kind === "error" ? dim("-") : policy(r), r.description ?? ""])));
+    out(this, dim(`\n${rows.length} of ${p.functions.length + p.listeners.length + p.crons.length + p.workflows.length + p.errors.length} · logic-sdk show <name> for details`));
     if (unregistered.length)
       out(this, `\n${paint("yellow", "Not registered", this.process.stdout)}: no index exports ${unregistered.length === 1 ? "it, so it never runs" : "them, so they never run"}\n` +
         table(["NAME", "KIND", "WHERE"], unregistered.map((u) => [bold(u.module ? `${u.module}.${u.name}` : u.name), kind(u.kind), where(u.at)])));
@@ -87,7 +91,7 @@ const list = buildCommand({
 
 // ── show ─────────────────────────────────────────────────────────────────────
 const show = buildCommand<{ json?: boolean; envFile?: string[] }, [string], Context>({
-  docs: { brief: "Everything about one function, listener, cron, event or error" },
+  docs: { brief: "Show one function, listener, cron, workflow, event or error" },
   parameters: {
     positional: { kind: "tuple", parameters: [{ brief: "e.g. bookings.confirm", parse: String, placeholder: "name" }] },
     flags: { json, envFile },
@@ -97,11 +101,12 @@ const show = buildCommand<{ json?: boolean; envFile?: string[] }, [string], Cont
     const fn = p.functions.find((f) => f.id === name);
     const listener = p.listeners.find((l) => l.id === name);
     const cron = p.crons.find((c) => c.id === name);
+    const workflow = p.workflows.find((w) => w.id === name);
     const event = p.events.find((e) => e.id === name);
     const error = p.errors.find((e) => e.id === name);
-    if (!fn && !listener && !cron && !event && !error) throw unknownName(p, name);
+    if (!fn && !listener && !cron && !workflow && !event && !error) throw unknownName(p, name);
 
-    if (flags.json) return print(this, fn ? plainFn(fn) : listener ? plainJob(listener) : cron ? plainJob(cron) : (event ?? error));
+    if (flags.json) return print(this, fn ? plainFn(fn) : listener ? plainJob(listener) : cron ? plainJob(cron) : workflow ? plainJob(workflow) : (event ?? error));
 
     const lines: string[] = [];
     const row = (label: string, value: string) => lines.push(`${dim(label.padEnd(12))}${value}`);
@@ -142,6 +147,14 @@ const show = buildCommand<{ json?: boolean; envFile?: string[] }, [string], Cont
       lines.push(`${bold(cron.id)}  ${kind("cron")}`, ...(cron.description ? [cron.description] : []), dim(where(cron.at)), "");
       row("schedule", `${cron.schedule} ${dim(cron.timezone)}`);
       if (cron.runs.length) row("runs", cron.runs.map(runLabel).join(", "));
+    } else if (workflow) {
+      lines.push(`${bold(workflow.id)}  ${kind("workflow")}`, ...(workflow.description ? [workflow.description] : []), dim(where(workflow.at)), "");
+      row("module", workflow.module);
+      row("input", workflow.takesInput ? workflow.input ? shape(workflow.input) : dim("No JSON Schema") : dim("none"));
+      const waits = Object.entries(workflow.waits);
+      if (!waits.length) row("waits", dim("none"));
+      for (const [name, schema] of waits) row("wait", `${name} ${schema ? shape(schema) : dim("No JSON Schema")}`);
+      if (workflow.runs.length) row("runs", workflow.runs.map((edge) => edge.to).join(", "));
     } else if (event) {
       lines.push(`${bold(event.id)}  ${dim("event")}`, "");
       row("emitted by", event.emittedBy.join(", ") || dim("nothing"));
@@ -157,12 +170,12 @@ const show = buildCommand<{ json?: boolean; envFile?: string[] }, [string], Cont
 
 // ── graph ────────────────────────────────────────────────────────────────────
 type GraphFormat = "text" | "mermaid" | "json";
-type GraphEdge = { from: string; to: string; type: "runs" | "triggers" | "emits" | "schedules" };
+type GraphEdge = { from: string; to: string; type: "runs" | "triggers" | "emits" | "schedules" | "starts" | "resumes" | "cancels" };
 /** What `--module` keeps: every edge touching the module, and whether an id is in it (everything without the flag). */
 type GraphView = { module?: string; touches: (id: string) => boolean; shown: GraphEdge[] };
 
 const graph = buildCommand<{ module?: string; format: GraphFormat; envFile?: string[] }, [], Context>({
-  docs: { brief: "Who runs and schedules whom, and who reacts to which event" },
+  docs: { brief: "Show function, event and workflow links" },
   parameters: {
     flags: {
       module: { kind: "parsed", parse: String, brief: "Only this module and what it touches", optional: true },
@@ -188,7 +201,8 @@ function edgesOf(p: Project): GraphEdge[] {
     ]),
     ...p.functions.flatMap((f) => f.emits.map((e) => ({ from: f.id, to: e.to, type: "emits" as const }))),
     ...p.functions.flatMap((f) => f.schedules.map((e) => ({ from: f.id, to: e.to, type: "schedules" as const }))),
-    ...p.crons.flatMap((c) => c.runs.map((e) => ({ from: c.id, to: e.to, type: "runs" as const }))),
+    ...[...p.crons, ...p.workflows].flatMap((c) => c.runs.map((e) => ({ from: c.id, to: e.to, type: "runs" as const }))),
+    ...p.functions.flatMap((f) => f.workflowCalls.map(({ to, type }) => ({ from: f.id, to, type }))),
   ];
 }
 
@@ -199,6 +213,7 @@ function graphJson(p: Project, { touches, shown }: GraphView) {
       ...p.listeners.map((l) => ({ id: l.id, kind: l.kind })),
       ...p.crons.map((c) => ({ id: c.id, kind: c.kind, schedule: c.schedule, timezone: c.timezone })),
       ...p.events.map((e) => ({ id: e.id, kind: "event" })),
+      ...p.workflows.map((w) => ({ id: w.id, kind: w.kind })),
     ].filter((n) => touches(n.id) || shown.some((e) => e.from === n.id || e.to === n.id)),
     edges: shown,
   };
@@ -212,10 +227,11 @@ function graphMermaid(p: Project, { module, touches, shown }: GraphView): string
     for (const f of p.functions.filter((f) => f.module === m)) lines.push(`    ${id(f.id)}["${f.name}"]`);
     for (const l of p.listeners.filter((l) => l.module === m)) lines.push(`    ${id(l.id)}(["${l.id.split(".")[1]}"])`);
     for (const c of p.crons.filter((c) => c.module === m)) lines.push(`    ${id(c.id)}{{"${c.name} · ${c.schedule}"}}`);
+    for (const w of p.workflows.filter((w) => w.module === m)) lines.push(`    ${id(w.id)}{{"${w.name}"}}`);
     lines.push("  end");
   }
   for (const e of shown.filter((e) => e.type === "runs")) lines.push(`  ${id(e.from)} --> ${id(e.to)}`);
-  for (const e of shown.filter((e) => e.type === "schedules")) lines.push(`  ${id(e.from)} -->|schedules| ${id(e.to)}`);
+  for (const e of shown.filter((e) => e.type !== "runs" && e.type !== "emits" && e.type !== "triggers")) lines.push(`  ${id(e.from)} -->|${e.type}| ${id(e.to)}`);
   for (const f of p.functions)
     for (const ev of f.emits)
       for (const l of p.listeners.filter((l) => l.event === ev.to))
@@ -223,14 +239,15 @@ function graphMermaid(p: Project, { module, touches, shown }: GraphView): string
   return lines.join("\n");
 }
 
-/** Each module as a tree: its functions, listeners and crons, with what each one does. */
+/** Show each module and its edges as a tree. */
 function graphText(p: Project, { module }: GraphView): string {
   const blocks: string[] = [];
   for (const m of p.modules.filter((m) => !module || m === module)) {
-    const members: (FnInfo | ListenerInfo | CronInfo)[] = [
+    const members: (FnInfo | ListenerInfo | CronInfo | WorkflowInfo)[] = [
       ...p.functions.filter((f) => f.module === m),
       ...p.listeners.filter((l) => l.module === m),
       ...p.crons.filter((c) => c.module === m),
+      ...p.workflows.filter((w) => w.module === m),
     ];
     const width = Math.max(...members.map((f) => f.id.length - m.length - 1));
     const kindWidth = Math.max(...members.map((f) => f.kind.length));
@@ -244,8 +261,9 @@ function graphText(p: Project, { module }: GraphView): string {
       if (f.kind === "listener") details.push(`${dim("on")} ${f.event}`);
       if (f.kind === "cron") details.push(`${dim("at")} ${f.schedule} ${dim(f.timezone)}`);
       if (f.runs.length) details.push(`${dim("runs")} ${f.runs.map(runLabel).join(", ")}`);
-      if (f.kind !== "listener" && f.kind !== "cron") {
+      if ("workflowCalls" in f) {
         for (const e of f.emits) details.push(`${dim("emits")} ${e.to} ${dim("→")} ${listenersOf(p, e.to).join(", ") || dim("no listeners")}`);
+        for (const e of f.workflowCalls) details.push(`${dim(e.type)} ${e.to}`);
         if (f.schedules.length) details.push(`${dim("schedules")} ${f.schedules.map((e) => e.to).join(", ")}`);
       }
       lines.push(`${branch}${head}${details.length ? "  " + details[0] : ""}`.trimEnd());
@@ -257,11 +275,11 @@ function graphText(p: Project, { module }: GraphView): string {
 }
 
 function unknownName(p: Project, name: string) {
-  const names = [...p.functions.map((f) => f.id), ...p.listeners.map((l) => l.id), ...p.crons.map((c) => c.id), ...p.events.map((e) => e.id), ...p.errors.map((e) => e.id)];
+  const names = [...p.functions.map((f) => f.id), ...p.listeners.map((l) => l.id), ...p.crons.map((c) => c.id), ...p.workflows.map((w) => w.id), ...p.events.map((e) => e.id), ...p.errors.map((e) => e.id)];
   const close = names.filter((n) => n.includes(name) || name.includes(n.split(".")[1] ?? "")).slice(0, 3);
   return new CliError(
     "unknown-name",
-    `There's no function, listener, cron, event or error called "${name}".`,
+    `No definition has the name "${name}".`,
     close.length ? `Did you mean ${close.join(", ")}?` : "Run logic-sdk list to see every name.",
   );
 }

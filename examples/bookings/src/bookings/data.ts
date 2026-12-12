@@ -1,18 +1,28 @@
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import * as availability from "../availability";
 import { mutation, query, type MutationCtx, type QueryCtx } from "../logic";
 import type { Actor } from "../scope";
 import { notPending } from "./errors";
 import { confirmed } from "./events";
 import { Booking, bookings } from "./schema";
+import { awaitPayment } from "./workflows";
 
 type Row = typeof bookings.$inferSelect;
 
-/** Every read goes through the account: another account's booking is "not found", never "forbidden". */
+/** Every read goes through the account. A booking in another account returns a not-found error. */
+function bookingQuery(ctx: QueryCtx, id: string) {
+  return ctx.db.select().from(bookings).where(and(eq(bookings.accountId, ctx.scope.accountId), eq(bookings.id, id)));
+}
+
 export async function findBooking(ctx: QueryCtx, id: string) {
-  const [b] = await ctx.db.select().from(bookings).where(and(eq(bookings.accountId, ctx.scope.accountId), eq(bookings.id, id)));
-  if (!b) throw ctx.error.notFound(); // "bookings.notFound"
+  const [b] = await bookingQuery(ctx, id);
+  if (!b) throw ctx.error.notFound();
+  return b;
+}
+
+export async function lockBooking(ctx: MutationCtx, id: string) {
+  const [b] = await bookingQuery(ctx, id).for("update");
+  if (!b) throw ctx.error.notFound();
   return b;
 }
 
@@ -25,24 +35,21 @@ export async function setStatus({ db, scope }: MutationCtx, id: string, status: 
   return b!;
 }
 
-/** Load, hold the dates, mark it confirmed. Staff confirming and a guest paying both go through here; each emits. */
+/** Lock a pending booking and mark it confirmed. It already holds its dates. Each caller emits after confirmation. */
 export async function confirmBooking(ctx: MutationCtx, id: string) {
-  const b = await findBooking(ctx, id);
+  const b = await lockBooking(ctx, id);
   if (b.status !== "pending") throw ctx.error(notPending, { status: b.status });
-  await ctx.run(availability.hold, {
-    propertyId: b.propertyId, from: b.checkIn, to: b.checkOut, reason: "booking", sourceId: b.id,
-  });
-  return setStatus(ctx, b.id, "confirmed");
+  return setStatus(ctx, id, "confirmed");
 }
 
-/** A rule about one booking, so it runs after loading it. Owners may drop a pending request; a confirmed stay needs an agent. */
+/** Owners may cancel a pending booking. An agent or admin can also cancel a confirmed stay. */
 export const canCancel = (actor: Actor, b: Row) =>
   actor.role === "agent" || actor.role === "admin" || (actor.role === "owner" && b.status === "pending");
 
 /**
- * What the guest owes for a pending booking
+ * Get the amount due for a pending booking.
  *
- * Private (the index doesn't export it): what `checkout` charges. Guests can't `get` a booking, so the action reads only this.
+ * The module index keeps this query private. Checkout reads only the total because guests cannot read the booking.
  */
 export const amountDue = query({
   input: z.object({ bookingId: z.uuid() }),
@@ -54,16 +61,16 @@ export const amountDue = query({
 });
 
 /**
- * Confirm a booking the guest has just paid for
+ * Confirm a paid booking and resume its payment run.
  *
- * Private (the index doesn't export it, and it has no authorize): only `checkout` runs it, once the guest has
- * paid, so nothing can confirm a booking without paying.
+ * The module index keeps this mutation private. Only checkout runs it after the guest pays.
  */
 export const confirmPaid = mutation({
-  input: z.object({ bookingId: z.uuid() }),
+  input: z.object({ bookingId: z.uuid(), chargeId: z.string() }),
   output: Booking,
   async handler(ctx, input) {
     const b = await confirmBooking(ctx, input.bookingId);
+    await ctx.resume(awaitPayment, { chargeId: input.chargeId }, { runId: b.id, wait: "paid" });
     ctx.emit(confirmed, { bookingId: b.id, enquiryId: b.enquiryId, guestEmail: b.guestEmail });
     return b;
   },

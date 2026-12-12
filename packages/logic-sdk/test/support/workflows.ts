@@ -1,16 +1,7 @@
-import { test } from "bun:test";
 import { z } from "zod";
 import { init, type JobsAdapter, type RegistryOptions, type SqlDatabase } from "../../src/index.ts";
 import type { DatabaseQueueOptions, OutboxOptions, StoredJobs } from "../../src/postgres.ts";
 import { createTestRegistry } from "../../src/testing.ts";
-
-export type WorkflowGate = "3a" | "3b" | "3c";
-
-export function workflowTest(gate: WorkflowGate, name: string, run: () => Promise<void>, timeout = 10_000) {
-  const active = process.env.WORKFLOW_GATE;
-  const register = active === gate || active === "3c" ? test : test.todo;
-  register(`workflow ${gate}: ${name}`, run, timeout);
-}
 
 export interface WorkflowTarget {
   dialect: "postgres" | "sqlite";

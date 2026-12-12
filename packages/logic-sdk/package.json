@@ -39,11 +39,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p .",
-    "test": "bun test",
-    "test:workflows:2": "bun run typecheck && bun test test/core/workflow-phase2.test.ts test/core/workflow-lifecycle.test.ts test/adapters/postgres.test.ts test/adapters/sqlite.test.ts --test-name-pattern 'phase 2'",
-    "test:workflows:3a": "WORKFLOW_GATE=3a bun test test/adapters/postgres.test.ts test/adapters/sqlite.test.ts --test-name-pattern 'workflow 3a'",
-    "test:workflows:3b": "WORKFLOW_GATE=3b bun test test/adapters/postgres.test.ts test/adapters/sqlite.test.ts --test-name-pattern 'workflow 3b'",
-    "test:workflows:3c": "WORKFLOW_GATE=3c bun test"
+    "test": "bun test"
   },
   "exports": {
     ".": {

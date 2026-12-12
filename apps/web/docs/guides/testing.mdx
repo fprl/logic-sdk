@@ -70,7 +70,28 @@ The test adapter cannot start a registry with extra `jobs.queues`. Use the real 
 
 Use PGlite for in-process Postgres tests. Use a Postgres server for concurrency tests since PGlite runs one connection at a time.
 
+## Test a workflow
+
+The default `"inline"` mode runs due wakes immediately. In `"manual"` mode, the harness ignores wakes and keeps the run rows. Use manual mode to inspect each stage of a run. Both modes can drain due jobs and runs.
+
+```ts
+const t = createTestRegistry(registry, { jobs: "manual", now: "2026-06-01T09:00:00Z" });
+await t.begin();
+try {
+  const { id: bookingId } = await t.as(guestScope).run(bookings.request, requestInput);
+  t.stub(bookings.remindToPay, async () => {});
+  await t.jobs.drain({ until: "2026-06-01T21:00:00Z" });
+  const run = await t.registry.workflows.get(bookings.awaitPayment, { runId: bookingId });
+  expect(run).toMatchObject({ status: "waiting", waitingFor: "paid" });
+} finally {
+  await t.rollback();
+}
+```
+
+Use `t.stub` to replace a step function. The SDK still records the step's result. The drain selects the earliest due item again after each job or run turn. Each item sees its due time in `ctx.now()`.
+
 ## See also
 
 - [Jobs](/docs/concepts/jobs)
 - [Crons](/docs/concepts/crons)
+- [Workflows](/docs/concepts/workflows)

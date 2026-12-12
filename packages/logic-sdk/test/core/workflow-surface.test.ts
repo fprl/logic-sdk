@@ -23,7 +23,7 @@ const modules = { approvals: { ask, defaultId, alias: ask } };
 const queue = cloudflareQueue({ async sendBatch() {} });
 const wake: WorkflowJob = { kind: "workflow", id: "transport", workflow: "approvals.askOwner", runId: "run", queue: "default", attempts: 1 };
 
-test("phase 2: discovers workflows separately, honoring explicit IDs and aliases without running handlers", () => {
+test("discovers workflows separately, honoring explicit IDs and aliases without running handlers", () => {
   const expected = [
     { id: "approvals.askOwner", module: "approvals", name: "ask", workflow: ask },
     { id: "approvals.defaultId", module: "approvals", name: "defaultId", workflow: defaultId },
@@ -36,29 +36,29 @@ test("phase 2: discovers workflows separately, honoring explicit IDs and aliases
   expect(registry.idOf(ask)).toBe("approvals.askOwner");
 });
 
-test("phase 2: shares the module ID namespace with functions", () => {
+test("shares the module ID namespace with functions", () => {
   const askOwner = mutation({ async handler() {} });
   expect(() => describeModules({ approvals: { ask, askOwner } })).toThrow(/both have the id approvals.askOwner/);
 });
 
-test("phase 2: refuses workflows with adapters that lack the capability", () => {
+test("refuses workflows with adapters that lack the capability", () => {
   for (const adapter of [inProcess(), queue])
     expect(() => createRegistry({ modules, database, jobs: { adapter, scope } })).toThrow(/workflows/i);
 });
 
-test("phase 2: a workflow capability still requires a SQL database with interactive transactions", () => {
+test("a workflow capability still requires a SQL database with interactive transactions", () => {
   const adapter = { ...inProcess(), workflows: databaseQueue().workflows };
   const { query: _query, ...withoutSql } = sql;
   expect(() => createRegistry({ modules, database: { adapter: withoutSql }, jobs: { adapter, scope } })).toThrow(/SQL/);
 
 });
 
-test("phase 2: a workflow capability still requires jobs.scope.load", () => {
+test("a workflow capability still requires jobs.scope.load", () => {
   const adapter = { ...inProcess(), workflows: databaseQueue().workflows };
   expect(() => createRegistry({ modules, database, jobs: { adapter } })).toThrow(/jobs\.scope\.load/);
 });
 
-test("phase 2: the test adapter preserves workflow and queue capabilities for a queue-restricted registry", async () => {
+test("the test adapter preserves workflow and queue capabilities for a queue-restricted registry", async () => {
   const adapter = { ...outbox(queue), queues: ["default", "urgent"] as const };
   const registry = createRegistry({ modules, database, jobs: { adapter, scope, queues: ["urgent"] } });
   const t = createTestRegistry(registry);
@@ -70,7 +70,7 @@ test("phase 2: the test adapter preserves workflow and queue capabilities for a 
   }
 });
 
-test("phase 2: workflow-free registries do not read workflow storage", async () => {
+test("workflow-free registries do not read workflow storage", async () => {
   const reads: string[] = [];
   const adapter = { ...sql, query: async (_on: unknown, statement: string) => { reads.push(statement); return []; } };
   const ordinary = mutation({ async handler() { return 42; } });
@@ -89,13 +89,13 @@ test("phase 2: workflow-free registries do not read workflow storage", async () 
   expect(reads[0]).not.toContain("logic_workflow");
 });
 
-test("phase 2: workflow wakes bypass the ordinary job insert", async () => {
+test("workflow wakes bypass the ordinary job insert", async () => {
   const adapter = databaseQueue();
   adapter.connect!({ sql, workers: { takes: () => false, wake: () => {} } });
   await adapter.enqueue!(tx, [wake]);
 });
 
-test("phase 2: the lifecycle declares every source and operation, including all guarded writes", () => {
+test("the lifecycle declares every source and operation, including all guarded writes", () => {
   expect(Object.keys(WORKFLOW_LIFECYCLE).sort()).toEqual(["cancelled", "done", "failed", "missing", "running", "waiting"]);
   for (const row of Object.values(WORKFLOW_LIFECYCLE)) {
     expect(Object.keys(row).sort()).toEqual([
@@ -113,7 +113,7 @@ test("phase 2: the lifecycle declares every source and operation, including all 
   }
 });
 
-test("phase 2: reserves generated workflow error codes regardless of discovery order", () => {
+test("reserves generated workflow error codes regardless of discovery order", () => {
   const differentInput = error();
   const reserved = { differentInput };
   for (const candidate of [
@@ -124,7 +124,7 @@ test("phase 2: reserves generated workflow error codes regardless of discovery o
   }
 });
 
-test("phase 2: SQLite refuses workflow signals in failed storage and in the jobs table", async () => {
+test("SQLite refuses workflow signals in failed storage and in the jobs table", async () => {
   const { database, close } = await sqliteWorkflowDatabase();
   try {
     const failed = sqlite.failedJobs();
@@ -139,7 +139,7 @@ test("phase 2: SQLite refuses workflow signals in failed storage and in the jobs
   }
 });
 
-test("phase 2: a workflow execution error does not stop ordinary work in the same delivery", async () => {
+test("a workflow execution error does not stop ordinary work in the same delivery", async () => {
   const { database, close } = await sqliteWorkflowDatabase();
   try {
     for (const stored of [sqlite.databaseQueue(), sqlite.outbox(inProcess())]) {
@@ -175,7 +175,7 @@ test("phase 2: a workflow execution error does not stop ordinary work in the sam
   }
 });
 
-test("phase 2: workflow-only sweeps and drains reach execution when a run is due", async () => {
+test("workflow-only sweeps and drains reach execution when a run is due", async () => {
   const { database, close } = await sqliteWorkflowDatabase();
   const instant = 1_000;
   let turns = 0;

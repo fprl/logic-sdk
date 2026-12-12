@@ -1,8 +1,8 @@
-import { describe, expect } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { DatabaseSync } from "node:sqlite";
 import { workflowStore, type FunctionStep, type WorkflowClient, type WorkflowMutationTransaction, type WorkflowStore, type OwnedRun } from "../../src/adapters/stored-workflows.ts";
 import type { WorkflowRunStatus } from "../../src/index.ts";
-import { at, epoch, scope, withWorkflows, workflowTest, type WorkflowTarget } from "../support/workflows.ts";
+import { at, epoch, scope, withWorkflows, type WorkflowTarget } from "../support/workflows.ts";
 
 type Source = WorkflowRunStatus | "missing";
 type Env = Parameters<Parameters<typeof withWorkflows>[1]>[0];
@@ -113,7 +113,7 @@ const moves: Partial<Record<keyof typeof operations, Source>> = {
 export function workflowStoreSuite(name: string, target: WorkflowTarget) {
   describe(name, () => {
     const matrixTest = (label: string, run: (env: Env, apply: (operation: Apply) => Promise<unknown>) => Promise<void>) =>
-      workflowTest("3a", label, () => withWorkflows(target, async (env) => {
+      test(label, () => withWorkflows(target, async (env) => {
         const store = workflowStore(env.database, target.databaseQueue().workflows);
         await run(env, (operation) => env.database.transaction((db) => operation(store, { db })));
       }));

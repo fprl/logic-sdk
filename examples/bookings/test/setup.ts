@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { btree_gist } from "@electric-sql/pglite/contrib/btree_gist";
 import { drizzle as pglite } from "drizzle-orm/pglite";
@@ -6,12 +5,13 @@ import { drizzle as postgresJs } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { createTestRegistry } from "logic-sdk/testing";
 import { afterEach, beforeEach } from "vitest";
+import { migration } from "../src/db/migration";
 import { makeRegistry } from "../src/registry";
 import type { Db } from "../src/logic";
 import type { Role, Scope } from "../src/scope";
 import { memoryMailer, memoryPayments } from "../src/services";
 
-export const migration = readFileSync(new URL("../src/db/migrate.sql", import.meta.url), "utf8");
+export { migration };
 
 /**
  * The database for a test file. With DATABASE_URL (CI, `bun run test:pg`) it's real Postgres through the same

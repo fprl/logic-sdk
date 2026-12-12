@@ -113,7 +113,7 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
     mutation: make("mutation") as Constructor<C, "mutation">,
     /** Talks to the outside world (payments, email, AI). No transaction; each mutation it runs commits on its own. */
     action: make("action") as Constructor<C, "action">,
-    /** A durable handler that replays registered function steps and waits. */
+    /** Define a workflow with recorded steps. */
     workflow: ((def: { input?: Schema; handler: WorkflowDef["handler"] }) =>
       Object.freeze({ input: undefined, ...def, [BRAND]: "workflow" as const, kind: "workflow" as const })) as WorkflowDefiner<C>,
     /** Something that happened. Emitted by mutations, delivered after commit. */
@@ -482,11 +482,11 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
   const sql = database && "query" in database ? (database as SqlDatabase) : undefined;
   if (workflows.length) {
     if (!jobsAdapter.workflows)
-      throw new Error("[logic-sdk] Registered workflows need a jobs adapter with the workflows capability.");
+      throw new Error("[logic-sdk] Use a jobs adapter with the workflows capability.");
     if (!sql)
-      throw new Error("[logic-sdk] Workflows need a SQL database adapter with interactive transactions.");
+      throw new Error("[logic-sdk] Use a SQL database adapter with interactive transactions for workflows.");
     if (!jobScope?.load)
-      throw new Error("[logic-sdk] Workflows need jobs.scope.load to rebuild the starter's scope.");
+      throw new Error("[logic-sdk] Set jobs.scope.load to restore the scope for each workflow turn.");
   }
   const store = workflows.length ? workflowStore(sql!, jobsAdapter.workflows!) : undefined;
   const workflowClock = () => o.now?.().getTime() ?? null;
@@ -545,7 +545,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
 
   function workflowId(workflow: WorkflowDef): string {
     const id = workflow.kind === "workflow" ? ids.get(workflow) : undefined;
-    if (!id) throw new Error("[logic-sdk] This workflow isn't registered. Export it from its module's index.ts and add the module to createRegistry({ modules }).");
+    if (!id) throw new Error("[logic-sdk] Cannot find the workflow. Export it from its module. Use createRegistry to register the module.");
     return id;
   }
   const wake = (workflow: string, runId: string): WorkflowJob =>
@@ -646,7 +646,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         const name = workflowId(workflow);
         const runId = options?.runId ?? crypto.randomUUID();
         const depth = frame.eventDepth + 1;
-        if (depth > maxEventDepth) throw new Error(`[logic-sdk] ctx.start(${name}) passed maxEventDepth (${maxEventDepth}).`);
+        if (depth > maxEventDepth) throw new Error(`[logic-sdk] ctx.start(${name}) exceeds maxEventDepth (${maxEventDepth}). Reduce the depth of the call chain.`);
         const raw = encodeWorkflowValue(input, `${name} input`);
         const scope = encodeWorkflowValue(scopeToStore(frame.scope), `${name} scope`)!;
         return async () => {
@@ -661,7 +661,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         const name = workflowId(workflow);
         const { runId, wait } = options;
         const schema = workflow.waits![wait]!;
-        assertPlain(value, `${name} wait "${wait}" value`, "Workflow wait values travel as plain data: send an ISO string when a schema transforms it into a Date");
+        assertPlain(value, `${name} wait "${wait}" value`, "Use plain data for resume values. Pass dates as ISO strings");
         const raw = structuredClone(value);
         return async () => {
           client.check?.();
@@ -765,11 +765,13 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
 
   const claimNext: WorkflowSweep["claimNext"] | undefined = store && (async ({ statements, grace, lease }, queues) => {
     const order = queues?.length ? queues : [""];
+    let cutoff: number | string | undefined;
     for (;;) {
       const selected = await sql!.transaction(async (db): Promise<SweepClaim | null | undefined> => {
+        cutoff ??= await store.sampleClock({ db }, workflowClock);
         for (const queue of order) {
-          const [job] = await sql!.query(db, statements.lockDue, [grace, queue]);
-          const run = queue === "" || queue === "default" ? await store.lockDue({ db }, workflowClock) : undefined;
+          const [job] = await sql!.query(db, statements.lockDue, [grace, queue, cutoff]);
+          const run = queue === "" || queue === "default" ? await store.lockDue({ db }, cutoff) : undefined;
           if (!job && !run) continue;
           let chooseRun = !!run;
           if (job && run) {
@@ -804,10 +806,10 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     storedScope,
     failedStore,
     claimNext,
-    async runWorkflow(job, queued, claimed) {
+    async runWorkflow(job, queued) {
       const definition = workflowByName.get(job.workflow);
       if (!definition) return;
-      const run = claimed ?? await sql!.transaction((db) => store!.claim({ db }, job, workflowClock));
+      const run = "receipt" in job ? job : await sql!.transaction((db) => store!.claim({ db }, job, workflowClock));
       if (!run) return;
       return runWorkflowTurn(run, {
         sql: sql!, store: store!, clock: workflowClock, lease: jobsAdapter.workflows!.lease,
@@ -939,10 +941,10 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
           } finally {
             tx.ended = true; // before COMMIT or ROLLBACK, as postgres.js does: what floats past here can't reach it
           }
-          const jobs = toJobs(tx.events, tx.calls, tx.parsed);
+          const jobs = [...toJobs(tx.events, tx.calls, tx.parsed), ...tx.wakes];
           committing = true;
           if (jobs.length) await jobsAdapter.enqueue?.(txDb, jobs);
-          return { out, events: tx.events, jobs: [...jobs, ...tx.wakes], selfCancelled: isSelfCancelled(tx.workflowStep) };
+          return { out, events: tx.events, jobs, selfCancelled: isSelfCancelled(tx.workflowStep) };
         });
       } catch (e) {
         // a lost race dooms the transaction even when a caller caught it and went on: Postgres then fails the next

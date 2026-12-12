@@ -123,7 +123,7 @@ const workflowStatements: WorkflowsSql = {
   lockRun: `SELECT * FROM logic_workflow_runs WHERE ${workflowKey}`,
   lockOwnedRun: `SELECT * FROM logic_workflow_runs WHERE ${ownedWorkflow}`,
   lockDueRun: `SELECT * FROM logic_workflow_runs
-    WHERE status IN ('waiting', 'running') AND available_at <= ${workflowNow}
+    WHERE status IN ('waiting', 'running') AND available_at <= ?
     ORDER BY available_at, created_at, workflow, run_id LIMIT 1`,
   compareDue: `WITH times(job, run, job_created, run_created) AS (VALUES (?, ?, ?, ?))
     SELECT CASE WHEN (job, job_created) < (run, run_created) THEN -1
@@ -206,12 +206,16 @@ const workflowStatements: WorkflowsSql = {
 
 const statements: JobsSql = {
   sharedSweep: {
-    lockDue: `SELECT id, available_at AS at, created_at AS created FROM logic_jobs
-      WHERE status = 'pending' AND available_at <= ${now} - cast(? * 1000 as integer) AND ${firstOfKey}
-        AND coalesce(nullif(?, ''), coalesce(job ->> 'queue', 'default')) = coalesce(job ->> 'queue', 'default')
+    lockDue: `WITH args(grace, queue, cutoff) AS (VALUES (?, ?, ?))
+      SELECT id, available_at AS at, created_at AS created FROM logic_jobs, args
+      WHERE status = 'pending' AND available_at <= args.cutoff - cast(args.grace * 1000 as integer) AND ${firstOfKey}
+        AND coalesce(nullif(args.queue, ''), coalesce(job ->> 'queue', 'default')) = coalesce(job ->> 'queue', 'default')
       ORDER BY available_at, created_at, rowid LIMIT 1`,
-    claimLocked: `UPDATE logic_jobs SET attempts = attempts + 1, receipt = ?, claimed_at = ${now}, available_at = ${inSeconds}
-      WHERE available_at <= ${now} - cast(? * 1000 as integer) AND id = ? AND status = 'pending' AND ${firstOfKey}
+    claimLocked: `WITH args(token, lease, grace, job_id, at) AS (SELECT ?, ?, ?, ?, ${now})
+      UPDATE logic_jobs SET attempts = attempts + 1, receipt = args.token, claimed_at = args.at,
+        available_at = args.at + cast(args.lease * 1000 as integer)
+      FROM args WHERE id = args.job_id AND status = 'pending'
+        AND available_at <= args.at - cast(args.grace * 1000 as integer) AND ${firstOfKey}
       RETURNING job, attempts`,
   },
   // a waiting row with this key: a call replaces it (its id, job and time: Oban's `replace`), a unique delivery is

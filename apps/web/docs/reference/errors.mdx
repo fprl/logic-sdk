@@ -28,12 +28,26 @@ An `AppError` carries a kind, code, message, and optional details. Its `trail` l
 | `<definition>.forbidden` | A policy refusal or `ctx.error.deny()` | None |
 | `<module>.forbidden` | A policy refusal or `ctx.error.deny()` in an unnamed private function | None |
 | `<module>.notFound` | `ctx.error.notFound()` | None |
+| `<workflow>.differentInput` | A start reuses a run ID with different input | None |
 | `unauthenticated` | Default code from `unauthenticated(code?, details?)` | Optional app data |
 
 - **Definition IDs.** `<definition>` and `<function>` include the module key, as in `bookings.confirm`.
-- **Reserved names.** Error definitions cannot use `notFound`, `forbidden`, or `invalidInput` as their local ID.
+- **Reserved names.** Built-in codes are reserved. This includes each registered workflow's `differentInput` code.
 - **Validation.** Invalid nested input, output, event payloads, and error details throw unexpected exceptions.
 - **Unexpected exceptions.** Fetch and oRPC rethrow. AI reports `internal_error` to the model.
+
+## Workflow failures
+
+A failed run has `error.reason` and `error.message`. The error can also have a step ID and an app error code. A start with changed input throws a `rejected` app error. It leaves the original run unchanged.
+
+| Reason | Cause |
+|---|---|
+| `threw` | The handler threw an uncaught error. Invalid output also uses this reason. |
+| `diverged` | A replayed step did not match the recorded step. |
+| `scope` | The scope loader threw or returned no scope. |
+| `unknownOutcome` | Replay could not resolve an admitted action. Check the provider before you retry. |
+| `limit` | The run reached its journal limit and tried to add another step. |
+| `misuse` | The handler overlapped durable calls or exited with a call still open. |
 
 ## See also
 

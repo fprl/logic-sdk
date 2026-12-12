@@ -267,13 +267,11 @@ export interface CallJob {
   queue?: string;
 }
 
-/**
- * A message delivered through `registry.jobs`: a listener delivery, a cron run, a scheduled call, or a signal for a workflow run.
- */
 export type StoredJob = Delivery | CronJob | CallJob;
+/** A listener delivery, cron run, scheduled call, or workflow wake. */
 export type Job = StoredJob | WorkflowJob;
 
-/** A delivery signal for a run. The run row controls when it can be claimed. */
+/** A request to claim a workflow run. The run row controls when it is due. */
 export interface WorkflowJob {
   kind: "workflow";
   id: string;
@@ -560,7 +558,7 @@ export interface ActionCtx<C extends Config, S = ScopeOf<C>> extends BaseCtx<C, 
   run: Run<Kind, ScopeOf<C>>;
   /** The caller's abort signal: pass it on, `fetch(url, { signal: ctx.signal })`. In a listener, aborted when its `timeout` runs out (else undefined: listeners outlive the request). */
   signal: AbortSignal | undefined;
-  /** A stable provider idempotency key on a workflow's directly dispatched action. */
+  /** Use this key for provider idempotency in an action step. Other action calls get `undefined`. */
   stepId: string | undefined;
 }
 export interface ListenerCtx<C extends Config, O = unknown> extends ActionCtx<C> {
@@ -694,7 +692,7 @@ export interface Runner {
 export interface JobsAdapter {
   /** How it's set up, for messages: `"databaseQueue()"`. The core names capabilities, the adapter itself. */
   name?: string;
-  /** Workflows stored through the registry's SQL database, with this adapter's lease and retry settings. */
+  /** Lets this adapter store workflow runs in the registry's SQL database. Runs use this adapter's lease and retry settings. */
   workflows?: WorkflowCapability;
   /**
    * It can run a job again after a failed try: a queue redelivers it, a table backs off. Without it (`inProcess()`),
@@ -739,7 +737,7 @@ export interface JobsAdapter {
    * jobs in the mutation's transaction), and refuse a setup it can't honour.
    */
   connect?(setup: AdapterSetup): void;
-  /** Inside the transaction, before commit. In-process: nothing. `databaseQueue` and `outbox`: insert one row per job with `tx`. */
+  /** Receives the complete batch before commit. Stored adapters insert ordinary jobs with `tx`. */
   enqueue?(tx: unknown, jobs: Job[]): Promise<void>;
   /** After commit: run them, or hand them to a queue. A throw is reported to `onError`. */
   deliver(jobs: Job[], runner: Runner): Promise<void>;
@@ -1109,7 +1107,7 @@ export interface Registry<S extends object = object, Mods extends Record<string,
   idOf(fnOrEvent: object): string;
   /** The background work your `jobs` adapter holds. */
   readonly jobs: Jobs;
-  /** Inspect and operate on workflow runs. */
+  /** Read, retry, cancel, or prune runs. */
   readonly workflows: Workflows;
   /** @internal used by `logic-sdk/testing` */
   readonly [INTERNAL]: {

@@ -1,4 +1,4 @@
-import { drizzleAdapter } from "logic-sdk/drizzle/pg";
+import { databaseQueue, drizzleAdapter } from "logic-sdk/drizzle/pg";
 import { createRegistry, type Db } from "./logic";
 import type { Services } from "./services";
 import * as availability from "./availability";
@@ -13,6 +13,7 @@ export const makeRegistry = (db: Db, services: Services, options: { waitUntil?: 
   createRegistry({
     modules: { properties, availability, pricing, enquiries, bookings, tasks },
     database: { adapter: drizzleAdapter(db) },
+    jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } },
     services,
     ...options,
   });

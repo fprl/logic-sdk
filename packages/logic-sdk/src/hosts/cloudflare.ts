@@ -12,10 +12,9 @@ export interface QueueBatch {
 }
 
 /**
- * Your Worker's `queue` handler: runs each message's job, then acknowledges it (`done`, `failed`, `discarded`) or
- * retries it with a backoff (it threw). One message at a time, each acknowledged on its own, so one failure doesn't
- * redeliver the batch. Alone, a throw means the listener has tries left. Behind an outbox, a message is a signal: the
- * job runs from its row (with a `key`, the key's next jobs, in order). A workflow signal claims its run instead.
+ * Call this function from the Worker's queue handler. It processes messages one at a time.
+ * It acknowledges each result, including terminal failures. If a call throws, it retries the message with backoff.
+ * With an outbox, a message requests a claim. A workflow wake requests a claim on the run row.
  *
  * ```ts
  * async queue(batch, env, ctx) {
@@ -36,9 +35,9 @@ export async function handleQueue(registry: { jobs: Pick<Jobs, "run"> }, batch: 
 }
 
 /**
- * Your Worker's `scheduled` handler: runs the crons due at the trigger's time, then sweeps (the jobs table's retries,
- * delayed jobs and workflows). Keep a periodic trigger for sleeps, deadlines, backoff, lost signals and expired leases. Use `"* * * * *"`, or one trigger per cron: Cloudflare numbers weekdays
- * 1 = Sunday, so write them as names (`MON`) in both places.
+ * Call this function from the Worker's scheduled handler. It ticks crons for the trigger time and sweeps due work.
+ * Keep a periodic trigger for sleeps, wait deadlines, and retries. The sweep also recovers lost wakes and expired leases.
+ * Use `"* * * * *"` for a minute trigger. Use weekday names such as `MON` in weekday schedules.
  *
  * ```ts
  * async scheduled(controller, env, ctx) {

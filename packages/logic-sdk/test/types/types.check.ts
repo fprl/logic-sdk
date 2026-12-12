@@ -781,3 +781,65 @@ function wakeStorage() {
   // @ts-expect-error wake signals cannot be persisted as failed jobs
   void sqlite.failedJobs().fail(wake, new Error());
 }
+
+const bookingInput = z.object({ bookingId: z.uuid() });
+const remindToPay = mutation({ input: bookingInput, async handler() {} });
+const expire = mutation({ input: bookingInput, async handler() {} });
+const awaitPayment = workflow({
+  input: bookingInput,
+  waits: { paid: z.object({ chargeId: z.string() }) },
+  async handler(ctx, { bookingId }) {
+    await ctx.sleep({ delay: 12 * 60 * 60 });
+    await ctx.run(remindToPay, { bookingId });
+    const paid: { chargeId: string } | null = await ctx.wait("paid", { timeout: 12 * 60 * 60 });
+    if (paid === null) await ctx.run(expire, { bookingId });
+  },
+});
+const requestPayment = mutation({
+  input: awaitPayment.input,
+  async handler(ctx, { bookingId }) {
+    await ctx.start(awaitPayment, { bookingId }, { runId: bookingId });
+    return { id: bookingId };
+  },
+});
+mutation({
+  async handler(ctx) {
+    const bookingId = "booking";
+    const chargeId = "charge";
+    await ctx.resume(awaitPayment, { chargeId }, { runId: bookingId, wait: "paid" });
+    await ctx.cancel(awaitPayment, { runId: bookingId });
+  },
+});
+
+async function paymentWorkflowTest(guestScope: Scope, requestInput: Input<typeof requestPayment>) {
+  const t = createTestRegistry(workflowRegistry, { jobs: "manual", now: "2026-06-01T09:00:00Z" });
+  await t.begin();
+  try {
+    const { id: bookingId } = await t.as(guestScope).run(requestPayment, requestInput);
+    t.stub(remindToPay, async () => {});
+    await t.jobs.drain({ until: "2026-06-01T21:00:00Z" });
+    const run: WorkflowRun<Input<typeof awaitPayment>, void> | null =
+      await t.registry.workflows.get(awaitPayment, { runId: bookingId });
+  } finally {
+    await t.rollback();
+  }
+}
+
+import * as pg from "../../src/drizzle/pg.ts";
+import * as pgSql from "../../src/postgres.ts";
+import * as sqliteSql from "../../src/sqlite.ts";
+import { cloudflareQueue, handleQueue, handleScheduled, type QueueBatch } from "../../src/cloudflare.ts";
+import { work } from "../../src/node.ts";
+
+function workflowHosts(binding: Parameters<typeof cloudflareQueue>[0], batch: QueueBatch, controller: { scheduledTime: number }) {
+  const adapters: JobsAdapter[] = [databaseQueue(), outbox(cloudflareQueue(binding)), sqlite.databaseQueue()];
+  const schemas: string[] = [pg.workflowsSchema, sqlite.workflowsSchema, pgSql.workflowsSchema, sqliteSql.workflowsSchema];
+  const tables = [
+    pg.workflowRunsTable, pg.workflowStepsTable, pg.workflowInboxTable,
+    sqlite.workflowRunsTable, sqlite.workflowStepsTable, sqlite.workflowInboxTable,
+  ];
+  const stop = work(workflowRegistry, { concurrency: 5 });
+  void stop({ timeout: 30 });
+  void handleQueue(workflowRegistry, batch);
+  void handleScheduled(workflowRegistry, controller);
+}

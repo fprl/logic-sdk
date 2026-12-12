@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
 import { createJiti } from "jiti";
 import type * as Core from "logic-sdk";
-import { analyze, type BuiltIn, type DefinerKind, type Edge, type Loc } from "./analyze.ts";
+import { analyze, type BuiltIn, type DefinerKind, type Edge, type Loc, type WorkflowEdge } from "./analyze.ts";
 
 export interface FnInfo {
   /** The registry's id. A private function has none: `files.(private) record`, its name in traces plus its variable name, or `files.<id>` when it sets `id`. */
@@ -24,6 +24,7 @@ export interface FnInfo {
   meta: unknown;
   at: Loc | null;
   runs: Edge[];
+  workflowCalls: WorkflowEdge[];
   emits: Edge[];
   schedules: Edge[];
   fails: Edge[]; // the errors it raises itself (ctx.error); what it runs can raise more
@@ -64,6 +65,18 @@ export interface CronInfo {
   /** What its handler runs, read from the source like a listener's. */
   runs: Edge[];
 }
+export interface WorkflowInfo {
+  id: string;
+  module: string;
+  name: string;
+  kind: "workflow";
+  description: string | null;
+  at: Loc | null;
+  takesInput: boolean;
+  input: JsonSchema | null;
+  waits: Record<string, JsonSchema | null>;
+  runs: Edge[];
+}
 export interface EventInfo {
   id: string;
   module: string;
@@ -82,8 +95,7 @@ export interface ErrorInfo {
 }
 export type JsonSchema = Record<string, any>;
 /**
- * What the registry never sees, so it never runs: a listener, cron or event no module's index exports, or anything
- * defined in a file no module reaches.
+ * A definition that no module registers or uses.
  */
 export interface UnregisteredInfo {
   module: string | null; // null: in no module's folder
@@ -98,6 +110,7 @@ export interface Project {
   functions: FnInfo[];
   listeners: ListenerInfo[];
   crons: CronInfo[];
+  workflows: WorkflowInfo[];
   events: EventInfo[];
   errors: ErrorInfo[];
   unregistered: UnregisteredInfo[];
@@ -188,8 +201,9 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
   const described = core.describeModules(modules);
 
   // Source is keyed by `<module>.<export>`; ids can differ when a definition sets its own `id`.
+  const workflowDefs = described.workflows ?? [];
   const idByExport = new Map<string, string>();
-  for (const d of [...described.functions, ...described.events, ...described.listeners, ...described.crons]) idByExport.set(`${d.module}.${d.name}`, d.id);
+  for (const d of [...described.functions, ...described.events, ...described.listeners, ...described.crons, ...workflowDefs]) idByExport.set(`${d.module}.${d.name}`, d.id);
   const real = <E extends { to: string }>(edges: E[]) => edges.map((e) => ({ ...e, to: idByExport.get(e.to) ?? e.to }));
   const src = (d: { module: string; name: string }) => source.fns.get(`${d.module}.${d.name}`);
   const builtIns = new Map<string, BuiltIn[]>(); // a function's id → the ctx.error.notFound() and deny() it calls
@@ -212,6 +226,7 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
       meta: f.fn.meta ?? null,
       at: s?.at ?? null,
       runs: real(s?.runs ?? []),
+      workflowCalls: real(s?.workflowCalls ?? []),
       emits: real(s?.emits ?? []),
       schedules: real(s?.schedules ?? []),
       fails: real(s?.fails ?? []),
@@ -239,6 +254,7 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
       meta: null,
       at: p.at,
       runs: real(p.runs),
+      workflowCalls: real(p.workflowCalls),
       emits: real(p.emits),
       schedules: real(p.schedules),
       fails: real(p.fails),
@@ -273,8 +289,21 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
     kind: "cron", // last: `list --json` prints a cron's keys in this order
   }));
 
+  const workflows: WorkflowInfo[] = workflowDefs.map((d) => ({
+    id: d.id,
+    module: d.module,
+    name: d.name,
+    description: src(d)?.doc ?? null,
+    at: src(d)?.at ?? null,
+    takesInput: d.workflow.input !== undefined,
+    input: jsonSchemaOf(d.workflow.input, "input"),
+    waits: Object.fromEntries(Object.entries(d.workflow.waits ?? {}).map(([name, schema]) => [name, jsonSchemaOf(schema, "input")])),
+    runs: real(src(d)?.runs ?? []),
+    kind: "workflow",
+  }));
+
   const byId = new Map(functions.map((f) => [f.id, f]));
-  for (const caller of [...functions, ...listeners, ...crons])
+  for (const caller of [...functions, ...listeners, ...crons, ...workflows])
     for (const edge of [...caller.runs, ...("schedules" in caller ? caller.schedules : [])]) {
       const callee = byId.get(edge.to);
       if (callee && !callee.calledBy.includes(caller.id)) callee.calledBy.push(caller.id);
@@ -305,6 +334,7 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
     functions,
     listeners,
     crons,
+    workflows,
     events,
     errors,
     unregistered,

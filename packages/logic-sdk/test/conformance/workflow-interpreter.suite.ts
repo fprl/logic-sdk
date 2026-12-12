@@ -1,8 +1,8 @@
-import { describe, expect } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { AppError, type WorkflowDef } from "../../src/index.ts";
 import { createTestRegistry } from "../../src/testing.ts";
-import { at, define, dropSignals, inTest, payload, scope, withWorkflows, workflowApp, workflowTest, type AppOptions, type WorkflowTarget } from "../support/workflows.ts";
+import { at, define, dropSignals, inTest, payload, scope, withWorkflows, workflowApp, type AppOptions, type WorkflowTarget } from "../support/workflows.ts";
 
 const { workflow, mutation, action, query, error, event, listener } = define;
 
@@ -24,7 +24,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
   describe(name, () => {
     type Env = Parameters<Parameters<typeof withWorkflows>[1]>[0];
     const check = (label: string, run: (env: Env) => Promise<void>, timeout?: number) =>
-      workflowTest("3b", label, () => withWorkflows(target, run), timeout);
+      test(label, () => withWorkflows(target, run), timeout);
 
     // https://github.com/laravel/rust-framework/blob/e67594d1f2f941b69cd873c1f20aee96cce907c7/tests/workflows.rs#L162-L221
     check("starts with raw input, runs inline using parsed input and exposes parsed output", async ({ app }) => {

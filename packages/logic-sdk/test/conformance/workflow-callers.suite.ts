@@ -1,6 +1,6 @@
-import { describe, expect } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { z } from "zod";
-import { at, define, inTest, payload, scope, withWorkflows, workflowApp, workflowTest, type WorkflowTarget } from "../support/workflows.ts";
+import { at, define, inTest, payload, scope, withWorkflows, workflowApp, type WorkflowTarget } from "../support/workflows.ts";
 
 const { workflow, mutation } = define;
 const shape = z.object({ left: z.number(), right: z.number() });
@@ -21,7 +21,7 @@ const modules = { approvals: { ask, start, send, cancel } };
 
 export function workflowCallersSuite(name: string, target: WorkflowTarget) {
   describe(name, () => {
-    workflowTest("3a", "prune captures the cutoff before its transaction opens", () =>
+    test("prune captures the cutoff before its transaction opens", () =>
       withWorkflows(target, async ({ database, query, time }) => {
         await query(`insert into logic_workflow_runs (workflow,run_id,status,scope,depth,created_at,finished_at)
           values ('approvals.ask','finished','done','{}',1,${time(1)},${time(2)})`, [+at(0), +at(1)]);
@@ -44,7 +44,7 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
         expect(await registry.workflows.get(ask, { runId: "finished" })).toBeNull();
       }));
 
-    workflowTest("3a", "start exposes the raw run and dedupes equivalent raw objects", () =>
+    test("start exposes the raw run and dedupes equivalent raw objects", () =>
       withWorkflows(target, ({ app }) => inTest(app(modules), async (t) => {
         const caller = t.as(scope);
         expect(await caller.run(start, { runId: "x", value: input })).toEqual({ runId: "x", existing: false });
@@ -56,7 +56,7 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
       })));
 
     // https://github.com/dbos-inc/dbos-transact-ts/blob/4a401f39e95322513bb3cb855913a4798d4188e4/tests/oaoo.test.ts#L556-L565
-    workflowTest("3a", "a conflicting start refuses the caller and leaves the original run unchanged", () =>
+    test("a conflicting start refuses the caller and leaves the original run unchanged", () =>
       withWorkflows(target, ({ app }) => inTest(app(modules), async (t) => {
         const caller = t.as(scope);
         await caller.run(start, { runId: "x", value: input });
@@ -67,7 +67,7 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
         expect(await t.registry.workflows.get(ask, { runId: "x" })).toEqual(before);
       })));
 
-    workflowTest("3a", "omitting the run ID creates distinct UUIDs", () =>
+    test("omitting the run ID creates distinct UUIDs", () =>
       withWorkflows(target, ({ app }) => inTest(app(modules), async (t) => {
         const caller = t.as(scope);
         const first = await caller.run(start, { value: input });
@@ -80,7 +80,7 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
       })));
 
     // https://github.com/dbos-inc/dbos-transact-ts/blob/4a401f39e95322513bb3cb855913a4798d4188e4/tests/client.test.ts#L1253-L1315
-    workflowTest("3a", "a nested start and app write commit or roll back together", () =>
+    test("a nested start and app write commit or roll back together", () =>
       withWorkflows(target, ({ app, effect, effects }) => {
         const writeAndStart = mutation({
           input: z.boolean(),
@@ -102,7 +102,7 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
       }));
 
     // https://github.com/laravel/go-framework/blob/dd3169b0f6b76af4b5de96b4a7ca2f7c3ba928a8/workflows_test.go#L214-L226
-    workflowTest("3a", "resume distinguishes missing, kept and finished while cancel transitions once", () =>
+    test("resume distinguishes missing, kept and finished while cancel transitions once", () =>
       withWorkflows(target, ({ app }) => inTest(app(modules), async (t) => {
         const caller = t.as(scope);
         expect(await caller.run(send, "x")).toBe("missing");
@@ -116,7 +116,7 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
         });
       })));
 
-    workflowTest("3a", "caller and operator calls refuse a private workflow by identity", () =>
+    test("caller and operator calls refuse a private workflow by identity", () =>
       withWorkflows(target, ({ app }) => {
         const privateAsk = workflow({ id: "ask", waits: { decision: payload }, async handler() {} });
         const call = mutation({
@@ -135,7 +135,7 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
         });
       }));
 
-    workflowTest("3a", "commit closes admission while an unawaited start validates the captured input", () =>
+    test("commit closes admission while an unawaited start validates the captured input", () =>
       withWorkflows(target, ({ app }) => {
         const checking = Promise.withResolvers<void>();
         const handlerReturned = Promise.withResolvers<void>();
@@ -186,7 +186,7 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
         });
       }));
 
-    workflowTest("3a", "unawaited workflow operations serialize and late calls see the ended transaction", () =>
+    test("unawaited workflow operations serialize and late calls see the ended transaction", () =>
       withWorkflows(target, ({ app }) => {
         let late: (() => Promise<unknown>) | undefined;
         const detached = mutation({
@@ -208,7 +208,7 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
         });
       }));
 
-    workflowTest("3a", "asynchronous validation failure rolls back pending workflow and app writes", () =>
+    test("asynchronous validation failure rolls back pending workflow and app writes", () =>
       withWorkflows(target, ({ app, effect, effects }) => {
         const checked = workflow({
           input: z.string().refine(async (value) => value === "valid", "bad workflow input"),

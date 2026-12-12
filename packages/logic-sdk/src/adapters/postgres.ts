@@ -124,7 +124,7 @@ const workflowStatements: WorkflowsSql = {
   lockRun: `SELECT ${runColumns} FROM logic_workflow_runs WHERE ${workflowKey(1)} FOR UPDATE`,
   lockOwnedRun: `SELECT ${runColumns} FROM logic_workflow_runs WHERE ${ownedWorkflow(1)} FOR UPDATE`,
   lockDueRun: `SELECT ${runColumns} FROM logic_workflow_runs
-    WHERE status IN ('waiting', 'running') AND available_at <= ${workflowNow(1)}
+    WHERE status IN ('waiting', 'running') AND available_at <= $1::timestamptz
     ORDER BY logic_workflow_runs.available_at, logic_workflow_runs.created_at, workflow, run_id LIMIT 1 FOR UPDATE SKIP LOCKED`,
   compareDue: `SELECT CASE WHEN ($1::timestamptz, $3::timestamptz) < ($2::timestamptz, $4::timestamptz) THEN -1
     WHEN ($1::timestamptz, $3::timestamptz) > ($2::timestamptz, $4::timestamptz) THEN 1 ELSE 0 END AS ordering`,
@@ -200,11 +200,14 @@ const workflowStatements: WorkflowsSql = {
 const statements: JobsSql = {
   sharedSweep: {
     lockDue: `SELECT id, ${utc("available_at")} AS at, ${utc("created_at")} AS created FROM logic_jobs
-      WHERE status = 'pending' AND available_at <= now() - make_interval(secs => $1::float8) AND ${firstOfKey}
+      WHERE status = 'pending' AND available_at <= $3::timestamptz - make_interval(secs => $1::float8) AND ${firstOfKey}
         AND coalesce(nullif($2::text, ''), coalesce(job ->> 'queue', 'default')) = coalesce(job ->> 'queue', 'default')
       ORDER BY logic_jobs.available_at, logic_jobs.created_at, seq LIMIT 1 FOR UPDATE SKIP LOCKED`,
-    claimLocked: `UPDATE logic_jobs SET attempts = attempts + 1, receipt = $1, claimed_at = now(), available_at = ${inSeconds(2)}
-      WHERE id = $4 AND status = 'pending' AND available_at <= now() - make_interval(secs => $3::float8) AND ${firstOfKey}
+    claimLocked: `WITH sampled AS MATERIALIZED (SELECT clock_timestamp() AS at)
+      UPDATE logic_jobs SET attempts = attempts + 1, receipt = $1, claimed_at = sampled.at,
+        available_at = sampled.at + make_interval(secs => $2::float8)
+      FROM sampled WHERE id = $4 AND status = 'pending'
+        AND available_at <= sampled.at - make_interval(secs => $3::float8) AND ${firstOfKey}
       RETURNING job::text AS job, attempts`,
   },
   // a waiting row with this key: a call replaces it (its id, job and time: Oban's `replace`), a unique delivery is

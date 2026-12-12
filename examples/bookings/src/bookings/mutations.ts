@@ -3,12 +3,13 @@ import { mutation } from "../logic";
 import { anyone, staff } from "../policies";
 import * as availability from "../availability";
 import * as pricing from "../pricing";
-import { canCancel, confirmBooking, findBooking, setStatus } from "./data";
+import { canCancel, confirmBooking, lockBooking, setStatus } from "./data";
 import { alreadyCancelled, datesUnavailable } from "./errors";
 import { cancelled, confirmed } from "./events";
 import { Booking, bookings } from "./schema";
+import { awaitPayment } from "./workflows";
 
-/** Request a booking. Prices it and checks the dates are free; nothing is held yet. */
+/** Hold dates for a booking and start its payment period. */
 export const request = mutation({
   input: z.object({
     propertyId: z.uuid(),
@@ -27,19 +28,23 @@ export const request = mutation({
 
     const [b] = await ctx.db
       .insert(bookings)
-      .values({ ...input, enquiryId: input.enquiryId ?? null, accountId: ctx.scope.accountId, total: price.total })
+      .values({ ...input, accountId: ctx.scope.accountId, total: price.total })
       .returning();
-    return b!;
+    const booking = b!;
+    await ctx.run(availability.hold, { ...range, reason: "booking", sourceId: booking.id });
+    await ctx.start(awaitPayment, { bookingId: booking.id }, { runId: booking.id });
+    return booking;
   },
 });
 
-/** Confirm a pending booking: holds its dates and tells the other modules */
+/** Confirm a pending booking and end its payment period. */
 export const confirm = mutation({
   input: z.object({ bookingId: z.uuid() }),
   authorize: staff,
   output: Booking,
   async handler(ctx, input) {
     const b = await confirmBooking(ctx, input.bookingId);
+    await ctx.cancel(awaitPayment, { runId: b.id });
     ctx.emit(confirmed, { bookingId: b.id, enquiryId: b.enquiryId, guestEmail: b.guestEmail });
     return b;
   },
@@ -51,9 +56,10 @@ export const cancel = mutation({
   authorize: staff,
   output: Booking,
   async handler(ctx, input) {
-    const b = await findBooking(ctx, input.bookingId);
+    const b = await lockBooking(ctx, input.bookingId);
     if (!canCancel(ctx.scope.actor, b)) throw ctx.error.deny(); // "bookings.cancel.forbidden"
     if (b.status === "cancelled") throw ctx.error(alreadyCancelled);
+    await ctx.cancel(awaitPayment, { runId: b.id });
     await ctx.run(availability.release, { sourceId: b.id });
     const updated = await setStatus(ctx, b.id, "cancelled");
     ctx.emit(cancelled, { bookingId: b.id });

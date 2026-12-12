@@ -15,8 +15,8 @@ export interface Edge {
   at: Loc;
   scope?: string[]; // scope keys this run changes: ctx.run(fn, input, { scope: { actor } }) → ["actor"]
 }
-/** What a handler's ctx calls: `ctx.run`, `ctx.emit`, `ctx.schedule` and `ctx.error`, or the same names destructured from ctx. */
-const CALLS = ["run", "emit", "schedule", "error"] as const;
+/** Context calls the scan follows, including calls through destructured methods. */
+const CALLS = ["run", "emit", "schedule", "error", "start", "resume", "cancel"] as const;
 type Call = (typeof CALLS)[number];
 /** The built-in errors a handler raises itself: `ctx.error.notFound()` and `ctx.error.deny()`. */
 const BUILT_INS = ["notFound", "deny"] as const;
@@ -27,6 +27,7 @@ export interface SourceFn {
   at: Loc;
   authorize?: string; // the policy as written (`authorize: member` → "member"), "inline", or undefined
   runs: Edge[];
+  workflowCalls: WorkflowEdge[];
   emits: Edge[];
   schedules: Edge[];
   fails: Edge[]; // the errors it raises: ctx.error(minNights, …) → "bookings.minNights"
@@ -35,7 +36,9 @@ export interface SourceFn {
   config: string[]; // ctx.config keys it reads ("orders.maxItems"), directly or through this module's helpers
   doc?: string; // the first paragraph of the JSDoc block above the export, shown by list and show
 }
-const KINDS = ["query", "mutation", "action", "listener", "cron", "event", "error"] as const;
+export type WorkflowEdge = Edge & { type: "starts" | "resumes" | "cancels" };
+
+const KINDS = ["query", "mutation", "action", "listener", "cron", "workflow", "event", "error"] as const;
 /** What `init()` from "logic-sdk" defines: a definer's kind is the key it was destructured as. */
 export type DefinerKind = (typeof KINDS)[number];
 type FnKind = "query" | "mutation" | "action";
@@ -386,7 +389,7 @@ const definitionsIn = (program: Node): { statement: Node; d: Node; call: Node }[
   });
 
 type File = Parsed & { nameOf: (arg: Node | undefined) => string };
-type Found = Pick<SourceFn, "runs" | "emits" | "schedules" | "fails" | "builtIns" | "checks" | "config">;
+type Found = Pick<SourceFn, "runs" | "workflowCalls" | "emits" | "schedules" | "fails" | "builtIns" | "checks" | "config">;
 /** A `const x = definer({…})` in a module's files: exported from its entry under `names`, or private. */
 type Def = { file: File; statement: Node; d: Node; call: Node; names: string[]; private?: FnKind };
 /** A module's files, and the definitions in them its handlers get followed from. */
@@ -473,7 +476,7 @@ function followHandlers(prepared: ModuleDefs[], privateIds: PrivateIds) {
     const helpers = helpersIn(files);
     for (const def of defs) {
       const { file, statement, d, call } = def;
-      const found: Omit<SourceFn, "key"> = { at: file.loc(d.start), runs: [], emits: [], schedules: [], fails: [], builtIns: [], checks: [], config: [], doc: file.docAt(statement.start) };
+      const found: Omit<SourceFn, "key"> = { at: file.loc(d.start), runs: [], workflowCalls: [], emits: [], schedules: [], fails: [], builtIns: [], checks: [], config: [], doc: file.docAt(statement.start) };
       const props = propsOf(call);
       const authorize = props.find((p) => p.key?.name === "authorize")?.value;
       if (authorize)
@@ -573,6 +576,8 @@ function follow(helpers: Helpers, node: unknown, file: File, ctx: ReturnType<typ
     if (kind === "run") found.runs.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start), ...scopeOf(n.arguments[2]) });
     else if (kind === "emit") found.emits.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start) });
     else if (kind === "schedule") found.schedules.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start) });
+    else if (kind === "start" || kind === "resume" || kind === "cancel")
+      found.workflowCalls.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start), type: `${kind}s` });
     else if (kind === "error") found.fails.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start) });
     else if (builtIn) {
       if (!found.builtIns.includes(builtIn)) found.builtIns.push(builtIn);

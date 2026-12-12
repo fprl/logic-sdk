@@ -3,6 +3,7 @@ import type { Caller } from "logic-sdk";
 import { expect, test } from "vitest";
 import * as availability from "../src/availability";
 import * as bookings from "../src/bookings";
+import { confirmPaid } from "../src/bookings/data";
 import * as enquiries from "../src/enquiries";
 import * as pricing from "../src/pricing";
 import * as properties from "../src/properties";
@@ -56,23 +57,15 @@ test("enquiry → request → confirm: dates held, enquiry won, task created, gu
   expect(t.events.map((e) => e.name)).toEqual(["bookings.confirmed"]);
 });
 
-test("double booking: the second confirm fails and rolls back completely", async () => {
+test("a pending booking holds its dates against a second request", async () => {
   const guest = t.as(scopeAs(null));
-  const agent = t.as(scopeAs("agent"));
   const p = await seedProperty(guest);
-  const req = (checkIn: string, checkOut: string, email: string) =>
-    guest.run(bookings.request, { propertyId: p.id, checkIn, checkOut, guestEmail: email });
+  const request = (checkIn: string, checkOut: string) =>
+    guest.run(bookings.request, { propertyId: p.id, checkIn, checkOut, guestEmail: "g@x.com" });
 
-  const a = await req("2026-08-01", "2026-08-05", "a@x.com");
-  const b = await req("2026-08-03", "2026-08-07", "b@x.com"); // both pending: nothing held yet
-  await agent.run(bookings.confirm, { bookingId: a.id });
-  await expect(agent.run(bookings.confirm, { bookingId: b.id })).rejects.toMatchObject({ code: "availability.datesUnavailable" });
-
-  expect((await agent.run(bookings.get, { bookingId: b.id })).status).toEqual("pending");
-  expect((await t.db.select().from(holds).where(eq(holds.propertyId, p.id))).length).toEqual(1);
-  expect(mailer.sent.map((m) => m.to)).toEqual(["a@x.com"]);
-  // requesting overlapping dates now fails up front
-  await expect(req("2026-08-04", "2026-08-06", "c@x.com")).rejects.toMatchObject({ kind: "conflict", code: "bookings.datesUnavailable" });
+  const booking = await request("2026-08-01", "2026-08-05");
+  await expect(request("2026-08-03", "2026-08-07")).rejects.toMatchObject({ code: "bookings.datesUnavailable" });
+  expect(await t.db.select().from(holds).where(eq(holds.propertyId, p.id))).toMatchObject([{ sourceId: booking.id }]);
 });
 
 test("back-to-back stays: check-out day is free for the next check-in", async () => {
@@ -121,7 +114,7 @@ test("record rule: owners may drop a pending request, but a confirmed stay needs
   const stay = await req("2026-11-10", "2026-11-12");
   await t.as(scopeAs("agent")).run(bookings.confirm, { bookingId: stay.id });
   await expect(owner.run(bookings.cancel, { bookingId: stay.id })).rejects.toMatchObject({ kind: "forbidden", code: "bookings.cancel.forbidden" });
-  // the policy (staff) runs first: a guest never reaches the record rule
+  // The staff policy runs before the record rule.
   await expect(guest.run(bookings.cancel, { bookingId: stay.id })).rejects.toMatchObject({ kind: "forbidden" });
 });
 
@@ -143,8 +136,8 @@ test("checkout action: charges, confirms, refunds when confirming fails", async 
   expect(payments.charges.get("ch_1")).toEqual({ amount: 420_00, refunded: false });
 
   const b2 = await guest.run(bookings.request, { propertyId: p.id, checkIn: "2026-07-26", checkOut: "2026-07-29", guestEmail: "h@x.com" });
-  t.stub(availability.hold, async () => { throw new Error("calendar service down"); });
-  await expect(guest.run(bookings.checkout, { bookingId: b2.id })).rejects.toThrow(/calendar service down/);
+  t.stub(confirmPaid, async () => { throw new Error("confirmation failed"); });
+  await expect(guest.run(bookings.checkout, { bookingId: b2.id })).rejects.toThrow(/confirmation failed/);
   expect(payments.charges.get("ch_2")).toEqual({ amount: 420_00, refunded: true });
   expect((await t.as(scopeAs("agent")).run(bookings.get, { bookingId: b2.id })).status).toEqual("pending");
 

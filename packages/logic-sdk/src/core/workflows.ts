@@ -15,7 +15,7 @@ export interface WorkflowsSql {
   lockRun: string;
   /** (workflow, runId, receipt): the same read fenced by running status and receipt. */
   lockOwnedRun: string;
-  /** (clockOverride): lock a candidate and return its identity and lossless available_at. */
+  /** (cutoff): lock a candidate and return its identity and lossless available_at. */
   lockDueRun: string;
   /** (jobAvailableAt, runAvailableAt, jobCreatedAt, runCreatedAt): compare at stored database precision. */
   compareDue: string;
@@ -89,7 +89,7 @@ export interface WorkflowCapability {
 
 /** The ordinary-job statements a registry uses for a shared slot. Each runs on the selection transaction. */
 export interface JobSweepSql {
-  /** `(grace, queue)`: lock the oldest eligible job and return its id and lossless available and creation times. `''` means any queue. */
+  /** `(grace, queue, cutoff)`: lock the oldest eligible job and return its id and lossless available and creation times. `''` means any queue. */
   lockDue: string;
   /** `(receipt, lease, grace, id)`: recheck the selected job and claim it, returning job JSON and attempts. */
   claimLocked: string;

@@ -1,0 +1,90 @@
+---
+title: Workflows
+description: Run steps in order and resume work after a wait, a sleep, or a restart.
+---
+
+A workflow runs a sequence of steps that can pause. Use a workflow when one task needs to remember progress across pauses or restarts. Use listeners for independent reactions to an event. Use a cron for work on a schedule.
+
+<Diagram caption="A booking holds its dates while the run waits for payment.">
+  <Flow>
+    <Node title="Request" subtitle="Hold dates" />
+    <Arrow n={1} />
+    <Node title="Reminder" subtitle="Send after 12 hours" />
+    <Arrow n={2} />
+    <Node title="Wait for paid" subtitle="Release unpaid dates" tone="accent" />
+  </Flow>
+</Diagram>
+
+## Define the workflow
+
+Export the workflow and its step functions from their modules. The bookings example sleeps for 12 hours before it waits for payment.
+
+```ts
+export const awaitPayment = workflow({
+  input: bookingInput,
+  waits: { paid: z.object({ chargeId: z.string() }) },
+  async handler(ctx, { bookingId }) {
+    await ctx.sleep({ delay: 12 * 60 * 60 });
+    await ctx.run(remindToPay, { bookingId });
+    const paid = await ctx.wait("paid", { timeout: 12 * 60 * 60 });
+    if (paid === null) await ctx.run(expire, { bookingId });
+  },
+});
+```
+
+The reminder mutation emits an event only while the booking is pending. The event and the step result commit together. Replay uses the recorded result, so it queues one reminder. The expiry mutation releases the dates if the booking is still pending.
+
+## Replay and steps
+
+Each turn starts the handler from the first line. When the handler reaches a recorded step, the SDK returns its recorded result or throws its recorded error. Base all code between steps on the input and recorded results. Read time or live data in a step.
+
+Await each step before you call the next step. Keep all effects inside steps. Each turn loads the scope saved at start. Step functions use that scope for their policies.
+
+| Step | What the SDK records |
+|---|---|
+| Query | It records the result, so later turns can use the same value. |
+| Mutation | It commits the result in the same transaction as the mutation's writes. |
+| Action | It records the result after the action returns. A retry can call the provider again. |
+
+Pass the action's `ctx.stepId` to the provider as its idempotency key. The key stays the same across retries and recovery. A crash before dispatch can use an attempt without calling the provider.
+
+## Sleep, wait, and resume
+
+Use `ctx.sleep({ delay })` for seconds or `ctx.sleep({ at })` for a date. The worker can claim the run when the sleep ends.
+
+Each wait name has an object schema. An untimed wait returns the parsed value. A timed wait also returns `null` when its deadline expires.
+
+Start, resume, and cancel runs from mutations. These calls commit with the mutation's other writes. The checkout action runs a mutation that confirms the booking and supplies the charge ID.
+
+```ts
+await ctx.start(awaitPayment, { bookingId }, { runId: bookingId });
+await ctx.resume(awaitPayment, { chargeId }, { runId: bookingId, wait: "paid" });
+await ctx.cancel(awaitPayment, { runId: bookingId });
+```
+
+A start with the same ID and input returns `existing: true`. A start with different input throws `differentInput`.
+
+| Resume result | Meaning |
+|---|---|
+| `resumed` | The value answered a matching wait before its deadline. |
+| `kept` | The SDK stored the value in the run's inbox for a later wait. |
+| `finished` | The run has status `done` or `cancelled`. The SDK stores no value. |
+| `missing` | The run does not exist. The SDK stores no value. |
+
+A wait takes the oldest inbox value for its name. For example, checkout can submit payment before the reminder sleep ends. Prevent duplicates in the mutation that resumes the run.
+
+Cancellation ends a waiting, running, or failed run and clears its inbox. An action that the worker already admitted can still call its provider. The staff cancellation mutation also releases the booking's dates.
+
+## Failures and limits
+
+Use `registry.workflows.get` to read the run's status. Failed runs have an [error reason](/docs/reference/errors#workflow-failures). After you fix the cause, use `registry.workflows.retry`. Only a failed run accepts a retry. The retry preserves successful steps.
+
+The journal holds up to 1,000 steps per run. Each start adds one level to the caller's event depth. Sleeps and retries keep that depth. Set `jobs.maxEventDepth` to change the default of eight.
+
+Use a [stored adapter](/docs/reference/adapters#workflows) and keep a worker that sweeps the default queue.
+
+## See also
+
+- [Workflow API](/docs/reference/api#workflow)
+- [Tests with a real database](/docs/guides/testing#test-a-workflow)
+- [Bookings example](/docs/examples#2-run-the-bookings-app)

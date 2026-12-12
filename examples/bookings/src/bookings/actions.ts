@@ -5,14 +5,10 @@ import { amountDue, confirmPaid } from "./data";
 import { Booking } from "./schema";
 
 /**
- * Charge the guest and confirm the booking; refunds if confirming fails
+ * Charge the guest and confirm the booking. Refund the charge if confirmation fails.
  *
- * Charge, then confirm. An action because it talks to a payment provider:
- * no transaction is held open during the network call.
- *
- * A guest may pay for a booking but may not read or confirm bookings in general. So this stays thin and
- * runs two private functions (`amountDue`, `confirmPaid`, in data.ts) that have no policy of their own: nobody
- * pretends to be an admin, and the scope (account, locale) is still the guest's.
+ * Use an action for the payment request. It holds no transaction during that request.
+ * Checkout uses two private functions to read the amount and confirm payment. Both use the guest's scope.
  */
 export const checkout = action({
   input: z.object({ bookingId: z.uuid() }),
@@ -22,7 +18,7 @@ export const checkout = action({
     const { total } = await ctx.run(amountDue, { bookingId: input.bookingId });
     const { chargeId } = await ctx.services.payments.charge({ amount: total, reference: input.bookingId });
     try {
-      return { booking: await ctx.run(confirmPaid, { bookingId: input.bookingId }), chargeId };
+      return { booking: await ctx.run(confirmPaid, { bookingId: input.bookingId, chargeId }), chargeId };
     } catch (e) {
       await ctx.services.payments.refund(chargeId);
       throw e;

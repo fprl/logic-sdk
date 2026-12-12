@@ -1,10 +1,10 @@
-import { describe, expect } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { handleQueue, handleScheduled } from "../../src/cloudflare.ts";
 import { work } from "../../src/node.ts";
 import type { Job } from "../../src/index.ts";
 import {
-  at, define, dropSignals, noWork, payload, scope, withWorkflows, workflowApp, workflowTest, type WorkflowTarget,
+  at, define, dropSignals, noWork, payload, scope, withWorkflows, workflowApp, type WorkflowTarget,
 } from "../support/workflows.ts";
 
 const { workflow, mutation, action, event, listener } = define;
@@ -13,7 +13,7 @@ type Env = Parameters<Parameters<typeof withWorkflows>[1]>[0];
 export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
   describe(name, () => {
     const check = (label: string, run: (env: Env) => Promise<void>) =>
-      workflowTest("3c", label, () => withWorkflows(target, run));
+      test(label, () => withWorkflows(target, run));
 
     // https://github.com/laravel/rust-framework/blob/e67594d1f2f941b69cd873c1f20aee96cce907c7/tests/workflows.rs#L354-L379
     check("sweep recovers dropped starts and resumes and ignores quiet waits", async ({ app, jobRows }) => {
@@ -50,6 +50,71 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       expect(await jobRows()).toEqual([]);
     });
 
+    check("a mixed batch keeps pickup grace when local workers take only the urgent queue", async ({ app }) => {
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const seen: string[] = [];
+      const incoming = event({ payload });
+      const urgent = listener({ event: () => incoming, queue: "urgent", async handler(_ctx, { value }) {
+        seen.push(value);
+        if (value === "first") {
+          started.resolve();
+          await release.promise;
+        }
+      } });
+      const wf = workflow({ async handler() { seen.push("workflow"); } });
+      const seed = mutation({ async handler(ctx) {
+        ctx.emit(incoming, { value: "first" });
+        ctx.emit(incoming, { value: "second" });
+        await ctx.start(wf);
+      } });
+      const registry = app({ approvals: { wf, seed, incoming, urgent } }, { queues: ["urgent"] });
+      const detach = registry.jobs.attach({ queues: ["urgent"], wake() {} });
+      const running = registry.as(scope).run(seed);
+      try {
+        await Promise.race([started.promise, running]);
+        expect(await registry.jobs.sweep({ queues: ["urgent"] })).toEqual(noWork);
+        expect(seen).toEqual(["first"]);
+      } finally {
+        release.resolve();
+        detach();
+        await running;
+      }
+      expect(seen).toEqual(["first", "second", "workflow"]);
+    });
+
+    check("a slot keeps the same cutoff across queue priority and both kinds of candidate", async ({ database, query, time }) => {
+      const seen: string[] = [];
+      const wf = workflow({ async handler() { seen.push("run"); } });
+      const job = action({ input: z.string(), async handler(_ctx, label) { seen.push(label); } });
+      const seed = mutation({ async handler(ctx) {
+        await ctx.start(wf);
+        await ctx.schedule(job, "urgent", { delay: 1, queue: "urgent" });
+        await ctx.schedule(job, "default", { delay: 1 });
+      } });
+      const adapter = target.databaseQueue({ runIn: "worker" });
+      let clock = +at(1);
+      const registry = workflowApp({
+        ...database,
+        async query(client, statement, params) {
+          if (statement !== adapter.workflows!.statements.clock) return database.query(client, statement, params);
+          const sample = clock;
+          clock = +at(3);
+          return database.query(client, statement, [sample]);
+        },
+      }, adapter, { approvals: { wf, job, seed } }, { queues: ["urgent"] });
+      await registry.as(scope).run(seed);
+      await query(`update logic_jobs set available_at = ${time(1)}`, [+at(2)]);
+      await query(`update logic_workflow_runs set available_at = ${time(1)}`, [+at(2)]);
+      const queues = ["urgent", "default"];
+      expect(await registry.jobs.sweep({ queues, limit: 1 })).toEqual(noWork);
+      expect(seen).toEqual([]);
+      expect(await registry.jobs.sweep({ queues, limit: 1 })).toEqual({ ...noWork, done: 1 });
+      expect(seen).toEqual(["urgent"]);
+      expect(await registry.jobs.sweep({ queues })).toEqual({ ...noWork, done: 2 });
+      expect(seen.slice(1).sort()).toEqual(["default", "run"]);
+    });
+
     check("Workers queue acknowledges a signal at most once per eligible turn without stored wake rows", async ({ app, jobRows }) => {
       const messages: Job[] = [];
       let ran = 0;
@@ -71,10 +136,10 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
     });
 
     // https://github.com/inngest/inngest-js/blob/ef8a82a9b52d108058e1036600226558572541eb/packages/inngest/src/components/InngestStepTools.test.ts#L812-L838
-    check("Workers scheduled dispatch leaves a future absolute sleep parked and handles due work", async ({ app, query }) => {
+    check("Workers scheduled dispatch respects an absolute sleep with an undefined delay", async ({ app, query }) => {
       const future = new Date(Date.now() + 600_000);
       const wf = workflow({ input: z.boolean(), async handler(ctx, later) {
-        await ctx.sleep({ at: later ? future : at(0) });
+        await ctx.sleep({ at: later ? future : at(0), delay: undefined });
         return "continued";
       } });
       const start = mutation({ input: z.boolean(), async handler(ctx, later) { return ctx.start(wf, later, { runId: String(later) }); } });

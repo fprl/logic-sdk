@@ -1,7 +1,7 @@
 // Jobs in the registry's database, written in the mutation's transaction: run from there (databaseQueue), or kept
 // until a queue has them (outbox). The table's statements are SQL, one set per database (postgres.ts, sqlite.ts), and run through
 // the database adapter's `query`, so this file knows no ORM and no driver.
-import { type JobSweepSql, type WorkflowsSql } from "../core/workflows.ts";
+import { type JobSweepSql, type SweepClaim, type WorkflowsSql } from "../core/workflows.ts";
 import { defaultBackoff, storedUniqueKey } from "../core/jobs.ts";
 import type { AdapterSetup, FailedJobs, FailedQuery, FailedRow, Job, JobOutcome, JobsAdapter, Runner, StoredJob, SqlDatabase, SweepOptions, SweepResult } from "../core/types.ts";
 
@@ -320,7 +320,7 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
       const rows = (await Promise.all(kept.map(async (j) => ({ id: j.id, job: j, at: j.runAt ? Date.parse(j.runAt) : null, unique: (await storedUniqueKey(j)) ?? null, order: (j.kind === "delivery" && j.key) || null }))))
         // in key order, so two transactions with the same unique keys lock them in the same order and can't deadlock
         .sort((a, b) => byText(a.unique ?? "", b.unique ?? ""));
-      if (rows.length) await database.get().query(tx, sql.insert, [via || leaves(kept) ? 0 : PICKUP, JSON.stringify(rows)]);
+      if (rows.length) await database.get().query(tx, sql.insert, [via || leaves(jobs) ? 0 : PICKUP, JSON.stringify(rows)]);
     },
     /**
      * After commit, in this request. Behind an outbox: one signal per job, and one per key. Left to workers: wake this
@@ -368,39 +368,28 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
       const result: SweepResult = { done: 0, failed: 0, discarded: 0, retrying: 0 };
       const grace = via ? PICKUP : 0;
       const shared = runner.workflowSweep;
-      if (shared && (!queues?.length || queues.includes("default"))) {
-        for (let slot = 0; slot < limit; slot++) {
-          const selected = await shared.claimNext({ statements: sql.sharedSweep, lease, grace }, queues);
-          if (!selected) break;
-          if (selected.kind === "workflow") {
-            result[await shared.run(selected.claim)]++;
-          } else {
-            const { job, receipt, attempt } = selected;
-            try {
-              result[await run(job, { receipt, attempt }, runner)]++;
-            } catch (error) {
-              runner.report(error, job, attempt);
-            }
+      const select = shared && (!queues?.length || queues.includes("default"))
+        ? () => shared.claimNext({ statements: sql.sharedSweep, lease, grace }, queues)
+        : async (): Promise<SweepClaim | null> => {
+          const receipt = crypto.randomUUID();
+          for (const queue of queues?.length ? queues : [""]) {
+            const [row] = await query(sql.claimDue, [receipt, lease, grace, queue]);
+            if (row) return { kind: "job", job: JSON.parse(String(row.job)) as StoredJob, receipt, attempt: Number(row.attempts) };
           }
+          return null;
+        };
+      for (let slot = 0; slot < limit; slot++) {
+        const selected = await select();
+        if (!selected) break;
+        if (selected.kind === "workflow") {
+          result[await shared!.run(selected.claim)]++;
+          continue;
         }
-        return result;
-      }
-      // in the order given: each claim takes the first queue with a job due, as a worker listing queues does
-      const order = queues?.length ? queues : [""];
-      for (let i = 0; i < limit; i++) {
-        const receipt = crypto.randomUUID();
-        let row: Record<string, unknown> | undefined;
-        for (const queue of order) {
-          [row] = await query(sql.claimDue, [receipt, lease, grace, queue]);
-          if (row) break;
-        }
-        if (!row) break;
-        const job = JSON.parse(String(row.job)) as StoredJob; // claimDue returns it as JSON text, on every driver
-        const attempt = Number(row.attempts);
+        const { job, receipt, attempt } = selected;
         try {
           result[await run(job, { receipt, attempt }, runner)]++;
-        } catch (e) {
-          runner.report(e, job, attempt); // its bookkeeping failed (a lost connection): its lease brings it back
+        } catch (error) {
+          runner.report(error, job, attempt); // its lease brings it back
         }
       }
       return result;

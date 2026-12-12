@@ -4,7 +4,7 @@ import { z } from "zod";
 import { databaseQueue, outbox } from "../../src/postgres.ts";
 import { workflowRaceSuite } from "../conformance/workflow-races.suite.ts";
 import { postgresConnections, watchTransactions, type Connections } from "../support/workflow-connections.ts";
-import { at, define, dropSignals, expireLease, payload, scope, workflowApp, workflowDb, workflowTest } from "../support/workflows.ts";
+import { at, define, dropSignals, expireLease, noWork, payload, scope, workflowApp, workflowDb } from "../support/workflows.ts";
 
 const url = process.env.DATABASE_URL ?? "";
 const { action, event, listener, mutation, workflow } = define;
@@ -12,10 +12,10 @@ workflowRaceSuite("Postgres workflow races on separate connections", { databaseQ
 
 function pgRace(title: string, run: (db: Connections) => Promise<void>) {
   if (!url) {
-    test.skip(`workflow 3c: ${title}`, () => {});
+    test.skip(title, () => {});
     return;
   }
-  workflowTest("3c", title, async () => {
+  test(title, async () => {
     const db = await postgresConnections(url);
     try {
       await run(db);
@@ -192,70 +192,107 @@ pgRace("a blocked completion samples the clock after obtaining the receipt lock"
   }
 });
 
-pgRace("a renewal that sees a released receipt waits for the failure acknowledgement", async (db) => {
+pgRace("the ordinary job winner gets a full lease after the shared selection", async (db) => {
   const { database, close } = db.connect();
   const { query } = workflowDb(database, "postgres");
-  const committed = Promise.withResolvers<void>();
-  const acknowledge = Promise.withResolvers<void>();
-  const lostRenewal = Promise.withResolvers<void>();
-  const terminals = new Set<unknown>();
-  const losses = new Set<unknown>();
-  const reports: { message: string; outcome: string | undefined }[] = [];
-  const adapter = outbox(dropSignals(), { lease: 0.03 });
-  const statements = adapter.workflows!.statements;
-  const read = define.query({ async handler() { throw new Error("replacement ran"); } });
-  const wf = workflow({ async handler(ctx) { await ctx.run(read); } });
+  const adapter = databaseQueue({ runIn: "worker", lease: 3600 });
+  let selectedAt: string;
+  let received: Record<string, unknown>[] | undefined;
+  const wf = workflow({ async handler() {} });
+  const job = action({ async handler() {
+    received = await query(`select claimed_at >= $1::timestamptz as fresh,
+      available_at - claimed_at = interval '1 hour' as full from logic_jobs`, [selectedAt]);
+  } });
+  const seed = mutation({ async handler(ctx) { await ctx.schedule(job, undefined, { delay: 0 }); } });
   const registry = workflowApp({
     ...database,
-    async query(client, text, params) {
-      const rows = await database.query(client, text, params);
-      if (text === statements.fail && rows.length) terminals.add(client);
-      if (text === statements.extend && !rows.length) losses.add(client);
+    async query(client, statement, params) {
+      const rows = await database.query(client, statement, params);
+      if (statement === adapter.workflows!.statements.lockDueRun) {
+        const [sample] = await query("select clock_timestamp()::text as at", [], client);
+        selectedAt = String(sample!.at);
+      }
       return rows;
     },
-    async transaction(run) {
-      let terminal = false;
-      let lost = false;
-      const result = await database.transaction(async (client) => {
-        const value = await run(client);
-        terminal = terminals.delete(client);
-        lost = losses.delete(client);
-        return value;
-      });
-      if (terminal) {
-        committed.resolve();
-        await acknowledge.promise;
-      }
-      if (lost) lostRenewal.resolve();
-      return result;
-    },
-  }, adapter, { approvals: { wf, read } }, {
-    onError(error, info) { reports.push({ message: (error as Error).message, outcome: info.outcome }); },
-  });
+  }, adapter, { approvals: { wf, job, seed } });
   try {
-    await query(`insert into logic_workflow_runs (workflow,run_id,status,scope,depth,available_at,created_at)
-      values ('approvals.wf','x','waiting','{}',1,'2026-01-01T00:00Z','2026-01-01T00:00Z')`);
-    await query(`insert into logic_workflow_steps
-      (workflow,run_id,step,kind,fn,status,attempts,max_attempts,step_id,reservation_receipt,created_at)
-      values ('approvals.wf','x','charge#1','action','approvals.charge','in_flight',1,2,'old-key','interrupted','2026-01-01T00:00Z')`);
-    let returned = false;
-    const turning = registry.jobs.run({ kind: "workflow", id: "wake", workflow: "approvals.wf", runId: "x", queue: "default", attempts: 1 })
-      .then((outcome) => { returned = true; return outcome; });
-    try {
-      await Promise.race([committed.promise, turning]);
-      expect(await registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "failed", error: { reason: "unknownOutcome" } });
-      await Promise.race([lostRenewal.promise, turning]);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(returned).toBe(false);
-    } finally {
-      acknowledge.resolve();
-      await turning;
-    }
-    expect(reports).toEqual([{ message: "The outcome of action charge#1 is unknown.", outcome: "failed" }]);
+    await registry.as(scope).run(seed);
+    expect(await registry.jobs.sweep({ limit: 1 })).toEqual({ ...noWork, done: 1 });
+    expect(received).toEqual([{ fresh: true, full: true }]);
   } finally {
     await close();
   }
 });
+
+for (const renewal of ["loses its receipt", "throws"] as const) {
+  pgRace(`a renewal that ${renewal} waits for the committed failure acknowledgement`, async (db) => {
+    const { database, close } = db.connect();
+    const { query } = workflowDb(database, "postgres");
+    const committed = Promise.withResolvers<void>();
+    const acknowledge = Promise.withResolvers<void>();
+    const observedRenewal = Promise.withResolvers<void>();
+    const terminals = new Set<unknown>();
+    const losses = new Set<unknown>();
+    const reports: { message: string; outcome: string | undefined }[] = [];
+    const adapter = outbox(dropSignals(), { lease: 0.03 });
+    const statements = adapter.workflows!.statements;
+    const read = define.query({ async handler() { throw new Error("replacement ran"); } });
+    const wf = workflow({ async handler(ctx) { await ctx.run(read); } });
+    const registry = workflowApp({
+      ...database,
+      async query(client, text, params) {
+        const rows = await database.query(client, text, params);
+        if (text === statements.fail && rows.length) terminals.add(client);
+        if (text === statements.extend && !rows.length) losses.add(client);
+        return rows;
+      },
+      async transaction(run) {
+        let terminal = false;
+        let lost = false;
+        const result = await database.transaction(async (client) => {
+          const value = await run(client);
+          terminal = terminals.delete(client);
+          lost = losses.delete(client);
+          return value;
+        });
+        if (terminal) {
+          committed.resolve();
+          await acknowledge.promise;
+        }
+        if (lost) {
+          observedRenewal.resolve();
+          if (renewal === "throws") throw new Error("renewal connection failed");
+        }
+        return result;
+      },
+    }, adapter, { approvals: { wf, read } }, {
+      onError(error, info) { reports.push({ message: (error as Error).message, outcome: info.outcome }); },
+    });
+    try {
+      await query(`insert into logic_workflow_runs (workflow,run_id,status,scope,depth,available_at,created_at)
+        values ('approvals.wf','x','waiting','{}',1,'2026-01-01T00:00Z','2026-01-01T00:00Z')`);
+      await query(`insert into logic_workflow_steps
+        (workflow,run_id,step,kind,fn,status,attempts,max_attempts,step_id,reservation_receipt,created_at)
+        values ('approvals.wf','x','charge#1','action','approvals.charge','in_flight',1,2,'old-key','interrupted','2026-01-01T00:00Z')`);
+      let returned = false;
+      const turning = registry.jobs.sweep({ limit: 1 })
+        .then((outcome) => { returned = true; return outcome; });
+      try {
+        await Promise.race([committed.promise, turning]);
+        expect(await registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "failed", error: { reason: "unknownOutcome" } });
+        await Promise.race([observedRenewal.promise, turning]);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(returned).toBe(false);
+      } finally {
+        acknowledge.resolve();
+        expect(await turning).toEqual({ ...noWork, failed: 1 });
+      }
+      expect(reports).toEqual([{ message: "The outcome of action charge#1 is unknown. Check the provider before you retry.", outcome: "failed" }]);
+    } finally {
+      await close();
+    }
+  });
+}
 
 pgRace("a caught workflow deadlock survives the transaction aborted error and retries", async (db) => {
   const connection = db.connect();
@@ -292,11 +329,12 @@ pgRace("a caught workflow deadlock survives the transaction aborted error and re
   }
 });
 
-pgRace("several sweepers recover every third interrupted claim beside resumes, cancels and ordinary jobs", async (db) => {
-  const connections = Array.from({ length: 6 }, () => db.connect());
+pgRace("sweepers recover interrupted claims while running and expired turns race resumes and cancels", async (db) => {
+  const connections = Array.from({ length: 7 }, () => db.connect());
   const control = connections[0]!.database;
   const env = workflowDb(control, "postgres");
-  const killed = new Set<string>();
+  const killed: string[] = [];
+  const interrupted = new Error("runner interrupted after claim");
   let claimed = 0;
   let interrupts = 0;
   const ordinary: string[] = [];
@@ -305,79 +343,170 @@ pgRace("several sweepers recover every third interrupted claim beside resumes, c
   const unique = listener({ event: () => incoming, unique: () => "unique", async handler(_ctx, input) { ordinary.push(`unique:${input.value}`); } });
   const replaced = action({ async handler() { ordinary.push("replaced"); } });
   const write = mutation({ input: z.string(), async handler(ctx, runId) { await env.effect(runId, ctx.db); } });
-  const wf = workflow({ waits: { decision: payload }, async handler(ctx) {
-    await ctx.run(write, ctx.workflow.runId);
+  const gates = new Map<string, {
+    entered: PromiseWithResolvers<boolean>;
+    release: PromiseWithResolvers<void>;
+  }>();
+  async function pause(runId: string, expiring: boolean) {
+    const gate = gates.get(runId);
+    if (gate) {
+      gate.entered.resolve(expiring);
+      await gate.release.promise;
+    }
+  }
+  const probe = define.query({ input: z.string(), async handler(_ctx, id) { await pause(id, false); } });
+  const wf = workflow({ waits: { armed: payload, decision: payload }, async handler(ctx) {
+    const id = ctx.workflow.runId;
+    await ctx.run(write, id);
+    await ctx.wait("armed");
+    await ctx.run(probe, id);
     return await ctx.wait("decision");
   } });
   const seed = mutation({ input: z.array(z.string()), async handler(ctx, ids) {
     for (const id of ids) await ctx.start(wf, undefined, { runId: id });
-    for (const value of ["one", "two", "three"]) ctx.emit(incoming, { value });
-    for (const delay of [1, 2]) ctx.schedule(replaced, undefined, { delay, replace: true });
   } });
-  const resume = mutation({ input: z.string(), async handler(ctx, runId) {
-    return ctx.resume(wf, { value: runId }, { runId, wait: "decision" });
+  const seedJobs = mutation({ input: z.object({ values: z.array(z.string()), at: z.string() }), async handler(ctx, input) {
+    for (const value of input.values) ctx.emit(incoming, { value });
+    ctx.schedule(replaced, undefined, { at: new Date(input.at), replace: true });
   } });
-  const modules = { approvals: { wf, write, seed, resume, replaced, incoming, keyed, unique } };
+  const resume = mutation({ input: z.object({ runId: z.string(), wait: z.enum(["armed", "decision"]) }), async handler(ctx, { runId, wait }) {
+    return wait === "armed"
+      ? ctx.resume(wf, { value: runId }, { runId, wait: "armed" })
+      : ctx.resume(wf, { value: runId }, { runId, wait: "decision" });
+  } });
+  const modules = { approvals: { wf, write, probe, seed, seedJobs, resume, replaced, incoming, keyed, unique } };
   const adapter = () => outbox(dropSignals(), { lease: 3600 });
   const controlApp = workflowApp(control, adapter(), modules);
   const ids = Array.from({ length: 18 }, (_, i) => `id-${String(i).padStart(2, "0")}`);
-  const sweepers = connections.slice(1, 5).map(({ database }) => {
-    const watched = watchTransactions(database, "postgres", {
-      afterCommit({ claims }) {
+  const sweepers = connections.slice(1, 5).map(({ database }) =>
+    workflowApp(watchTransactions(database, "postgres", {
+      async afterCommit({ claims }) {
         for (const claim of claims) {
           if (++claimed % 3 !== 0) continue;
           interrupts++;
-          killed.add(String(claim.run_id));
-          throw new Error("runner interrupted after claim");
+          const id = String(claim.run_id);
+          if (gates.has(id)) await pause(id, true);
+          else killed.push(id);
+          throw interrupted;
         }
       },
-    });
-    return workflowApp(watched, adapter(), modules, { onError() {} });
+    }), adapter(), modules));
+  const operators = connections.slice(5).map(({ database }) => workflowApp(database, adapter(), modules));
+  const sweep = (worker: typeof controlApp) => worker.jobs.sweep({ limit: 1 }).catch((error) => {
+    if (error !== interrupted) throw error;
+    return noWork;
   });
-  const senders = workflowApp(connections[5]!.database, adapter(), modules);
-  const handled = new Set<string>();
+  async function drain() {
+    for (let round = 0; round < 40; round++) {
+      const outcomes = await Promise.all(sweepers.map(sweep));
+      const expired = killed.splice(0);
+      for (const id of expired) await expireLease(env, id);
+      if (!expired.length && outcomes.every((result) => !result.done)) return;
+    }
+    throw new Error("The sweepers did not drain due work");
+  }
+
+  const expected = new Map<string, "done" | "cancelled">();
+  const races = { running: { resumed: 0, cancelled: 0 }, expired: { resumed: 0, cancelled: 0 } };
   try {
     await controlApp.as(scope).run(seed, ids);
-    await env.query(`update logic_jobs set available_at = ${env.time(1)}`, [+at(0)]);
-    for (let round = 0; round < 40 && handled.size < ids.length; round++) {
-      const turns = sweepers.map((sweeper) => sweeper.jobs.sweep({ limit: 2 }).catch((e) => {
-        if (!(e instanceof Error) || !e.message.includes("runner interrupted after claim")) throw e;
+    const staged = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const firstApp = workflowApp(watchTransactions(control, "postgres", {
+      async beforeCommit() {
+        staged.resolve();
+        await release.promise;
+      },
+    }), adapter(), modules);
+    const firstAt = new Date(Date.now() + 600_000).toISOString();
+    const secondAt = new Date(Date.now() + 700_000).toISOString();
+    const first = firstApp.as(scope).run(seedJobs, { values: ["one", "two"], at: firstAt });
+    let second: Promise<unknown> | undefined;
+    try {
+      await Promise.race([staged.promise, first]);
+      const sender = workflowDb(connections[5]!.database, "postgres");
+      const observer = workflowDb(connections[6]!.database, "postgres");
+      const [senderPid] = await sender.query("select pg_backend_pid() as pid");
+      second = operators[0]!.as(scope).run(seedJobs, { values: ["three"], at: secondAt });
+      void second.catch(() => {});
+      let blocked = false;
+      for (let i = 0; i < 500 && !blocked; i++) {
+        const [row] = await observer.query("select cardinality(pg_blocking_pids($1)) as count", [senderPid!.pid]);
+        blocked = Number(row?.count) > 0;
+      }
+      expect(blocked).toBe(true);
+    } finally {
+      release.resolve();
+      await Promise.all([first, second]);
+    }
+    expect(await env.query("select job->>'runAt' as scheduled from logic_jobs where job->>'fn' = 'approvals.replaced'"))
+      .toEqual([{ scheduled: secondAt }]);
+
+    await env.query("update logic_workflow_runs set available_at = $1::timestamptz + interval '10 seconds' * (1 + right(run_id, 2)::int)", [at(0).toISOString()]);
+    await env.query(`update logic_jobs set available_at = $1::timestamptz + make_interval(secs => case
+      when job->>'fn' = 'approvals.replaced' then 45
+      when job->>'listener' = 'approvals.unique' then 25
+      when job->'envelope'->'payload'->>'value' = 'one' then 15
+      when job->'envelope'->'payload'->>'value' = 'two' then 35
+      else 55 end)`, [at(0).toISOString()]);
+    expect(await sweep(sweepers[0]!)).toEqual({ ...noWork, done: 1 });
+    expect(await env.effects()).toEqual([ids[0]]);
+    expect(await sweep(sweepers[0]!)).toEqual({ ...noWork, done: 1 });
+    expect(ordinary).toEqual(["key:one"]);
+    await drain();
+    expect(await env.effects()).toEqual(ids);
+
+    for (let start = 0; start < ids.length; start += sweepers.length) {
+      const group = ids.slice(start, start + sweepers.length);
+      await Promise.all(group.map(async (runId, i) => {
+        expect(await operators[i % operators.length]!.as(scope).run(resume, { runId, wait: "armed" })).toBe("resumed");
+        gates.set(runId, { entered: Promise.withResolvers<boolean>(), release: Promise.withResolvers<void>() });
       }));
-      const transitions = ids.filter((id) => !handled.has(id)).map(async (id) => {
-        const run = await senders.workflows.get(wf, { runId: id });
-        if (run?.status !== "waiting" || !run.waitingFor) return;
-        if (Number(id.slice(-2)) % 2 === 0) expect(await senders.workflows.cancel(wf, { runId: id })).toBe(true);
-        else expect(await senders.as(scope).run(resume, id)).toBe("resumed");
-        handled.add(id);
-      });
-      await Promise.all([...turns, ...transitions]);
-      const expired = [...killed];
-      killed.clear();
-      for (const id of expired) await expireLease(env, id);
+      const turns = group.map((_, i) => sweep(sweepers[i]!));
+      try {
+        const expiring = await Promise.race([
+          Promise.all(group.map((id) => gates.get(id)!.entered.promise)),
+          Promise.race(turns).then(() => { throw new Error("A turn ended before its race barrier"); }),
+        ]);
+        for (const [i, id] of group.entries()) {
+          if (expiring[i]) await expireLease(env, id);
+        }
+        await Promise.all(group.map(async (runId, i) => {
+          const operator = operators[i % operators.length]!;
+          expect(await operator.workflows.get(wf, { runId })).toMatchObject({ status: "running" });
+          const counts = races[expiring[i] ? "expired" : "running"];
+          if (counts.resumed === counts.cancelled) {
+            counts.resumed++;
+            expect(await operator.as(scope).run(resume, { runId, wait: "decision" })).toBe("kept");
+            expected.set(runId, "done");
+          } else {
+            counts.cancelled++;
+            expect(await operator.workflows.cancel(wf, { runId })).toBe(true);
+            expected.set(runId, "cancelled");
+          }
+        }));
+      } finally {
+        for (const gate of gates.values()) gate.release.resolve();
+        gates.clear();
+        await Promise.all(turns);
+      }
+      await drain();
     }
-    expect(handled.size).toBe(ids.length);
-    for (let round = 0; round < 16; round++) {
-      const results = await Promise.all(sweepers.map((sweeper) => sweeper.jobs.sweep({ limit: 1 }).catch((e) => {
-        if (!(e instanceof Error) || !e.message.includes("runner interrupted after claim")) throw e;
-      })));
-      const expired = [...killed];
-      killed.clear();
-      for (const id of expired) await expireLease(env, id);
-      if (!expired.length && results.every((r) => !r?.done)) break;
-    }
-    const runs = await Promise.all(ids.map((id) => controlApp.workflows.get(wf, { runId: id })));
-    expect(runs.map((run) => run?.status)).toEqual(ids.map((_, index) => index % 2 === 0 ? "cancelled" : "done"));
+
+    for (const count of Object.values(races).flatMap(Object.values)) expect(count).toBeGreaterThan(0);
+    const runs = await Promise.all(ids.map((runId) => controlApp.workflows.get(wf, { runId })));
+    expect(runs.map((run) => run?.status)).toEqual(ids.map((id) => expected.get(id)));
+    for (const run of runs) if (run?.status === "done") expect(run.output).toEqual({ value: run.runId });
     const effects = await env.effects();
     const duplicates = effects.length - new Set(effects).size;
     expect(effects).toEqual(ids);
     expect(duplicates).toBe(0);
-    expect(interrupts).toBeGreaterThan(0);
     expect(interrupts).toBe(Math.floor(claimed / 3));
     expect(ordinary.filter((value) => value.startsWith("key:"))).toEqual(["key:one", "key:two", "key:three"]);
     expect(ordinary.filter((value) => value.startsWith("unique:"))).toEqual(["unique:one"]);
     expect(ordinary.filter((value) => value === "replaced")).toHaveLength(1);
     expect(await env.jobRows()).toEqual([]);
-    console.info(`workflow race: ${runs.length} runs, ${interrupts} kills, ${sweepers.length} sweepers, ${duplicates} duplicates (${claimed} claims)`);
+    console.info(`workflow race: ${runs.length} runs, ${interrupts} kills, ${sweepers.length} sweepers, ${duplicates} duplicates (${claimed} claims); ${JSON.stringify(races)}`);
   } finally {
     await Promise.all(connections.map((connection) => connection.close()));
   }

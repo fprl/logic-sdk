@@ -13,7 +13,7 @@ function cli(cwd: string, ...args: string[]) {
   return { code: r.status, out: r.stdout, err: r.stderr, json: () => JSON.parse(r.stdout) };
 }
 
-test("list: every function and listener, with kind and policy", () => {
+test("list: definitions with kind and policy", () => {
   const rows = cli(app, "list", "--json").json();
   expect(rows).toContainEqual(expect.objectContaining({ id: "bookings.confirm", kind: "mutation", authorize: "staff" }));
   expect(rows).toContainEqual(expect.objectContaining({ id: "availability.hold", kind: "mutation", authorize: null }));
@@ -31,14 +31,14 @@ test("descriptions come from the JSDoc above each export: its first paragraph, o
 
 test("list filters by module and kind", () => {
   const ids = cli(app, "list", "--module", "bookings", "--kind", "mutation", "--json").json().map((r: { id: string }) => r.id);
-  expect(ids.sort()).toEqual(["bookings.(private) confirmPaid", "bookings.cancel", "bookings.confirm", "bookings.request"]);
+  expect(ids.sort()).toEqual(["bookings.(private) confirmPaid", "bookings.cancel", "bookings.confirm", "bookings.expire", "bookings.remindToPay", "bookings.request"]);
 });
 
 test("show: schemas from the registry, edges from the source (through this module's helpers too)", () => {
   const fn = cli(app, "show", "bookings.confirm", "--json").json();
   expect(fn.input.properties.bookingId).toMatchObject({ type: "string", format: "uuid" });
   expect(fn.output.properties).not.toHaveProperty("accountId");
-  expect(fn.runs).toEqual(["availability.hold"]); // in confirmBooking(ctx, id), a data.ts helper
+  expect(cli(app, "show", "bookings.request", "--json").json().runs).toContain("availability.hold");
   expect(fn.emits).toEqual(["bookings.confirmed"]);
   expect(fn.calledBy).toEqual([]);
   expect(cli(app, "show", "bookings.(private) confirmPaid", "--json").json()).toMatchObject({ private: true, calledBy: ["bookings.checkout"] });
@@ -63,6 +63,49 @@ test("graph: runs, emits and triggers, as JSON or Mermaid", () => {
   const mermaid = cli(app, "graph", "--format", "mermaid").out;
   expect(mermaid.startsWith("flowchart LR")).toBe(true);
   expect(mermaid).toContain("bookings_confirm -. bookings.confirmed .-> tasks_prepareStay");
+});
+
+test("list: a workflow row names its waits and the kind filter selects it", () => {
+  const rows = cli(app, "list", "--kind", "workflow", "--json").json();
+  expect(rows).toEqual([expect.objectContaining({ id: "bookings.awaitPayment", kind: "workflow", authorize: null })]);
+  const output = cli(app, "list", "--kind", "workflow").out;
+  expect(output).toContain("waits for paid");
+  expect(output).toContain("Release held dates");
+});
+
+test("show: a workflow has a source, input, wait schemas and step targets", () => {
+  const wf = cli(app, "show", "bookings.awaitPayment", "--json").json();
+  expect(wf).toMatchObject({
+    kind: "workflow",
+    module: "bookings",
+    at: { file: "src/bookings/workflows.ts" },
+    input: { properties: { bookingId: { type: "string", format: "uuid" } } },
+    waits: { paid: { properties: { chargeId: { type: "string" } } } },
+    runs: ["bookings.remindToPay", "bookings.expire"],
+  });
+  const output = cli(app, "show", "bookings.awaitPayment").out;
+  for (const part of ["src/bookings/workflows.ts", "bookingId", "paid", "chargeId", "bookings.expire"]) {
+    expect(output).toContain(part);
+  }
+});
+
+test("graph: workflow steps and callers appear in text, JSON and Mermaid", () => {
+  const id = "bookings.awaitPayment";
+  const { nodes, edges } = cli(app, "graph", "--module", "bookings", "--format", "json").json();
+  expect(nodes).toContainEqual({ id, kind: "workflow" });
+  expect(edges).toEqual(expect.arrayContaining([
+    { from: id, to: "bookings.remindToPay", type: "runs" },
+    { from: "bookings.request", to: id, type: "starts" },
+    { from: "bookings.(private) confirmPaid", to: id, type: "resumes" },
+    { from: "bookings.cancel", to: id, type: "cancels" },
+  ]));
+  const plain = cli(app, "graph", "--module", "bookings").out;
+  const mermaid = cli(app, "graph", "--module", "bookings", "--format", "mermaid").out;
+  for (const verb of ["starts", "resumes", "cancels"]) {
+    expect(plain).toContain(verb + " " + id);
+    expect(mermaid).toContain("-->|" + verb + "| bookings_awaitPayment");
+  }
+  expect(mermaid).toContain("bookings_awaitPayment --> bookings_remindToPay");
 });
 
 test("mistakes are usage errors (exit 2) with a suggestion", () => {

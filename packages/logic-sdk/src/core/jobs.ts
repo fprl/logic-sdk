@@ -207,7 +207,7 @@ export interface JobsDeps {
   /** `jobs.failed`: where failed jobs are kept when the adapter keeps none. */
   failedStore: FailedJobs | undefined;
   claimNext?: WorkflowSweep["claimNext"];
-  runWorkflow(job: WorkflowJob, queued?: Job[], claim?: WorkflowClaim): Promise<WorkflowFailure | undefined>;
+  runWorkflow(job: WorkflowJob | WorkflowClaim, queued?: Job[]): Promise<WorkflowFailure | undefined>;
   maxEventDepth: number;
   /** `jobs.queues`: the queues besides `"default"`. */
   queues: readonly string[];
@@ -370,10 +370,10 @@ export function makeJobs(deps: JobsDeps) {
     return loaded;
   }
 
-  async function workflowOutcome(job: WorkflowJob, queued?: Job[], claim?: WorkflowClaim): Promise<"done" | "failed"> {
-    const info = infoOf(job);
+  async function workflowOutcome(job: WorkflowJob | WorkflowClaim, queued?: Job[]): Promise<"done" | "failed"> {
+    const info = "receipt" in job ? { source: job.workflow } : infoOf(job);
     try {
-      const failure = await deps.runWorkflow(job, queued, claim);
+      const failure = await deps.runWorkflow(job, queued);
       if (failure) {
         report(new Error(failure.message), { ...info, outcome: "failed" });
         return "failed";
@@ -514,9 +514,7 @@ export function makeJobs(deps: JobsDeps) {
     ...(deps.claimNext && {
       workflowSweep: {
         claimNext: deps.claimNext,
-        run: (claim) => workflowOutcome({
-          kind: "workflow", id: crypto.randomUUID(), workflow: claim.workflow, runId: claim.runId, queue: "default", attempts: 1,
-        }, queued, claim),
+        run: (claim) => workflowOutcome(claim, queued),
       },
     }),
   });

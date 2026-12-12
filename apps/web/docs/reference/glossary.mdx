@@ -194,6 +194,12 @@ Code that converts a platform signal into an SDK operation.
 A definition's registered name, with its module key.
 
   </dd>
+  <dt id="inbox">Inbox</dt>
+  <dd>
+
+The stored resume values for a workflow run. A wait takes the oldest value for its name.
+
+  </dd>
   <dt id="input">Input</dt>
   <dd>
 
@@ -221,6 +227,12 @@ A registered function outside the public API.
   <dd>
 
 One listener delivery, scheduled call, or cron run.
+
+  </dd>
+  <dt id="journal">Journal</dt>
+  <dd>
+
+The recorded steps for a workflow run. The SDK uses their results and errors when the handler runs again.
 
   </dd>
 </dl>
@@ -463,6 +475,12 @@ The check that data matches a schema.
 ## W
 
 <dl className="glossary">
+  <dt id="wake">Wake</dt>
+  <dd>
+
+A request to claim a specific workflow run. A sweep can claim a due run if the wake never arrives.
+
+  </dd>
   <dt id="wait">Wait</dt>
   <dd>
 

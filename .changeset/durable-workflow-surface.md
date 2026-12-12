@@ -2,4 +2,12 @@
 "logic-sdk": minor
 ---
 
-Add workflow definitions, transactional start, resume and cancel, and operators for inspecting, retrying and pruning runs in Postgres and SQLite. Execute workflow handlers with replayable function steps, timers, and waits, and test them with simulated time. Share sweep slots between jobs and due runs, and recover workflow work through the Node and Workers hosts.
+Use workflows for work that must continue after a pause or restart. Workflows store their progress in Postgres or SQLite. Start, resume, or cancel a run from a mutation. Use query, mutation, and action steps, plus sleeps and named waits.
+
+Mutation writes commit with the step's recorded result. An action's stable step ID can serve as its provider idempotency key. Use `registry.workflows` to inspect, retry, cancel, or prune runs. Use the Node or Cloudflare hosts to run due work. Test workflows with simulated time and the jobs harness.
+
+This release also fixes these issues:
+
+- Validation issues with no path keep their app error when the workflow records it.
+- Node workers keep wakes that arrive during a sweep. They stop without an extra poll delay when a sweep ends during shutdown.
+- The test harness preserves earlier inline failures and runs newly due work at its simulated time. A failed drain keeps work it has yet to dispatch.

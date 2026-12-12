@@ -70,7 +70,7 @@ export type WorkflowClock = () => number | null;
 type Lost = "lost";
 type Rejected = "rejected";
 type FailedRun = { outcome: "failed"; failure: WorkflowFailure };
-type Recorded = true | Lost | Rejected | FailedRun;
+type Recorded = true | Lost | Rejected | FailedRun | "backedOff";
 type StepOutcome = { result: unknown; error?: never } | { error: unknown; result?: never };
 type Settlement = { misuse: boolean; misuseMessage?: string };
 type Completion = { output: unknown; failure?: never } | { failure: WorkflowFailure & { reason: "threw"; step?: never }; output?: never };
@@ -82,17 +82,18 @@ export interface WorkflowStore {
   reconcileStep(tx: WorkflowClient, run: OwnedRun, step: string): Promise<JournalEntry | null | Lost>;
   start(tx: WorkflowClient, key: RunKey, args: { input: string | null; scope: string; depth: number }, clock: WorkflowClock): Promise<{ runId: string; existing: boolean }>;
   resume(tx: WorkflowClient, key: RunKey, wait: string, value: unknown, clock: WorkflowClock): Promise<ResumeResult>;
-  lockDue(tx: WorkflowClient, clock: WorkflowClock): Promise<RunRow | undefined>;
+  sampleClock(tx: WorkflowClient, clock: WorkflowClock): Promise<Timestamp>;
+  lockDue(tx: WorkflowClient, cutoff: Timestamp): Promise<RunRow | undefined>;
   claimLocked(tx: WorkflowClient, row: RunRow, clock: WorkflowClock): Promise<OwnedRun | false>;
   claim(tx: WorkflowClient, key: RunKey | undefined, clock: WorkflowClock): Promise<OwnedRun | false>;
   extend(tx: WorkflowClient, run: OwnedRun, clock: WorkflowClock): Promise<boolean | Lost>;
-  parkSleep(tx: WorkflowClient, run: OwnedRun, step: string, time: { delay: number } | { at: Date }, clock: WorkflowClock, settlement?: Settlement): Promise<"parked" | Lost | Rejected | FailedRun>;
+  parkSleep(tx: WorkflowClient, run: OwnedRun, step: string, time: { delay: number; at?: never } | { at: Date; delay?: never }, clock: WorkflowClock, settlement?: Settlement): Promise<"parked" | Lost | Rejected | FailedRun>;
   parkWait(tx: WorkflowClient, run: OwnedRun, step: string, wait: string, timeout: number | undefined, clock: WorkflowClock, settlement?: Settlement): Promise<"parked" | Lost | Rejected | FailedRun | { value: object }>;
   reserveAction(tx: WorkflowClient, run: OwnedRun, step: ActionStep, clock: WorkflowClock, inheritedAttempt?: number): Promise<Lost | Rejected | FailedRun | { stepId: string; attempt: number }>;
   /** A mutation's record hook rolls back its transaction if this does not apply. */
-  recordStep(tx: WorkflowClient, run: OwnedRun, step: SettlingStep, outcome: StepOutcome, clock: WorkflowClock, settlement?: Settlement): Promise<true | Lost | Rejected | FailedRun>;
+  recordStep(tx: WorkflowClient, run: OwnedRun, step: SettlingStep, outcome: StepOutcome, clock: WorkflowClock, settlement?: Settlement): Promise<Recorded>;
   recordSelfCancelledStep(tx: SelfCancelledTransaction, step: MutationStep, result: unknown, clock: WorkflowClock): Promise<true | Rejected>;
-  recordFailure(tx: WorkflowClient, run: OwnedRun, step: SettlingStep, error: unknown, retryable: boolean, clock: WorkflowClock, settlement: Settlement): Promise<true | "backedOff" | Lost | Rejected | FailedRun>;
+  recordFailure(tx: WorkflowClient, run: OwnedRun, step: SettlingStep, error: unknown, retryable: boolean, clock: WorkflowClock, settlement: Settlement): Promise<Recorded>;
   backoff(tx: WorkflowClient, run: OwnedRun, step: SettlingStep, error: unknown, clock: WorkflowClock, settlement?: Settlement): Promise<true | Lost | Rejected | FailedRun>;
   complete(tx: WorkflowClient, run: OwnedRun, completion: Completion, clock: WorkflowClock, settlement?: Settlement & { outstanding?: boolean }): Promise<true | Lost | FailedRun>;
   fail(tx: WorkflowClient, run: OwnedRun, failure: WorkflowFailure, clock: WorkflowClock): Promise<true | Lost>;
@@ -180,7 +181,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
   const getStep = (tx: WorkflowClient, key: RunKey, step: string) => one<StepRow>(tx, statements.getStep, [...keyOf(key), step]);
   const inFlight = async (tx: WorkflowClient, key: RunKey) =>
     (await one<{ step: string }>(tx, statements.inFlight, keyOf(key)))?.step;
-  const lockDue = (tx: WorkflowClient, clock: WorkflowClock) => one<RunRow>(tx, statements.lockDueRun, [clock()]);
+  const lockDue = (tx: WorkflowClient, cutoff: Timestamp) => one<RunRow>(tx, statements.lockDueRun, [cutoff]);
   const nowOf = async (tx: WorkflowClient, clock: WorkflowClock) =>
     (await one<{ now: Timestamp }>(tx, statements.clock, [clock()]))!.now;
   const timeFacts = async (tx: WorkflowClient, row: RunRow, now: Timestamp) => {
@@ -201,8 +202,8 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
   });
   const failureOf = (decision: "failMisuse" | "failUnknownOutcome", settlement?: Settlement, unresolvedAction?: string): WorkflowFailure =>
     decision === "failMisuse"
-      ? { reason: "misuse", message: settlement?.misuseMessage ?? "The workflow handler must await each durable call before starting another or returning." }
-      : { reason: "unknownOutcome", message: `The outcome of action ${unresolvedAction} is unknown.`, step: unresolvedAction! };
+      ? { reason: "misuse", message: settlement?.misuseMessage ?? "Await each durable call before you call another step or return." }
+      : { reason: "unknownOutcome", message: `The outcome of action ${unresolvedAction} is unknown. Check the provider before you retry.`, step: unresolvedAction! };
   async function failAt(tx: WorkflowClient, run: OwnedRun, failure: WorkflowFailure, now: Timestamp): Promise<FailedRun> {
     requireRow(await query(tx, statements.failAt, [encodeWorkflowValue(failure, "workflow failure"), now, ...receiptOf(run)]), "failure");
     return { outcome: "failed", failure };
@@ -218,7 +219,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     ]));
     return decideRun("running", "fail", { owned }) === "fail" ? true : "lost";
   }
-  const limitFailure: WorkflowFailure = { reason: "limit", message: "The workflow journal is limited to 1,000 steps." };
+  const limitFailure: WorkflowFailure = { reason: "limit", message: "The run reached 1,000 steps. Split the work into separate runs." };
 
   async function insertStep(tx: WorkflowClient, key: RunKey, step: StepRow, now: Timestamp, receipt: string | null) {
     const terminal = step.status === "done" || step.status === "error";
@@ -252,7 +253,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
 
   async function park(
     tx: WorkflowClient, run: OwnedRun, step: string,
-    timer: { kind: "sleep"; time: { delay: number } | { at: Date } } | { kind: "wait"; wait: string; timeout: number | undefined },
+    timer: { kind: "sleep"; time: { delay: number; at?: never } | { at: Date; delay?: never } } | { kind: "wait"; wait: string; timeout: number | undefined },
     clock: WorkflowClock, settlement?: Settlement,
   ): Promise<"parked" | Lost | Rejected | FailedRun | { value: object }> {
     if (!await lockOwned(tx, run)) return "lost";
@@ -280,11 +281,10 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     if (registration === "limit") return failAt(tx, run, limitFailure, now);
     if (timer.kind === "sleep") {
       let at: Timestamp;
-      if ("delay" in timer.time) at = await later(tx, now, timer.time.delay);
-      else {
+      if (timer.time.at !== undefined) {
         const requested = timer.time.at.getTime();
         at = (await one<{ at: Timestamp }>(tx, statements.sleepAt, [now, requested]))!.at;
-      }
+      } else at = await later(tx, now, timer.time.delay);
       await insertStep(tx, run, timerEntry(step, "sleep", null, "done", null), now, run.receipt);
       requireRow(await query(tx, statements.parkSleep, [at, ...receiptOf(run)]), "sleep");
       return "parked";
@@ -301,17 +301,9 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
   }
 
   async function settleStep(
-    tx: WorkflowClient, run: OwnedRun, step: SettlingStep | MutationStep, outcome: StepOutcome, clock: WorkflowClock,
-    operation: "recordStep" | "backoff", settlement?: Settlement, selfCancelled?: boolean,
-  ): Promise<Recorded>;
-  async function settleStep(
-    tx: WorkflowClient, run: OwnedRun, step: SettlingStep, outcome: StepOutcome, clock: WorkflowClock,
-    operation: "retryableFailure", settlement: Settlement,
-  ): Promise<Recorded | "backedOff">;
-  async function settleStep(
     tx: WorkflowClient, run: OwnedRun, step: SettlingStep, outcome: StepOutcome, clock: WorkflowClock,
     operation: "recordStep" | "backoff" | "retryableFailure", settlement?: Settlement, selfCancelled = false,
-  ): Promise<Recorded | "backedOff"> {
+  ): Promise<Recorded> {
     if (!selfCancelled && !await lockOwned(tx, run)) return "lost";
     const entry = await getStep(tx, run, step.step);
     const action = step.kind === "action";
@@ -352,7 +344,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
       return failAt(tx, run, failureOf("failMisuse", settlement), now);
     if (decision === "backoff") {
       requireRow(await query(tx, statements.backoff, [await later(tx, now, backoff(attempts)), ...receiptOf(run)]), "backoff");
-      if (operation === "retryableFailure") return "backedOff";
+      return "backedOff";
     }
     return true;
   }
@@ -412,7 +404,9 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
         const decision = decideRun(row.status, "start", {
           equalInput: (row.input === null ? null : canonical(JSON.parse(row.input))) === input,
         });
-        if (decision === "differentInput") throw new AppError("rejected", `${key.workflow}.differentInput`);
+        if (decision === "differentInput") throw new AppError("rejected", `${key.workflow}.differentInput`, undefined, {
+          message: "This run ID has different input. Use the original input or a new run ID.",
+        });
         return { runId: key.runId, existing: true };
       }
     },
@@ -439,10 +433,11 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
       }
     },
 
+    sampleClock: nowOf,
     lockDue,
     claimLocked,
     async claim(tx, key, clock) {
-      const row = key ? await lock(tx, key) : await lockDue(tx, clock);
+      const row = key ? await lock(tx, key) : await lockDue(tx, await nowOf(tx, clock));
       return row ? claimLocked(tx, row, clock) : false;
     },
 
@@ -492,7 +487,10 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
       ? settleStep(tx, run, step, { error }, clock, "retryableFailure", settlement)
       : settleStep(tx, run, step, { error }, clock, "recordStep", settlement),
 
-    backoff: (tx, run, step, error, clock, settlement) => settleStep(tx, run, step, { error }, clock, "backoff", settlement),
+    async backoff(tx, run, step, error, clock, settlement) {
+      const result = await settleStep(tx, run, step, { error }, clock, "backoff", settlement);
+      return result === "backedOff" ? true : result;
+    },
 
     async complete(tx, run, completion, clock, settlement) {
       if (!await lockOwned(tx, run)) return "lost";

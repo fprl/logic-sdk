@@ -8,7 +8,7 @@ description: Look up registry options, definers, callers, and context members.
 ## `init`
 
 ```ts
-const { query, mutation, action, event, listener, cron, error, createRegistry } = init<Config>();
+const { query, mutation, action, event, listener, cron, workflow, error, createRegistry } = init<Config>();
 ```
 
 {/* source: packages/logic-sdk/src/core/types.ts (Config) */}
@@ -23,7 +23,7 @@ const { query, mutation, action, event, listener, cron, error, createRegistry } 
 
 ## `createRegistry`
 
-Use the same `init` for the registry, functions, listeners, and crons.
+Use the same `init` for the registry and its definitions.
 
 Mutations need a database adapter. If `init` declares `db`, supply `database`. Supply `services` and `config` if their types require fields. Module keys prefix IDs.
 
@@ -53,6 +53,7 @@ See [when `load` is required](/docs/concepts/jobs#scope).
 | `registry.definitions` | Registered definitions and their IDs. |
 | `registry.idOf(definition)` | Registered ID. Throws for unregistered definitions. |
 | `registry.jobs` | [Job operations](/docs/concepts/jobs#operations). |
+| `registry.workflows` | [Workflow operations](#workflow-operations). |
 | `caller.scope` | Bound scope. |
 | `caller.run(fn, input?, options?)` | Output or a thrown error. |
 | `caller.try(fn, input?, options?)` | `{ ok: true, value }` or `{ ok: false, error }`. Unexpected exceptions still throw. |
@@ -72,6 +73,8 @@ Omit input only if its type permits `undefined`.
 | `db` | Reader | Transaction | | | |
 | `services`, `signal` | | | Yes | Yes | Yes |
 | `emit`, `schedule` | | Yes | | | |
+| `start`, `resume`, `cancel` | | Yes | | | |
+| `stepId` | | | In an action step | | |
 | `event` | | | | Yes | |
 | `cron` | | | | | Yes |
 
@@ -133,14 +136,61 @@ Each definer's `id` accepts ASCII letters, digits, `_`, and `-`. It defaults to 
 | Cron | `timezone` | IANA time zone. Default UTC. |
 | Cron | `scope` | Required whole scope. |
 
+### `workflow`
+
+| Field | Value |
+|---|---|
+| `id` | Stable local ID. The default is the export name. |
+| `input` | Optional schema for start input. |
+| `output` | Optional schema for the handler's result. |
+| `waits` | Map of wait names to schemas that parse plain objects. |
+| `handler` | Required async function. It receives `WorkflowCtx` and the parsed input. |
+
+Workflow inputs, scope, step results, and outputs use plain data. Use JSON values and plain objects. A function with no result can return `undefined`.
+
+### Workflow context
+
+| Call | Result |
+|---|---|
+| `ctx.run(fn, input?, options?)` | Runs a registered query, mutation, or action step. Replay uses its recorded result or error. |
+| `ctx.sleep({ delay, step? })` | Waits for a number of seconds. |
+| `ctx.sleep({ at, step? })` | Waits until a `Date`. |
+| `ctx.wait(name, { timeout?, step? }?)` | Returns the named wait's parsed value. With a timeout in seconds, it can return `null`. |
+
+`ctx.workflow` has `runId`, `name`, and `createdAt`. Use `ctx.error` to raise an app error.
+
+Use `step` to give a step a stable name. The SDK counts repeated uses of a name. Function steps default to the function ID. A wait uses its wait name. A sleep uses `sleep`.
+
+For `ctx.run`, set `attempts` to change the default of one attempt. A step with attempts left can retry a conflict or an unexpected error. Set `unstableInput: true` only if replay can use a recorded result for changed input.
+
+An action step gets `ctx.stepId` for provider idempotency. Other action calls get `undefined`.
+
+### Workflow operations
+
+Call the first three operations in a mutation. They share its transaction.
+
+| Call | Result |
+|---|---|
+| `ctx.start(workflow, input?, { runId? }?)` | Returns `{ runId, existing }`. Omit `runId` for a UUID. |
+| `ctx.resume(workflow, value, { runId, wait })` | Returns `"resumed"`, `"kept"`, `"finished"`, or `"missing"`. The wait schema defines the input type. |
+| `ctx.cancel(workflow, { runId })` | Returns `true` if the run changed to cancelled. |
+| `registry.workflows.get(workflow, { runId })` | Returns a `WorkflowRun` or `null`. |
+| `registry.workflows.retry(workflow, { runId })` | Returns `true` if the run was failed and the SDK queued it for retry. |
+| `registry.workflows.cancel(workflow, { runId })` | Cancels a run with the same rules as `ctx.cancel`. |
+| `registry.workflows.prune({ before })` | Deletes done and cancelled runs that finished before the `Date`. Returns the count. |
+
+Pass `undefined` as the input to set a run ID for a workflow without input. Use `registry.definitions.workflows` to read the registered definitions and their IDs.
+
+Test `run.status` before you read state fields. Done runs expose `output`. Failed runs expose `error`. Waiting runs expose `waitingFor` and `deadline`.
+
 ## Type helpers
 
 {/* source: packages/logic-sdk/src/core/types.ts */}
 
 | Type | Result |
 |---|---|
-| `Input<typeof fn>` | Input before validation. Also accepts a schema type. |
-| `Output<typeof fn>` | Return type. For a schema, the parsed type. |
+| `Input<typeof fn>` | Input for a function, workflow, or schema before validation. |
+| `Output<typeof fn>` | Output for a function, workflow, or schema. |
 | `AppErrorOf<typeof registry>` | Error union typed by code. |
 | `CallerOf<typeof registry>` | Caller with the registry's scope and errors. |
 | `EventOf<typeof registry>` | Union of `{ name, payload }` with unparsed payload types. |
@@ -148,5 +198,6 @@ Each definer's `id` accepts ASCII letters, digits, `_`, and `-`. It defaults to 
 ## See also
 
 - [Functions](/docs/concepts/functions)
+- [Workflows](/docs/concepts/workflows)
 - [Adapters](/docs/reference/adapters)
 - [Errors](/docs/reference/errors)

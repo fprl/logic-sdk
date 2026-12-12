@@ -91,7 +91,7 @@ test("jobsSchema is the table Drizzle users re-export", async () => {
   await client.close();
 });
 
-test("phase 2: Postgres workflow DDL matches the Drizzle tables", async () => {
+test("Postgres workflow DDL matches the Drizzle tables", async () => {
   const client = new PGlite();
   try {
     await client.exec(workflowsSchema);
