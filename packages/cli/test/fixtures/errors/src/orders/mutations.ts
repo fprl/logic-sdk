@@ -4,7 +4,7 @@ import * as stock from "../stock";
 import { findOrder } from "./data";
 
 export const empty = error();
-export const expired = error();
+export const expired = error({ id: "timeout" });
 
 export const followUp = workflow({
   async handler(ctx) { throw ctx.error(expired); },

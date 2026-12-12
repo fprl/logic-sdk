@@ -430,7 +430,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     async defer(tx, run, clock) {
       if (!await lockOwned(tx, run)) return false;
       const now = await nowOf(tx, clock);
-      return Boolean(await one(tx, statements.parkSleep, [await later(tx, now, backoff(1)), ...receiptOf(run)]));
+      return Boolean(await one(tx, statements.parkSleep, [await later(tx, now, lease), ...receiptOf(run)]));
     },
 
     async extend(tx, run, clock) {

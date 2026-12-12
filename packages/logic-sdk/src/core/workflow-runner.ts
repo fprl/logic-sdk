@@ -187,7 +187,6 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
       const decision = decideStep(entry?.kind ?? kind, entry?.status ?? "absent", "replay", {
         matches: !entry || (entry.kind === kind && matches(entry)),
         hasRoom: entries < 1_000,
-        hasBudget: !entry || entry.attempts < entry.maxAttempts,
         blockedByUnresolved: Boolean(inherited && inherited.step !== step),
       });
       switch (decision) {
@@ -339,9 +338,10 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
         }) as never;
       },
       sleep(options) {
-        const { step: base = "sleep", at, delay } = options;
-        const time = at === undefined ? { delay: delay! } : { at: new Date(at.getTime()) };
+        const base = options.step ?? "sleep";
         if (!admit(base)) return suspended;
+        const { at, delay } = options;
+        const time = at === undefined ? { delay: delay! } : { at: new Date(at.getTime()) };
         if (time.at === undefined ? !validDelay(time.delay) : Number.isNaN(time.at.getTime()))
           throw new Error("[logic-sdk] ctx.sleep needs an `at` date or a `delay` in seconds, 0 or more.");
         return durable(base, (step) => replay(step, "sleep", () => true, async () => {
@@ -353,8 +353,9 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
         })) as Promise<void>;
       },
       wait(name, options) {
-        const { step: base = name, timeout } = options ?? {};
+        const base = options?.step ?? name;
         if (!admit(base)) return suspended;
+        const timeout = options?.timeout;
         if (timeout !== undefined && !validDelay(timeout))
           throw new Error("[logic-sdk] ctx.wait needs a `timeout` in seconds, 0 or more.");
         return durable(base, (step) => replay(step, "wait", (entry) => entry.wait === name, async () => {

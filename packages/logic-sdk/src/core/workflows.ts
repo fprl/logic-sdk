@@ -219,7 +219,7 @@ export function decideSettlement<K extends keyof SettlementFacts>(operation: K, 
 export type StepKind = "query" | "mutation" | "action" | "sleep" | "wait";
 export type StepStatus = "open" | "in_flight" | "retry" | "done" | "error";
 type StepSource = StepStatus | "absent";
-type Replay = { matches: boolean; blockedByUnresolved: boolean; hasBudget: boolean; hasRoom: boolean };
+type Replay = { matches: boolean; blockedByUnresolved: boolean; hasRoom: boolean };
 type Reservation = { matches: boolean; hasBudget: boolean; inherited: boolean; hasRoom: boolean };
 type Outcome = { expected: boolean };
 type StepFacts = {
@@ -307,7 +307,7 @@ const WORKFLOW_STEP_LIFECYCLE: Record<StepKind, Record<StepSource, StepCells>> =
       terminalError: [{ when: expectedWrite, then: "settleActionError" }, { otherwise: "rejected" }],
       backoff: [{ when: expectedWrite, then: "settleActionRetry" }, { otherwise: "rejected" }],
       replay: [
-        { when: ({ matches, hasBudget }) => !matches || !hasBudget, then: "unknownOutcome" },
+        { when: ({ matches }) => !matches, then: "unknownOutcome" },
         { otherwise: "recover" },
       ],
       operatorReset: [{ when: ({ selected }) => selected, then: "resetUnresolved" }, { otherwise: "keep" }],

@@ -202,8 +202,10 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
 
   // Source is keyed by `<module>.<export>`; ids can differ when a definition sets its own `id`.
   const workflowDefs = described.workflows;
+  const errorDefs = described.errors ?? [];
   const idByExport = new Map<string, string>();
-  for (const d of [...described.functions, ...described.events, ...described.listeners, ...described.crons, ...workflowDefs]) idByExport.set(`${d.module}.${d.name}`, d.id);
+  for (const d of [...described.functions, ...described.events, ...described.listeners, ...described.crons, ...workflowDefs, ...errorDefs])
+    idByExport.set(`${d.module}.${d.name}`, d.id);
   const real = <E extends { to: string }>(edges: E[]) => edges.map((e) => ({ ...e, to: idByExport.get(e.to) ?? e.to }));
   const src = (d: { module: string; name: string }) => source.fns.get(`${d.module}.${d.name}`);
   const builtIns = new Map<string, BuiltIn[]>(); // a function's id → the ctx.error.notFound() and deny() it calls
@@ -318,12 +320,11 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
     listeners: listeners.filter((l) => l.event === e.id).map((l) => l.id),
   }));
 
-  // an app on a logic-sdk without defined errors has none to list
   const raisers = [
     ...functions.map((f) => ({ id: f.id, fails: f.fails })),
     ...[...described.listeners, ...described.crons, ...workflowDefs].map((x) => ({ id: x.id, fails: real(src(x)?.fails ?? []) })),
   ];
-  const errors: ErrorInfo[] = (described.errors ?? []).map((e) => ({
+  const errors: ErrorInfo[] = errorDefs.map((e) => ({
     id: e.id,
     module: e.module,
     name: e.name,

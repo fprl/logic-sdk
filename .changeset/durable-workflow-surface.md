@@ -8,7 +8,7 @@ Mutation writes commit with the step's recorded result. An action's stable step 
 
 The exported `jobsSchema` and `workflowsSchema` SQL can run again when their tables and indexes already exist.
 
-Workflow error reports include the workflow name and run ID. During a rolling deploy, a registry that lacks the workflow reports a retry. It makes the run available again after a delay.
+Workflow error reports include the workflow name and run ID. During a rolling deploy, a registry that lacks the workflow reports a retry. It defers the run for one lease.
 
 This release also fixes these issues:
 

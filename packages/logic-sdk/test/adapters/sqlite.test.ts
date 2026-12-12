@@ -380,14 +380,14 @@ test("a run with missing code waits for the newer registry without entering fail
   const start = define.mutation({ async handler(ctx) { await ctx.start(askOwner, undefined, { runId: "x" }); } });
   const other = define.workflow({ async handler() {} });
   const errors: { error: unknown; info: FailureInfo }[] = [];
-  const adapter = () => sqlite.outbox(dropSignals(), { backoff: () => 3600 });
+  const adapter = () => sqlite.outbox(dropSignals(), { lease: 60, backoff: (n) => n - 1 });
   const newer = workflowApp(database, adapter(), { approvals: { askOwner, start } });
   const older = workflowApp(database, adapter(), { approvals: { other } }, {
     onError(error, info) { errors.push({ error, info }); },
   });
   try {
     await newer.as(scope).run(start);
-    expect(await older.jobs.sweep()).toEqual({ ...noWork, retrying: 1 });
+    expect(await older.jobs.sweep({ limit: 2 })).toEqual({ ...noWork, retrying: 1 });
     expect(errors).toEqual([{
       error: expect.objectContaining({ message: expect.stringContaining("isn't a registered workflow") }),
       info: { source: "approvals.askOwner", workflow: "approvals.askOwner", runId: "x", outcome: "retry" },

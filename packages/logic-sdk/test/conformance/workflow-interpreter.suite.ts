@@ -621,16 +621,27 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       const writeA = mutation({ async handler(ctx) { await effect("a", ctx.db); } });
       const writeB = mutation({ async handler(ctx) { await effect("b", ctx.db); } });
       const privateQuery = query({ async handler() { throw new Error("private query ran"); } });
-      const wf = workflow({ async handler(ctx) {
+      const wf = workflow({ waits: { decision: payload }, async handler(ctx) {
         if (ctx.workflow.runId === "getter")
           return ctx.run(writeB, undefined, { get step() { void ctx.run(writeA); return "b"; } });
         const pending = ctx.run(writeA);
-        try { void ctx.run(privateQuery); } catch {}
+        try {
+          switch (ctx.workflow.runId) {
+            case "delay":
+              void ctx.sleep({ get delay(): number { throw new Error("delay getter ran"); } });
+              break;
+            case "timeout":
+              void ctx.wait("decision", { get timeout(): number { throw new Error("timeout getter ran"); } });
+              break;
+            default:
+              void ctx.run(privateQuery);
+          }
+        } catch {}
         return pending;
       } });
       const start = launch(wf);
       await inTest(app({ approvals: { wf, start, writeA, writeB } }), async (t) => {
-        for (const runId of ["unregistered", "getter"]) {
+        for (const runId of ["unregistered", "getter", "delay", "timeout"]) {
           await t.as(scope).run(start, runId);
           await expect(t.jobs.drain()).rejects.toThrow(/await each durable call/i);
           expect(await t.registry.workflows.get(wf, runId)).toMatchObject({ status: "failed", error: { reason: "misuse" } });
