@@ -1,3 +1,4 @@
+import { workflowsNotImplemented } from "./workflows.ts";
 import {
   type Caller,
   type DatabaseAdapter,
@@ -108,9 +109,15 @@ const testJobs = (mode: TestOptions["jobs"], app: JobsAdapter | undefined, queue
   holds: app?.holds,
   replaces: app?.replaces,
   retries: app?.retries,
+  queues: app?.queues,
+  workflows: app?.workflows,
   orders: (app ?? inProcess()).orders, // inline, jobs run one by one: in order
   async deliver(jobs, runner) {
     for (const job of jobs) {
+      if (job.kind === "workflow") {
+        if (mode !== "manual") await runner.run(job);
+        continue;
+      }
       const key = replaceKeyOf(job);
       if (key) {
         const waiting = scheduled.findIndex((c) => replaceKeyOf(c) === key);
@@ -288,7 +295,11 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
         try {
           for (let round = 1; ; round++) {
             const ready = [...takeDue(state.queued, end.getTime()), ...takeDue(state.scheduled, end.getTime())];
-            if (!ready.length) return;
+            if (!ready.length) {
+              const hasDueWorkflows = state.registry[INTERNAL].hasDueWorkflows;
+              if (hasDueWorkflows && await hasDueWorkflows(end.getTime())) return workflowsNotImplemented();
+              return;
+            }
             if (round > 100) throw new Error("[logic-sdk] drain() ran 100 rounds and jobs are still due: does one reschedule itself, inside `until`, more often than you meant?");
             ready.sort((a, b) => (a.runAt ?? "").localeCompare(b.runAt ?? ""));
             for (const job of ready) {

@@ -1,3 +1,10 @@
+import { workflowRaceSuite } from "../conformance/workflow-races.suite.ts";
+import { sqliteConnections, sqliteWorkflowDatabase } from "../support/workflow-connections.ts";
+import { workflowStoreSuite } from "../conformance/workflow-store.suite.ts";
+import { workflowCallersSuite } from "../conformance/workflow-callers.suite.ts";
+import { workflowInterpreterSuite } from "../conformance/workflow-interpreter.suite.ts";
+import { workflowDeliverySuite } from "../conformance/workflow-delivery.suite.ts";
+import type { WorkflowTarget } from "../support/workflows.ts";
 import { Database } from "bun:sqlite";
 import { is, SQL, sql } from "drizzle-orm";
 import { drizzle as bunSqlite } from "drizzle-orm/bun-sqlite";
@@ -10,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { cronRunsTable, drizzleAdapter, jobsTable, type DrizzleDb } from "../../src/drizzle/sqlite.ts";
+import { cronRunsTable, drizzleAdapter, jobsTable, workflowInboxTable, workflowRunsTable, workflowStepsTable, type DrizzleDb } from "../../src/drizzle/sqlite.ts";
 import { init, type SqlDatabase } from "../../src/index.ts";
 import * as sqlite from "../../src/sqlite.ts";
 import { createTestRegistry } from "../../src/testing.ts";
@@ -71,6 +78,11 @@ jobsTableSuite("jobs table: node:sqlite, no ORM", {
     return { database, close: async () => db.close() };
   },
 });
+
+jobsTableSuite("jobs table: Drizzle on node:sqlite with a workflow registered", {
+  ...sqliteTarget,
+  open: sqliteWorkflowDatabase,
+}, { withWorkflow: true });
 
 const drivers = {
   "node:sqlite": (file: string) => nodeSqlite(file),
@@ -320,3 +332,31 @@ test("SQLite's jobsSchema is the table Drizzle users re-export", () => {
   }
   db.close();
 });
+
+test("phase 2: SQLite workflow DDL matches the Drizzle tables", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(sqlite.workflowsSchema);
+    for (const table of [workflowRunsTable, workflowStepsTable, workflowInboxTable]) {
+      const { name, columns, indexes, primaryKeys } = getTableConfig(table);
+      expect(db.prepare(`pragma table_info(${name})`).all()).toEqual(columns.map((c, cid) => ({
+        cid, name: c.name, type: c.getSQLType().toUpperCase(), notnull: Number(c.notNull),
+        dflt_value: defaultInSql(c.default), pk: primaryKeys[0]!.columns.findIndex((key) => key.name === c.name) + 1,
+      })));
+      const made = db.prepare("select name, sql from sqlite_master where type = 'index' and tbl_name = ? and sql is not null").all(name);
+      expect(made).toEqual(indexes.map(({ config }) => ({
+        name: config.name,
+        sql: `CREATE INDEX ${config.name} ON ${name} (${config.columns.map((c) => "name" in c ? c.name : null).join(", ")})\n  WHERE ${new SQLiteDialect().sqlToQuery(config.where!).sql}`,
+      })));
+    }
+  } finally {
+    db.close();
+  }
+});
+
+const workflowTarget: WorkflowTarget = { dialect: "sqlite", ...sqliteTarget, open: sqliteWorkflowDatabase };
+workflowStoreSuite("SQLite workflow store", workflowTarget);
+workflowCallersSuite("SQLite workflow callers", workflowTarget);
+workflowInterpreterSuite("SQLite workflow interpreter", workflowTarget);
+workflowDeliverySuite("SQLite workflow delivery", workflowTarget);
+workflowRaceSuite("SQLite workflow races on separate file connections", workflowTarget, sqliteConnections);

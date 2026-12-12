@@ -19,7 +19,10 @@ export interface Target {
 // what breaks a seam that builds SQL from text, or encodes JSON twice
 const AWKWARD = `it's "quoted" \\ $1 ?2 ? :name {"a":1}\nline two ñ 🚀`;
 
-export function jobsTableSuite(name: string, target: Target) {
+export function jobsTableSuite(name: string, target: Target, { withWorkflow = false } = {}) {
+  const { workflow } = init<{ scope: { who: string }; db: any }>();
+  const idle = workflow({ async handler() {} });
+  const workflowModules: Record<string, { idle: typeof idle }> = withWorkflow ? { workflows: { idle } } : {};
   describe(name, () => {
     let running: Awaited<ReturnType<Target["open"]>>;
     beforeAll(async () => {
@@ -74,7 +77,7 @@ export function jobsTableSuite(name: string, target: Target) {
         },
       });
       const registry = createRegistry({
-        modules: { x: { added, no, add, react, remind, book, tidy, nightly } },
+        modules: { ...workflowModules, x: { added, no, add, react, remind, book, tidy, nightly } },
         database: { adapter: database },
         jobs: { adapter: (adapter ?? target.databaseQueue)(), scope: { load: (_ctx, saved) => saved } },
         onError: () => {},
@@ -126,7 +129,7 @@ export function jobsTableSuite(name: string, target: Target) {
         },
       });
       const registry = createRegistry({
-        modules: { x: { said, say, sayAll, reply, changed, change, reindex } },
+        modules: { ...workflowModules, x: { said, say, sayAll, reply, changed, change, reindex } },
         database: { adapter: database },
         jobs: { adapter: adapter(), scope: { load: (_ctx, saved) => saved } },
         onError: () => {},
@@ -316,7 +319,7 @@ export function jobsTableSuite(name: string, target: Target) {
       const send = mutation({ input: sent.payload, async handler(ctx, input) { ctx.emit(sent, input); } });
       const mail = listener({ event: () => sent, queue: "mail", async handler(_ctx, { to }) { ran.push(`mail ${to}`); } });
       const index = listener({ event: () => sent, async handler(_ctx, { to }) { ran.push(`index ${to}`); } });
-      const registry = createRegistry({ modules: { x: { sent, send, mail, index } }, database: { adapter: database }, jobs: { adapter: target.databaseQueue(), queues: ["mail"], scope: { load: (_ctx, s) => s } }, onError: () => {} });
+      const registry = createRegistry({ modules: { ...workflowModules, x: { sent, send, mail, index } }, database: { adapter: database }, jobs: { adapter: target.databaseQueue(), queues: ["mail"], scope: { load: (_ctx, s) => s } }, onError: () => {} });
       const detach = registry.jobs.attach({ wake: () => {}, queues: ["mail"] });
       await registry.as({ who: "ana" }).run(send, { to: "bo" }); // one of its jobs isn't the worker's: all run here
       detach();
@@ -334,7 +337,7 @@ export function jobsTableSuite(name: string, target: Target) {
       const mail = listener({ event: () => sent, queue: "mail", async handler(_ctx, { to }) { ran.push(`mail ${to}`); } });
       const report = listener({ event: () => sent, queue: "reports", async handler(_ctx, { to }) { ran.push(`report ${to}`); } });
       const registry = createRegistry({
-        modules: { x: { sent, send, index, mail, report } },
+        modules: { ...workflowModules, x: { sent, send, index, mail, report } },
         database: { adapter: database },
         jobs: { adapter: target.databaseQueue({ runIn: "worker" }), queues: ["mail", "reports"], scope: { load: (_ctx, s) => s } },
         onError: () => {},
@@ -437,7 +440,7 @@ export function jobsTableSuite(name: string, target: Target) {
         },
       });
       const registry = createRegistry({
-        modules: { x: { woken, wake, asOrg } },
+        modules: { ...workflowModules, x: { woken, wake, asOrg } },
         database: { adapter: database },
         jobs: { adapter: target.databaseQueue(), scope: { load: (_ctx, saved) => saved } },
         onError: () => {},

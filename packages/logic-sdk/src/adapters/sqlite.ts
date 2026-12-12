@@ -1,6 +1,7 @@
 // The jobs table on SQLite (3.42 or later, for `unixepoch('subsec')`), in SQL. With Drizzle, import from
 // `logic-sdk/drizzle/sqlite` instead: the same two functions, plus the table for your schema. Times are whole milliseconds since 1970, on SQLite's clock.
 // Every statement returns rows: better-sqlite3's `all()` refuses one that doesn't, so one `query` fits every driver.
+import { workflowStatementStubs, type WorkflowsSql } from "../core/workflows.ts";
 import { failedStore, storedJobs, type DatabaseQueueOptions, type JobsSql, type OutboxOptions, type StoredJobs } from "./stored-jobs.ts";
 import type { FailedJobs, JobsAdapter } from "../core/types.ts";
 
@@ -10,7 +11,7 @@ const now = `cast(unixepoch('subsec') * 1000 as integer)`;
 export const jobsSchema = `
 CREATE TABLE logic_jobs (
   id text PRIMARY KEY NOT NULL,
-  job text NOT NULL,
+  job text NOT NULL CONSTRAINT logic_jobs_no_workflow CHECK (job ->> 'kind' <> 'workflow'),
   status text NOT NULL DEFAULT 'pending',
   attempts integer NOT NULL DEFAULT 0,
   available_at integer NOT NULL DEFAULT (${now}),
@@ -42,7 +43,64 @@ const inSeconds = `${now} + cast(? * 1000 as integer)`;
 const firstOfKey = `(order_key IS NULL OR attempts > 0 OR NOT EXISTS (
   SELECT 1 FROM logic_jobs o WHERE o.order_key = logic_jobs.order_key AND o.status = 'pending' AND o.id <> logic_jobs.id AND (o.rowid < logic_jobs.rowid OR o.attempts > 0)))`;
 
+export const workflowsSchema = `
+CREATE TABLE logic_workflow_runs (
+  workflow text NOT NULL,
+  run_id text NOT NULL,
+  status text NOT NULL,
+  input text,
+  output text,
+  error text,
+  scope text NOT NULL,
+  depth integer NOT NULL,
+  waiting_for text,
+  wait_step text,
+  deadline integer,
+  available_at integer,
+  receipt text,
+  claimed_at integer,
+  created_at integer NOT NULL,
+  finished_at integer,
+  PRIMARY KEY (workflow, run_id)
+);
+CREATE INDEX logic_workflow_runs_due ON logic_workflow_runs (available_at, workflow, run_id)
+  WHERE status IN ('waiting', 'running') AND available_at IS NOT NULL;
+CREATE TABLE logic_workflow_steps (
+  workflow text NOT NULL,
+  run_id text NOT NULL,
+  step text NOT NULL,
+  kind text NOT NULL,
+  fn text,
+  wait text,
+  input_hash text,
+  status text NOT NULL,
+  attempts integer NOT NULL,
+  max_attempts integer NOT NULL,
+  result text,
+  error text,
+  step_id text,
+  created_at integer NOT NULL,
+  finished_at integer,
+  PRIMARY KEY (workflow, run_id, step)
+);
+CREATE TABLE logic_workflow_inbox (
+  workflow text NOT NULL,
+  run_id text NOT NULL,
+  seq integer NOT NULL,
+  wait text NOT NULL,
+  value text NOT NULL,
+  PRIMARY KEY (workflow, run_id, seq)
+);
+`;
+
+const workflowStatements: WorkflowsSql = {
+  ...workflowStatementStubs,
+  hasDue: `SELECT 1 FROM logic_workflow_runs
+    WHERE status IN ('waiting', 'running') AND available_at <= coalesce(?, ${now}) LIMIT 1`,
+};
+
 const statements: JobsSql = {
+  sharedSweep: { lockDue: "", claimLocked: "" },
   // a waiting row with this key: a call replaces it (its id, job and time: Oban's `replace`), a unique delivery is
   // dropped. `json_each.key` is the row's place in the list. `WHERE true`: SQLite needs it to tell an upsert's ON
   // CONFLICT from a join's ON
@@ -104,10 +162,10 @@ const statements: JobsSql = {
 };
 
 /** Your database as the queue: see `databaseQueue` in `logic-sdk/postgres`, which this matches. */
-export const databaseQueue = (options: DatabaseQueueOptions = {}): StoredJobs => storedJobs(statements, options);
+export const databaseQueue = (options: DatabaseQueueOptions = {}): StoredJobs => storedJobs(statements, workflowStatements, options);
 
 /** A table in front of another queue: see `outbox` in `logic-sdk/postgres`, which this matches. */
-export const outbox = (queue: JobsAdapter, options: OutboxOptions = {}): StoredJobs => storedJobs(statements, options, queue);
+export const outbox = (queue: JobsAdapter, options: OutboxOptions = {}): StoredJobs => storedJobs(statements, workflowStatements, options, queue);
 
 /**
  * Failed jobs in your jobs table, for a queue that can't keep them itself: `jobs: { adapter: cloudflareQueue(env.JOBS),

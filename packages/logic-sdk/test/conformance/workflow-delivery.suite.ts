@@ -1,0 +1,211 @@
+import { describe, expect } from "bun:test";
+import { z } from "zod";
+import { handleQueue, handleScheduled } from "../../src/cloudflare.ts";
+import { work } from "../../src/node.ts";
+import type { Job } from "../../src/index.ts";
+import {
+  at, define, dropSignals, noWork, payload, scope, withWorkflows, workflowTest, type WorkflowTarget,
+} from "../support/workflows.ts";
+
+const { workflow, mutation, action, event, listener } = define;
+type Env = Parameters<Parameters<typeof withWorkflows>[1]>[0];
+
+export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
+  describe(name, () => {
+    const check = (label: string, run: (env: Env) => Promise<void>) =>
+      workflowTest("3c", label, () => withWorkflows(target, run));
+
+    // https://github.com/laravel/rust-framework/blob/e67594d1f2f941b69cd873c1f20aee96cce907c7/tests/workflows.rs#L354-L379
+    check("sweep recovers dropped starts and resumes and ignores quiet waits", async ({ app, jobRows }) => {
+      const approval = workflow({ waits: { decision: payload }, async handler(ctx) { return ctx.wait("decision"); } });
+      const start = mutation({ input: z.string(), async handler(ctx, runId) {
+        return ctx.start(approval, undefined, { runId });
+      } });
+      const resume = mutation({ async handler(ctx) {
+        return ctx.resume(approval, { value: "approved" }, { runId: "answer", wait: "decision" });
+      } });
+      const registry = app({ approvals: { approval, start, resume } }, { adapter: target.outbox(dropSignals()) });
+      await registry.as(scope).run(start, "answer");
+      await registry.as(scope).run(start, "quiet");
+      expect(await registry.jobs.sweep()).toEqual({ ...noWork, done: 2 });
+      expect(await registry.as(scope).run(resume)).toBe("resumed");
+      expect(await registry.jobs.sweep()).toEqual({ ...noWork, done: 1 });
+      expect(await registry.workflows.get(approval, { runId: "answer" })).toMatchObject({ status: "done", output: { value: "approved" } });
+      expect(await registry.workflows.get(approval, { runId: "quiet" })).toMatchObject({ status: "waiting", waitingFor: "decision" });
+      expect(await jobRows()).toEqual([]);
+      expect(await registry.jobs.sweep()).toEqual(noWork);
+    });
+
+    check("database queue delivers an immediate wake from the committed run without a stored job", async ({ app, jobRows, effect, effects }) => {
+      const write = mutation({ async handler(ctx) { await effect("step", ctx.db); return "done"; } });
+      const wf = workflow({ async handler(ctx) { return ctx.run(write); } });
+      const start = mutation({ async handler(ctx) {
+        await effect("start", ctx.db);
+        return ctx.start(wf, undefined, { runId: "x" });
+      } });
+      const registry = app({ approvals: { start, wf, write } });
+      await registry.as(scope).run(start);
+      expect(await registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: "done" });
+      expect(await effects()).toEqual(["start", "step"]);
+      expect(await jobRows()).toEqual([]);
+    });
+
+    check("Workers queue acknowledges a signal at most once per eligible turn without stored wake rows", async ({ app, jobRows }) => {
+      const messages: Job[] = [];
+      let ran = 0;
+      const wf = workflow({ async handler() { return ++ran; } });
+      const start = mutation({ async handler(ctx) { return ctx.start(wf, undefined, { runId: "x" }); } });
+      const registry = app({ approvals: { start, wf } }, { adapter: target.outbox({ async deliver(jobs) { messages.push(...jobs); } }) });
+      await registry.as(scope).run(start);
+      expect(messages).toEqual([{
+        id: expect.any(String), kind: "workflow", workflow: "approvals.wf", runId: "x", queue: "default", attempts: 1,
+      }]);
+      let acks = 0;
+      const retry = () => { throw new Error("wake was retried"); };
+      const queueMessage = () => ({ body: messages[0]!, attempts: 1, ack: () => { acks++; }, retry });
+      await handleQueue(registry, { messages: [queueMessage(), queueMessage()] });
+      expect(acks).toBe(2);
+      expect(ran).toBe(1);
+      expect(await jobRows()).toEqual([]);
+      expect(await registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: 1 });
+    });
+
+    // https://github.com/inngest/inngest-js/blob/ef8a82a9b52d108058e1036600226558572541eb/packages/inngest/src/components/InngestStepTools.test.ts#L812-L838
+    check("Workers scheduled dispatch leaves a future absolute sleep parked and handles due work", async ({ app, query }) => {
+      const future = new Date(Date.now() + 600_000);
+      const wf = workflow({ input: z.boolean(), async handler(ctx, later) {
+        await ctx.sleep({ at: later ? future : at(0) });
+        return "continued";
+      } });
+      const start = mutation({ input: z.boolean(), async handler(ctx, later) { return ctx.start(wf, later, { runId: String(later) }); } });
+      const registry = app({ approvals: { wf, start } }, { adapter: target.outbox(dropSignals()) });
+      await registry.as(scope).run(start, true);
+      await registry.as(scope).run(start, false);
+      await handleScheduled(registry, { scheduledTime: Date.now() });
+      expect(await registry.workflows.get(wf, { runId: "true" })).toMatchObject({ status: "waiting" });
+      expect(await registry.workflows.get(wf, { runId: "false" })).toMatchObject({ status: "done", output: "continued" });
+      const [row] = await query("select available_at from logic_workflow_runs where run_id = 'true'");
+      expect(+new Date(row?.available_at as string | number)).toBe(+future);
+    });
+
+    // https://github.com/laravel/go-framework/blob/dd3169b0f6b76af4b5de96b4a7ca2f7c3ba928a8/workflows_test.go#L990-L1017
+    check("Node drains a workflow backlog continuously using the existing worker", async ({ app }) => {
+      let called = 0;
+      const finished = Promise.withResolvers<void>();
+      const wf = workflow({ async handler() {
+        if (++called === 4) finished.resolve();
+        return true;
+      } });
+      const start = mutation({ input: z.string(), async handler(ctx, runId) { return ctx.start(wf, undefined, { runId }); } });
+      const registry = app({ approvals: { wf, start } }, { adapter: target.databaseQueue({ runIn: "worker" }) });
+      for (const runId of ["1", "2", "3", "4"]) await registry.as(scope).run(start, runId);
+      const stop = work(registry, { pollEvery: 60, concurrency: 1 });
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          finished.promise,
+          new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error("backlog did not drain before polling interval")), 3000); }),
+        ]);
+      } finally {
+        clearTimeout(timeout);
+        await stop();
+      }
+      for (const runId of ["1", "2", "3", "4"])
+        expect(await registry.workflows.get(wf, { runId })).toMatchObject({ status: "done" });
+    });
+
+    check("a limit-one sweep claims the oldest eligible run before the job without spending the losing job's attempt", async ({ app, query, param, time }) => {
+      const order: string[] = [];
+      const incoming = event({ payload });
+      const ordinary = listener({ event: () => incoming, async handler(ctx) { order.push(`job:${ctx.event.attempt}`); } });
+      const wf = workflow({ async handler(ctx) { order.push(ctx.workflow.runId); } });
+      const seed = mutation({ async handler(ctx) {
+        ctx.emit(incoming, { value: "ordinary" });
+        await ctx.start(wf, undefined, { runId: "oldest" });
+        await ctx.start(wf, undefined, { runId: "newest" });
+      } });
+      const registry = app({ approvals: { wf, seed, incoming, ordinary } }, { adapter: target.databaseQueue({ runIn: "worker" }) });
+      await registry.as(scope).run(seed);
+      const stamp = (index: number) => target.dialect === "postgres" ? `${param(index)}::timestamptz` : time(index);
+      const due = (index: number) => target.dialect === "postgres"
+        ? ["2026-01-01T00:00:00.001001Z", "2026-01-01T00:00:00.001002Z", "2026-01-01T00:00:00.001003Z"][index - 1]
+        : +at(index / 1000);
+      await query(`update logic_jobs set available_at = ${stamp(1)}`, [due(2)]);
+      for (const [runId, index] of [["oldest", 1], ["newest", 3]] as const) {
+        await query(
+          `update logic_workflow_runs set created_at = ${time(1)}, available_at = ${stamp(2)} where run_id = ${param(3)}`,
+          [+at(0), due(index), runId],
+        );
+      }
+      expect(await registry.jobs.sweep({ limit: 1 })).toEqual({ ...noWork, done: 1 });
+      expect(order).toEqual(["oldest"]);
+      expect(await registry.workflows.get(wf, { runId: "newest" })).toMatchObject({ status: "waiting" });
+      expect(await registry.jobs.sweep({ limit: 1 })).toEqual({ ...noWork, done: 1 });
+      expect(order).toEqual(["oldest", "job:1"]);
+      expect(await registry.jobs.sweep({ limit: 1 })).toEqual({ ...noWork, done: 1 });
+      expect(order).toEqual(["oldest", "job:1", "newest"]);
+    });
+
+    check("mixed sweeps honor queue priority, keyed order, unique jobs, replacements and outbox grace", async ({ app, query, time, jobRows }) => {
+      const order: string[] = [];
+      const incoming = event({ payload });
+      const keyed = listener({ event: () => incoming, key: () => "key", async handler(_ctx, data) { order.push(`key:${data.value}`); } });
+      const unique = listener({ event: () => incoming, unique: () => "unique", queue: "urgent", async handler(_ctx, data) { order.push(`unique:${data.value}`); } });
+      const replaced = action({ async handler() { order.push("replaced"); } });
+      const slower = action({ async handler() { order.push("slower"); } });
+      const wf = workflow({ async handler(ctx) { order.push(`workflow:${ctx.workflow.runId}`); } });
+      const seed = mutation({ async handler(ctx) {
+        for (const value of ["one", "two", "three"]) ctx.emit(incoming, { value });
+        ctx.schedule(slower, undefined, { delay: 1, queue: "slower" });
+        ctx.schedule(replaced, undefined, { delay: 1, replace: true });
+        ctx.schedule(replaced, undefined, { delay: 2, replace: true });
+        for (const runId of ["1", "2", "3"]) await ctx.start(wf, undefined, { runId });
+      } });
+      const adapter = target.outbox(dropSignals());
+      const real = app({ approvals: { wf, seed, incoming, keyed, unique, replaced, slower } }, { adapter, queues: ["urgent", "slower"] });
+      await real.as(scope).run(seed);
+      expect(await jobRows()).toHaveLength(6);
+      expect(await real.jobs.sweep({ limit: 1, queues: ["urgent"] })).toEqual(noWork);
+      expect(await real.jobs.sweep({ limit: 1 })).toEqual({ ...noWork, done: 1 });
+      expect(order).toHaveLength(1);
+      expect(order[0]).toMatch(/^workflow:/);
+      order.length = 0;
+      await query(`update logic_jobs set available_at = ${time(1)}`, [+at(0)]);
+      await query(
+        `update logic_workflow_runs set created_at = ${time(1)}, available_at = ${time(2)} where status = 'waiting'`,
+        [+at(-2), +at(-1)],
+      );
+      expect(await real.jobs.sweep({ limit: 1, queues: ["urgent", "slower", "default"] })).toEqual({ ...noWork, done: 1 });
+      expect(order).toEqual(["unique:one"]);
+      expect(await real.jobs.sweep({ limit: 1, queues: ["urgent", "slower"] })).toEqual({ ...noWork, done: 1 });
+      expect(order).toEqual(["unique:one", "slower"]);
+      order.length = 0;
+      for (let slot = 0; slot < 6; slot++)
+        expect(await real.jobs.sweep({ limit: 1, queues: ["default"] })).toEqual({ ...noWork, done: 1 });
+      expect(order.slice(0, 2).every((name) => name.startsWith("workflow:"))).toBe(true);
+      expect(order.filter((name) => name.startsWith("key:"))).toEqual(["key:one", "key:two", "key:three"]);
+      expect(order.filter((name) => name === "replaced")).toHaveLength(1);
+      expect(await real.jobs.sweep()).toEqual(noWork);
+    });
+
+    check("stored depth survives sleep, explicit retry and sweeps of recursive starts", async ({ app }) => {
+      const wf = workflow({ async handler(ctx): Promise<void> {
+        await ctx.sleep({ delay: 0 });
+        await ctx.run(next, Number(ctx.workflow.runId));
+      } });
+      const next = mutation({ input: z.number(), async handler(ctx, parent): Promise<{ runId: string; existing: boolean }> {
+        return ctx.start(wf, undefined, { runId: String(parent + 1) });
+      } });
+      const registry = app({ approvals: { wf, next } }, { adapter: target.outbox(dropSignals()), maxEventDepth: 2, onError() {} });
+      await registry.as(scope).run(next, 0);
+      const result = await registry.jobs.sweep();
+      expect(result.failed).toBe(1);
+      expect(await registry.workflows.get(wf, { runId: "1" })).toMatchObject({ status: "done" });
+      expect(await registry.workflows.get(wf, { runId: "2" })).toMatchObject({ status: "failed" });
+      expect(await registry.workflows.get(wf, { runId: "3" })).toBeNull();
+      expect(await registry.workflows.retry(wf, { runId: "2" })).toBe(true);
+      expect((await registry.jobs.sweep()).failed).toBe(1);
+      expect(await registry.workflows.get(wf, { runId: "3" })).toBeNull();
+    });
+  });
+}

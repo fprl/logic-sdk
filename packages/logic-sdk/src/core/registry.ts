@@ -2,6 +2,7 @@ import { AppError, CaughtNestedFailure, describeIssues, forbiddenOf, messageOf, 
 import { inProcess } from "./in-process.ts";
 import { ADAPTERS, deliveryOf, isPlainObject, makeJobs, replaceKeyOf, workersOf } from "./jobs.ts";
 import { assertTimeZone, parseSchedule } from "./schedule.ts";
+import { workflowsNotImplemented } from "./workflows.ts";
 import { BRAND, INTERNAL } from "./types.ts";
 import type {
   ActionCtx,
@@ -48,6 +49,9 @@ import type {
   ScopeOf,
   ServicesOf,
   SqlDatabase,
+  RegisteredWorkflow,
+  WorkflowDef,
+  WorkflowDefiner,
 } from "./types.ts";
 
 /* ────────────────────────────────────────────────────────────────────────────
@@ -103,6 +107,9 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
     mutation: make("mutation") as Constructor<C, "mutation">,
     /** Talks to the outside world (payments, email, AI). No transaction; each mutation it runs commits on its own. */
     action: make("action") as Constructor<C, "action">,
+    /** A durable handler that replays registered function steps and waits. */
+    workflow: ((def: { input?: Schema; handler: WorkflowDef["handler"] }) =>
+      Object.freeze({ input: undefined, ...def, [BRAND]: "workflow" as const, kind: "workflow" as const })) as WorkflowDefiner<C>,
     /** Something that happened. Emitted by mutations, delivered after commit. */
     event: <S extends Schema, const Id extends string | undefined = undefined>(def: {
       /**
@@ -428,15 +435,15 @@ const usedAfterEnd = (id: string, what: string) =>
       "(a timer, a promise it didn't await): await it inside the handler, or make it separate work (an event, or ctx.schedule).",
   );
 
-const isBranded = (v: unknown): v is Fn | EventDef | Listener | Cron | ErrorDef<any, any> => !!v && typeof v === "object" && BRAND in v;
+const isBranded = (v: unknown): v is Fn | EventDef | Listener | Cron | WorkflowDef | ErrorDef<any, any> => !!v && typeof v === "object" && BRAND in v;
 
-/**
- * What `createRegistry` finds in your modules, without a database or services: every function, event, listener and
- * cron with its id. For tools (the CLI, docs generators) that inspect an app without running it.
- */
 /** What `ctx.error.notFound()`, a refused policy and bad input raise: an error of the app's can't take these names. */
 const BUILT_IN_CODES = ["notFound", "forbidden", "invalidInput"];
 
+/**
+ * What `createRegistry` finds in your modules, without a database or services: every function, event, listener, cron
+ * and workflow with its id. For tools (the CLI, docs generators) that inspect an app without running it.
+ */
 export function describeModules(modules: Record<string, object>) {
   const ids = new Map<object, string>();
   const functions: RegisteredFn[] = [];
@@ -444,6 +451,7 @@ export function describeModules(modules: Record<string, object>) {
   const listeners: RegisteredListener[] = [];
   const crons: RegisteredCron[] = [];
   const errors: RegisteredError[] = [];
+  const workflows: RegisteredWorkflow[] = [];
 
   const taken = new Map<string, string>();
 
@@ -466,23 +474,37 @@ export function describeModules(modules: Record<string, object>) {
       }
       else if (value.kind === "listener") listeners.push({ id, module, name, listener: value, event: value.event() });
       else if (value.kind === "cron") crons.push({ id, module, name, cron: value });
+      else if (value.kind === "workflow") workflows.push({ id, module, name, workflow: value });
       else functions.push({ id, module, name, kind: value.kind, fn: value });
     }
   }
-  return { ids, functions, events, listeners, crons, errors };
+  const workflowCodes = new Set(workflows.map(({ id }) => `${id}.differentInput`));
+  for (const { id } of errors)
+    if (workflowCodes.has(id))
+      throw new Error(`[logic-sdk] ${id} is a code the library raises for a workflow. Rename the app error or give it a different id.`);
+  return { ids, functions, events, listeners, crons, errors, workflows };
 }
 
 function build<S extends object, Mods extends Record<string, object>, Cf = unknown, Sv = unknown, E = AppError>(
   options: RegistryOptions<Mods>,
   o: Overrides,
 ): Registry<S, Mods, Cf, Sv, E> {
-  const { ids, functions, events, listeners, crons, errors } = describeModules(options.modules);
+  const { ids, functions, events, listeners, crons, errors, workflows } = describeModules(options.modules);
 
   const database = o.database ?? options.database?.adapter;
   const services = o.services ?? options.services ?? {};
   const config = freezeConfig(mergeConfig(options.config ?? {}, o.config)) as Frozen<Cf>;
   const jobsAdapter = o.adapter ?? options.jobs?.adapter ?? inProcess();
   const jobScope = options.jobs?.scope;
+  const sql = database && "query" in database ? (database as SqlDatabase) : undefined;
+  if (workflows.length) {
+    if (!jobsAdapter.workflows)
+      throw new Error("[logic-sdk] Registered workflows need a jobs adapter with the workflows capability.");
+    if (!sql)
+      throw new Error("[logic-sdk] Workflows need a SQL database adapter with interactive transactions.");
+    if (!jobScope?.load)
+      throw new Error("[logic-sdk] Workflows need jobs.scope.load to rebuild the starter's scope.");
+  }
   if (jobScope?.store && !jobScope.load) throw new Error("[logic-sdk] jobs.scope has store but no load. Jobs run as a scope, so rebuild it from what store saved.");
   // a job any adapter but inProcess() keeps runs as a scope saved earlier: rebuild it, or its roles are the ones from
   // back then (AshOban's actor_persister). The app's adapter, so a test registry agrees with the app it wraps.
@@ -516,7 +538,6 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     if (!ids.has(l.event))
       throw new Error(`[logic-sdk] Listener ${l.id} listens to an event that isn't registered in any module.`);
   const failedStore = o.failed === null ? undefined : (o.failed ?? options.jobs?.failed);
-  const sql = database && "query" in database ? (database as SqlDatabase) : undefined;
   for (const adapter of [jobsAdapter, failedStore])
     if (adapter?.sql && !sql)
       throw new Error(
@@ -600,6 +621,9 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     return {
       ...baseCtx(frame, id, ["query", "mutation"]),
       db: live(tx, id),
+      start: async () => workflowsNotImplemented(),
+      resume: async () => workflowsNotImplemented(),
+      cancel: async () => workflowsNotImplemented(),
       emit: (event, payload) => {
         if (tx.ended) throw usedAfterEnd(id, "ctx.emit");
         // reserve the slot now so events keep emit order, even with async schemas
@@ -672,8 +696,16 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
   const actionCtx = (frame: Frame, id: string): ActionCtx<any> => ({
     ...baseCtx(frame, id, ["query", "mutation", "action"]),
     signal: frame.signal,
+    stepId: undefined,
     services,
   });
+
+  const hasDueWorkflows = workflows.length
+    ? async (cutoff = o.now?.().getTime() ?? null) => {
+      const rows = await sql!.query(sql!.db, jobsAdapter.workflows!.statements.hasDue, [cutoff]);
+      return rows.length > 0;
+    }
+    : undefined;
 
   const { toJobs, deliver, jobs, due, checkHold, checkRetries, checkQueue, yours } = makeJobs({
     listeners,
@@ -685,6 +717,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     jobScope,
     storedScope,
     failedStore,
+    hasDueWorkflows,
     maxEventDepth,
     queues: options.jobs?.queues ?? [],
     now,
@@ -841,7 +874,13 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         invoke(fn, input, enter({ scope, trail: [], eventDepth: 0 }, options), ["query", "mutation", "action"]);
       return callerOf(scope, run);
     },
-    definitions: { functions, events, listeners, crons, errors },
+    definitions: { functions, events, listeners, crons, errors, workflows },
+    workflows: {
+      get: async () => workflowsNotImplemented(),
+      retry: async () => workflowsNotImplemented(),
+      cancel: async () => workflowsNotImplemented(),
+      prune: async () => workflowsNotImplemented(),
+    },
     idOf,
     jobs,
     [INTERNAL]: {
@@ -855,6 +894,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         return own ? { ...job, scope: storedScope(own, `${listener.id}'s scope`) } : job;
       },
       due,
+      hasDueWorkflows,
     },
   };
 }

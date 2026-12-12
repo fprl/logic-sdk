@@ -1,18 +1,20 @@
+import type { WORKFLOW_LIFECYCLE, WORKFLOW_STEP_LIFECYCLE } from "../../src/core/workflows.ts";
 // Compile-only: proves inference is real (an `any` would make the @ts-expect-error lines fail as unused).
 import { toAITool, type AIMeta } from "../../src/ai.ts";
 import type { ORPCContext } from "../../src/orpc.ts";
-import { databaseQueue, drizzleAdapter, outbox, type DrizzleDb, type DrizzleTx } from "../../src/drizzle/pg.ts";
+import { databaseQueue, drizzleAdapter, jobsTable, outbox, type DrizzleDb, type DrizzleTx } from "../../src/drizzle/pg.ts";
 import * as sqlite from "../../src/drizzle/sqlite.ts";
 import { Database } from "bun:sqlite";
 import { drizzle as bunSqlite } from "drizzle-orm/bun-sqlite";
 import type { PgliteDatabase } from "drizzle-orm/pglite";
 import { z } from "zod";
-import { inProcess, init, type AppErrorOf, type Caller, type CallerLike, type CallerOf, type EventOf, type Fn, type Input, type JobsAdapter, type Output, type ReadWrite, type SqlDatabase } from "../../src/index.ts";
+import { inProcess, init, type AppErrorOf, type Caller, type CallerLike, type CallerOf, type EventOf, type Fn, type Input, type JobsAdapter, type Output, type ReadWrite, type Runner, type SqlDatabase, type WorkflowJob, type WorkflowCtx, type WorkflowDef, type WorkflowRun, type WorkflowRunStatus, type Workflows } from "../../src/index.ts";
+import type { JobsSql } from "../../src/adapters/stored-jobs.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 type Scope = { actor: string | null; tenant: string };
 type Signed = Scope & { actor: string };
-const { query, mutation, action, event, listener, cron, error, createRegistry: create } = init<{ scope: Scope; db: ReadWrite<Readonly<Store>, Store>; services: { mail: (to: string) => void } }>();
+const { query, mutation, action, event, listener, cron, error, workflow, createRegistry: create } = init<{ scope: Scope; db: ReadWrite<Readonly<Store>, Store>; services: { mail: (to: string) => void } }>();
 const anyone = () => true;
 const signed = (s: Scope): s is Signed => s.actor !== null;
 
@@ -557,4 +559,225 @@ noInput.input.pick;
   if (parsed.name === "tasks.waited") { const until: string | null = parsed.data.until; void until; }
   // @ts-expect-error a payload the schema doesn't have
   if (parsed.name === "tasks.escalated") parsed.data.until;
+}
+
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+type Assert<T extends true> = T;
+
+const stepAction = action({ authorize: anyone, async handler(ctx) {
+  const key: string | undefined = ctx.stepId;
+  if (key === undefined) return "ordinary";
+  return key;
+} });
+const refused = error();
+const approval = workflow({
+  id: "askOwner",
+  input: z.string().transform(Number),
+  output: z.string().transform(Number),
+  waits: {
+    decision: z.object({ approved: z.string() }).transform(({ approved }) => ({ approved: approved === "yes" })),
+    assigned: z.object({ user: z.number() }),
+  },
+  async handler(ctx, count) {
+    type ParsedInput = Assert<Equal<typeof count, number>>;
+    type Context = Assert<Equal<keyof typeof ctx, "run" | "sleep" | "wait" | "workflow" | "error">>;
+    const metadata: { runId: string; name: string; createdAt: string } = ctx.workflow;
+    const decision = await ctx.wait("decision");
+    type Untimed = Assert<Equal<typeof decision, { approved: boolean }>>;
+    const timed = await ctx.wait("assigned", { timeout: 1, step: "assignment" });
+    type Timed = Assert<Equal<typeof timed, { user: number } | null>>;
+    const stepResult: string = await ctx.run(stepAction);
+    await ctx.run(stepAction, undefined, { step: "call", attempts: 2, unstableInput: true });
+    await ctx.run(getOne, { id: "a" });
+    await ctx.sleep({ delay: 1 });
+    await ctx.sleep({ at: new Date(), step: "tomorrow" });
+    // @ts-expect-error a wait must be declared
+    await ctx.wait("unknown");
+    // @ts-expect-error sleep requires one time form
+    await ctx.sleep({});
+    // @ts-expect-error sleep cannot specify both time forms
+    await ctx.sleep({ delay: 1, at: new Date() });
+    // @ts-expect-error a workflow is not a function step
+    await ctx.run(emptyWorkflow);
+    // @ts-expect-error scope cannot be overridden
+    await ctx.run(stepAction, undefined, { scope: { actor: null, tenant: "t" } });
+    // @ts-expect-error workflow runs cannot be AI tools' callers
+    toAITool(ctx, stepAction);
+    if (!decision.approved) throw ctx.error(refused);
+    return String(count);
+  },
+});
+const emptyWorkflow = workflow({ async handler(ctx) {
+  // @ts-expect-error a workflow without waits cannot wait
+  await ctx.wait("decision");
+  return { done: true as const };
+} });
+type RawWorkflowInput = Assert<Equal<Input<typeof approval>, string>>;
+type ParsedWorkflowOutput = Assert<Equal<Output<typeof approval>, number>>;
+type InferredWorkflowOutput = Assert<Equal<Output<typeof emptyWorkflow>, { done: true }>>;
+
+workflow({
+  // @ts-expect-error a wait schema must produce an object
+  waits: { invalid: z.string() },
+  async handler() {},
+});
+workflow({
+  // @ts-expect-error arrays are not wait objects
+  waits: { array: z.array(z.string()) },
+  async handler() {},
+});
+workflow({
+  // @ts-expect-error a Date output is not a plain wait object
+  waits: { date: z.date() },
+  async handler() {},
+});
+workflow({
+  // @ts-expect-error a Map output is not a plain wait object
+  waits: { map: z.map(z.string(), z.string()) },
+  async handler() {},
+});
+workflow({
+  // @ts-expect-error every member of a wait output union needs to be plain
+  waits: { mixed: z.union([z.object({ value: z.string() }), z.array(z.string())]) },
+  async handler() {},
+});
+const undefinedInput = z.undefined();
+const explicitInput = workflow({ input: undefinedInput, async handler() {} });
+type ExplicitInputSchema = Assert<Equal<typeof explicitInput.input, typeof undefinedInput>>;
+type AbsentInputSchema = Assert<Equal<typeof emptyWorkflow.input, undefined>>;
+const optionalWorkflow = workflow({ input: z.string().optional(), async handler(_ctx, input) { return input; } });
+const publishedWorkflow: WorkflowDef = approval;
+const beginApproval = mutation({
+  async handler(ctx) {
+    await ctx.start(optionalWorkflow);
+    await ctx.start(optionalWorkflow, undefined, { runId: "optional" });
+    await ctx.start(emptyWorkflow);
+    await ctx.start(emptyWorkflow, undefined, { runId: "explicit" });
+    const started: { runId: string; existing: boolean } = await ctx.start(approval, "1", { runId: "approval" });
+    const resumed: "resumed" | "kept" | "finished" | "missing" = await ctx.resume(approval, { approved: "yes" }, { runId: started.runId, wait: "decision" });
+    await ctx.resume(approval, { user: 1 }, { runId: started.runId, wait: "assigned" });
+    const cancelled: boolean = await ctx.cancel(approval, { runId: started.runId });
+    // @ts-expect-error workflow input does not allow undefined
+    await ctx.start(approval);
+    // @ts-expect-error callers pass raw input
+    await ctx.start(approval, 1);
+    // @ts-expect-error resume takes the raw input of the selected wait
+    await ctx.resume(approval, { approved: true }, { runId: started.runId, wait: "decision" });
+    // @ts-expect-error input for the other wait is not valid
+    await ctx.resume(approval, { user: 1 }, { runId: started.runId, wait: "decision" });
+    // @ts-expect-error only declared wait names are accepted
+    await ctx.resume(approval, { user: 1 }, { runId: started.runId, wait: "missing" });
+    // @ts-expect-error wait names are strings even when the resume value matches
+    await ctx.resume(approval, { user: 1 }, { runId: started.runId, wait: 1 });
+    // @ts-expect-error there are no waits on this definition
+    await ctx.resume(emptyWorkflow, {}, { runId: started.runId, wait: "decision" });
+    // @ts-expect-error cancellation has no reason
+    await ctx.cancel(approval, { runId: started.runId, reason: "stop" });
+  },
+});
+action({ async handler(ctx) {
+  // @ts-expect-error actions cannot start workflows
+  ctx.start;
+  // @ts-expect-error actions cannot resume workflows
+  ctx.resume;
+  // @ts-expect-error actions cannot cancel workflows
+  ctx.cancel;
+} });
+query({ async handler(ctx) {
+  // @ts-expect-error queries cannot start workflows
+  ctx.start;
+  // @ts-expect-error queries cannot resume workflows
+  ctx.resume;
+  // @ts-expect-error queries cannot cancel workflows
+  ctx.cancel;
+  // @ts-expect-error only action contexts expose the optional step ID
+  ctx.stepId;
+} });
+const otherWorkflow = init<{ scope: { foreign: true } }>().workflow({ async handler() {} });
+// @ts-expect-error another init's workflow has incompatible ownership
+create({ modules: { approvals: { otherWorkflow } }, database: { adapter: memoryDatabase() }, services: { mail: () => {} } });
+const workflowRegistry = create({
+  modules: { approvals: { approval, emptyWorkflow, optionalWorkflow, beginApproval } },
+  database: { adapter: memoryDatabase() },
+  services: { mail: () => {} },
+});
+async function workflowOperators(ctx: WorkflowCtx) {
+  const names: string[] = workflowRegistry.definitions.workflows.map((entry) => entry.id);
+  const def = workflowRegistry.definitions.workflows[0]?.workflow;
+  const workflows: Workflows = workflowRegistry.workflows;
+  const address = { runId: "approval" };
+  const run: WorkflowRun<string, number> | null = await workflows.get(approval, address);
+  // @ts-expect-error run operators take a run address object
+  await workflows.get(approval, "approval");
+  const status: WorkflowRunStatus | undefined = run?.status;
+  if (run?.status === "done") {
+    const output: number = run.output;
+    // @ts-expect-error a completed run has no wait
+    run.waitingFor;
+  }
+  if (run?.status === "failed") {
+    const detail: string = run.error.message;
+    // @ts-expect-error a failed run has no output
+    run.output;
+  }
+  if (run?.status === "waiting") {
+    const deadline: string | null = run.deadline;
+    // @ts-expect-error a waiting run has no error
+    run.error;
+  }
+  const retried: boolean = await workflows.retry(approval, address);
+  const cancelled: boolean = await workflows.cancel(approval, address);
+  const pruned: number = await workflows.prune({ before: new Date() });
+  await workflowRegistry.jobs.sweep();
+  // @ts-expect-error workflow contexts cannot satisfy CallerLike
+  const callerLike: CallerLike = ctx;
+  const result = await workflowRegistry.as({ actor: null, tenant: "t" }).try(beginApproval);
+  if (!result.ok) {
+    if (result.error.code === "approvals.askOwner.differentInput") {
+      const details: undefined = result.error.details;
+    }
+    if (result.error.code === "approvals.emptyWorkflow.differentInput") {
+      const details: undefined = result.error.details;
+    }
+  }
+}
+
+async function sharedSweepSlot(runner: Runner, sql: JobsSql) {
+  const sweep = runner.workflowSweep;
+  if (!sweep) return;
+  const claim = await sweep.claimNext({ statements: sql.sharedSweep, lease: 300, grace: 30 }, ["mail", "default"]);
+  if (!claim) return;
+  if (claim.kind === "workflow") return sweep.run(claim.claim);
+  // @ts-expect-error the ordinary-job claim cannot contain a workflow wake
+  const kind: "workflow" = claim.job.kind;
+  return runner.run(claim.job, { attempt: claim.attempt });
+}
+
+type RunCells = typeof WORKFLOW_LIFECYCLE.waiting;
+type JournalCells = typeof WORKFLOW_STEP_LIFECYCLE.action.in_flight;
+declare const wake: WorkflowJob;
+
+/* oxlint-disable unicorn/no-thenable -- These fixtures use the lifecycle branch shape. */
+// @ts-expect-error every run cell must have a final fallback
+const noRunFallback: RunCells["resume"] = [{ when: () => true, then: "resume" }];
+// @ts-expect-error a claim decision cannot serve as a resume fallback
+const wrongRunDecision: RunCells["resume"] = [{ otherwise: "claim" }];
+// @ts-expect-error every step cell must have a final fallback
+const noStepFallback: JournalCells["success"] = [{ when: () => true, then: "settleActionSuccess" }];
+// @ts-expect-error no step cell can select a decision from another operation
+const wrongStepDecision: JournalCells["success"] = [{ otherwise: "readmit" }];
+/* oxlint-enable unicorn/no-thenable */
+
+function completeRow({ claim: _claim, ...rest }: RunCells) {
+  // @ts-expect-error the claim cell is required
+  const missing: RunCells = rest;
+}
+
+function wakeStorage() {
+  // @ts-expect-error wake signals have no Postgres jobs row
+  const pgJob: (typeof jobsTable.$inferInsert)["job"] = wake;
+  // @ts-expect-error wake signals have no SQLite jobs row
+  const sqliteJob: (typeof sqlite.jobsTable.$inferInsert)["job"] = wake;
+  // @ts-expect-error wake signals cannot be persisted as failed jobs
+  void sqlite.failedJobs().fail(wake, new Error());
 }

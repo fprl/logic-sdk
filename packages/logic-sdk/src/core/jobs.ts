@@ -1,3 +1,4 @@
+import { workflowsNotImplemented } from "./workflows.ts";
 import { AppError, CaughtNestedFailure, describeIssues, StalePayload } from "./errors.ts";
 import { isDue, parseSchedule } from "./schedule.ts";
 import type {
@@ -174,6 +175,7 @@ export interface JobsDeps {
   storedScope(scope: object, what: string): object;
   /** `jobs.failed`: where failed jobs are kept when the adapter keeps none. */
   failedStore: FailedJobs | undefined;
+  hasDueWorkflows?(): Promise<boolean>;
   maxEventDepth: number;
   /** `jobs.queues`: the queues besides `"default"`. */
   queues: readonly string[];
@@ -325,7 +327,7 @@ export function makeJobs(deps: JobsDeps) {
   const infoOf = (job: Job, attempt?: number): FailureInfo =>
     job.kind === "delivery"
       ? { source: job.listener, job, attempt }
-      : { source: job.kind === "cron" ? job.cron : job.fn, job, attempt };
+      : { source: job.kind === "cron" ? job.cron : job.kind === "workflow" ? job.workflow : job.fn, job, attempt };
 
   /** Who a stored job runs as: `jobs.scope.load` rebuilds it; null means discard it (reported). */
   async function scopeOf(job: Job, stored: object, attempt: number): Promise<object | null> {
@@ -342,6 +344,7 @@ export function makeJobs(deps: JobsDeps) {
    * `deliver` to run once this one is settled; without it (`registry.jobs.run`, in a consumer) they're delivered at once.
    */
   async function runJob(job: Job, { attempt = 1, fail }: RunJobOptions = {}, queued?: Job[]): Promise<JobOutcome> {
+    if (job.kind === "workflow") return workflowsNotImplemented();
     const info = infoOf(job, attempt);
     // read before narrowing: a job queued by another version can have a kind this one doesn't know
     const { id, kind }: { id: string; kind: string } = job;
@@ -454,7 +457,13 @@ export function makeJobs(deps: JobsDeps) {
   /** A runner whose jobs' own jobs are collected in `queued`. */
   const runnerInto = (queued: Job[]): Runner => ({
     // a job the adapter runs here and doesn't record itself (inProcess) is kept by the store, if there's one
-    run: (job, options) => runJob(job, { ...options, fail: options?.fail ?? (failedStore && ((error) => failedStore.fail(job, error))) }, queued),
+    run: async (job, options) => {
+      if (job.kind === "workflow") {
+        await runJob(job, options, queued).catch((error) => report(error, infoOf(job)));
+        return "done";
+      }
+      return runJob(job, { ...options, fail: options?.fail ?? (failedStore && ((error) => failedStore.fail(job, error))) }, queued);
+    },
     report: (e, job, attempt) => report(e, infoOf(job, attempt)),
   });
 
@@ -494,6 +503,7 @@ export function makeJobs(deps: JobsDeps) {
         await deliver(queued);
         return "done";
       }
+      if (job.kind === "workflow") return runJob(job, options);
       return runJob(job, { attempt: options?.attempt, fail: failedStore && ((error) => failedStore.fail(job, error)) });
     },
     async tick(at = now()) {
@@ -508,6 +518,9 @@ export function makeJobs(deps: JobsDeps) {
       const queued: Job[] = [];
       const result = (await jobsAdapter.sweep?.(runnerInto(queued), options)) ?? { done: 0, failed: 0, discarded: 0, retrying: 0 };
       await deliver(queued);
+      const used = result.done + result.failed + result.discarded + result.retrying;
+      if (deps.hasDueWorkflows && used < (options?.limit ?? 100) &&
+          (!options?.queues?.length || options.queues.includes("default")) && await deps.hasDueWorkflows()) return workflowsNotImplemented();
       return result;
     },
     attach(worker) {

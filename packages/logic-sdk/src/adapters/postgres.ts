@@ -1,5 +1,6 @@
 // The jobs table on Postgres, in SQL. With Drizzle, import from `logic-sdk/drizzle/pg` instead: the same two
 // functions, plus the table for your schema.
+import { workflowStatementStubs, type WorkflowsSql } from "../core/workflows.ts";
 import { failedStore, storedJobs, type DatabaseQueueOptions, type JobsSql, type OutboxOptions, type StoredJobs } from "./stored-jobs.ts";
 import type { FailedJobs, JobsAdapter } from "../core/types.ts";
 
@@ -7,7 +8,7 @@ import type { FailedJobs, JobsAdapter } from "../core/types.ts";
 export const jobsSchema = `
 CREATE TABLE logic_jobs (
   id text PRIMARY KEY,
-  job jsonb NOT NULL,
+  job jsonb NOT NULL CONSTRAINT logic_jobs_no_workflow CHECK (job ->> 'kind' <> 'workflow'),
   status text NOT NULL DEFAULT 'pending',
   attempts integer NOT NULL DEFAULT 0,
   available_at timestamptz NOT NULL DEFAULT now(),
@@ -41,7 +42,64 @@ const inSeconds = (n: number) => `now() + make_interval(secs => $${n}::float8)`;
 const firstOfKey = `(order_key IS NULL OR attempts > 0 OR NOT EXISTS (
   SELECT 1 FROM logic_jobs o WHERE o.order_key = logic_jobs.order_key AND o.status = 'pending' AND o.id <> logic_jobs.id AND (o.seq < logic_jobs.seq OR o.attempts > 0)))`;
 
+export const workflowsSchema = `
+CREATE TABLE logic_workflow_runs (
+  workflow text NOT NULL,
+  run_id text NOT NULL,
+  status text NOT NULL,
+  input jsonb,
+  output jsonb,
+  error jsonb,
+  scope jsonb NOT NULL,
+  depth integer NOT NULL,
+  waiting_for text,
+  wait_step text,
+  deadline timestamptz,
+  available_at timestamptz,
+  receipt text,
+  claimed_at timestamptz,
+  created_at timestamptz NOT NULL,
+  finished_at timestamptz,
+  PRIMARY KEY (workflow, run_id)
+);
+CREATE INDEX logic_workflow_runs_due ON logic_workflow_runs (available_at, workflow, run_id)
+  WHERE status IN ('waiting', 'running') AND available_at IS NOT NULL;
+CREATE TABLE logic_workflow_steps (
+  workflow text NOT NULL,
+  run_id text NOT NULL,
+  step text NOT NULL,
+  kind text NOT NULL,
+  fn text,
+  wait text,
+  input_hash text,
+  status text NOT NULL,
+  attempts integer NOT NULL,
+  max_attempts integer NOT NULL,
+  result jsonb,
+  error jsonb,
+  step_id text,
+  created_at timestamptz NOT NULL,
+  finished_at timestamptz,
+  PRIMARY KEY (workflow, run_id, step)
+);
+CREATE TABLE logic_workflow_inbox (
+  workflow text NOT NULL,
+  run_id text NOT NULL,
+  seq integer NOT NULL,
+  wait text NOT NULL,
+  value jsonb NOT NULL,
+  PRIMARY KEY (workflow, run_id, seq)
+);
+`;
+
+const workflowStatements: WorkflowsSql = {
+  ...workflowStatementStubs,
+  hasDue: `SELECT 1 FROM logic_workflow_runs
+    WHERE status IN ('waiting', 'running') AND available_at <= coalesce(to_timestamp($1::float8 / 1000), clock_timestamp()) LIMIT 1`,
+};
+
 const statements: JobsSql = {
+  sharedSweep: { lockDue: "", claimLocked: "" },
   // a waiting row with this key: a call replaces it (its id, job and time: Oban's `replace`), a unique delivery is
   // dropped. Postgres locks the row either way, so it can't start before this transaction ends and miss its change
   insert: `
@@ -114,7 +172,7 @@ const statements: JobsSql = {
  * work(registry); // from logic-sdk/node, or registry.jobs.sweep() from a platform's cron trigger
  * ```
  */
-export const databaseQueue = (options: DatabaseQueueOptions = {}): StoredJobs => storedJobs(statements, options);
+export const databaseQueue = (options: DatabaseQueueOptions = {}): StoredJobs => storedJobs(statements, workflowStatements, options);
 
 /**
  * The outbox pattern: a table in front of another queue. Jobs are rows written in the mutation's transaction, and stay
@@ -127,7 +185,7 @@ export const databaseQueue = (options: DatabaseQueueOptions = {}): StoredJobs =>
  * jobs: { adapter: outbox(cloudflareQueue(env.JOBS)), scope: { store, load } }
  * ```
  */
-export const outbox = (queue: JobsAdapter, options: OutboxOptions = {}): StoredJobs => storedJobs(statements, options, queue);
+export const outbox = (queue: JobsAdapter, options: OutboxOptions = {}): StoredJobs => storedJobs(statements, workflowStatements, options, queue);
 
 /**
  * Failed jobs in your jobs table, for a queue that can't keep them itself: `jobs: { adapter: cloudflareQueue(env.JOBS),
