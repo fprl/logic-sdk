@@ -1,5 +1,18 @@
 # @logic-sdk/cli
 
+## 0.7.0
+
+### Minor Changes
+
+- 4feaf97: List workflows with `logic-sdk list --kind workflow`. Use `logic-sdk show` to inspect a workflow's input, waits, and step functions. The graph commands show steps and the mutations that start, resume, or cancel runs.
+
+  `logic-sdk show` also lists the workflows that raise an application error, including errors with explicit IDs.
+
+### Patch Changes
+
+- Updated dependencies [4feaf97]
+  - logic-sdk@0.9.0
+
 ## 0.6.9
 
 ### Patch Changes
