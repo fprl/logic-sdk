@@ -44,7 +44,7 @@ export const confirm = mutation({
   output: Booking,
   async handler(ctx, input) {
     const b = await confirmBooking(ctx, input.bookingId);
-    await ctx.cancel(awaitPayment, { runId: b.id });
+    await ctx.cancel(awaitPayment, b.id);
     ctx.emit(confirmed, { bookingId: b.id, enquiryId: b.enquiryId, guestEmail: b.guestEmail });
     return b;
   },
@@ -59,7 +59,7 @@ export const cancel = mutation({
     const b = await lockBooking(ctx, input.bookingId);
     if (!canCancel(ctx.scope.actor, b)) throw ctx.error.deny(); // "bookings.cancel.forbidden"
     if (b.status === "cancelled") throw ctx.error(alreadyCancelled);
-    await ctx.cancel(awaitPayment, { runId: b.id });
+    await ctx.cancel(awaitPayment, b.id);
     await ctx.run(availability.release, { sourceId: b.id });
     const updated = await setStatus(ctx, b.id, "cancelled");
     ctx.emit(cancelled, { bookingId: b.id });

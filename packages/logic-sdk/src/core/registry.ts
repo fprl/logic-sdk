@@ -646,9 +646,9 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
           return result;
         };
       }),
-      resume: (workflow, value, options) => admitWorkflow(tx, frame.trail, "ctx.resume", (client) => {
+      resume: (workflow, runId, message) => admitWorkflow(tx, frame.trail, "ctx.resume", (client) => {
         const name = workflowId(workflow);
-        const { runId, wait } = options;
+        const { wait, value } = message;
         const schema = workflow.waits![wait]!;
         assertPlain(value, `${name} wait "${wait}" value`, "Use plain data for resume values. Pass dates as ISO strings");
         const raw = structuredClone(value);
@@ -660,9 +660,8 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
           return result;
         };
       }),
-      cancel: (workflow, options) => admitWorkflow(tx, frame.trail, "ctx.cancel", (client) => {
+      cancel: (workflow, runId) => admitWorkflow(tx, frame.trail, "ctx.cancel", (client) => {
         const name = workflowId(workflow);
-        const { runId } = options;
         return async () => {
           const step = tx.workflowStep;
           if (step?.owner.workflow === name && step.owner.runId === runId) {
@@ -977,17 +976,17 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     },
     definitions: { functions, events, listeners, crons, errors, workflows },
     workflows: {
-      async get<I, O>(workflow: WorkflowDef<I, O>, { runId }: { runId: string }) {
+      async get<I, O>(workflow: WorkflowDef<I, O>, runId: string) {
         const name = workflowId(workflow);
         return store!.get({ db: sql!.db }, { workflow: name, runId }) as Promise<WorkflowRun<I, O> | null>;
       },
-      async retry(workflow, { runId }) {
+      async retry(workflow, runId) {
         const name = workflowId(workflow);
         const retried = await sql!.transaction((db) => store!.retry({ db }, { workflow: name, runId }, workflowClock));
         if (retried) await afterCommit([], [workflowWake(name, runId)], undefined);
         return retried;
       },
-      async cancel(workflow, { runId }) {
+      async cancel(workflow, runId) {
         const name = workflowId(workflow);
         return sql!.transaction((db) => store!.cancel({ db }, { workflow: name, runId }, workflowClock));
       },

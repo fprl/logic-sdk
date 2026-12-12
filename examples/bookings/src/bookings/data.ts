@@ -70,7 +70,7 @@ export const confirmPaid = mutation({
   output: Booking,
   async handler(ctx, input) {
     const b = await confirmBooking(ctx, input.bookingId);
-    await ctx.resume(awaitPayment, { chargeId: input.chargeId }, { runId: b.id, wait: "paid" });
+    await ctx.resume(awaitPayment, b.id, { wait: "paid", value: { chargeId: input.chargeId } });
     ctx.emit(confirmed, { bookingId: b.id, enquiryId: b.enquiryId, guestEmail: b.guestEmail });
     return b;
   },

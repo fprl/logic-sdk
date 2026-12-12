@@ -4,7 +4,7 @@
 
 Use workflows for work that must continue after a pause or restart. Workflows store their progress in Postgres or SQLite. Start, resume, or cancel a run from a mutation. Use query, mutation, and action steps, plus sleeps and named waits.
 
-Mutation writes commit with the step's recorded result. An action's stable step ID can serve as its provider idempotency key. Use `registry.workflows` to inspect, retry, cancel, or prune runs. Use the Node or Cloudflare hosts to run due work. Test workflows with simulated time and the jobs harness.
+Mutation writes commit with the step's recorded result. An action's stable step ID can serve as its provider idempotency key. Use `registry.workflows` to inspect, retry, cancel, or prune runs. To address an existing run, pass its ID after the workflow definition. Each resume message names the wait and supplies its value. Use the Node or Cloudflare hosts to run due work. Test workflows with simulated time and the jobs harness.
 
 The exported `jobsSchema` and `workflowsSchema` SQL can run again when their tables and indexes already exist.
 

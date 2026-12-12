@@ -652,25 +652,31 @@ const beginApproval = mutation({
     await ctx.start(emptyWorkflow);
     await ctx.start(emptyWorkflow, undefined, { runId: "explicit" });
     const started: { runId: string; existing: boolean } = await ctx.start(approval, "1", { runId: "approval" });
-    const resumed: "resumed" | "kept" | "finished" | "missing" = await ctx.resume(approval, { approved: "yes" }, { runId: started.runId, wait: "decision" });
-    await ctx.resume(approval, { user: 1 }, { runId: started.runId, wait: "assigned" });
-    const cancelled: boolean = await ctx.cancel(approval, { runId: started.runId });
+    const resumed: "resumed" | "kept" | "finished" | "missing" = await ctx.resume(approval, started.runId, { wait: "decision", value: { approved: "yes" } });
+    await ctx.resume(approval, started.runId, { wait: "assigned", value: { user: 1 } });
+    const cancelled: boolean = await ctx.cancel(approval, started.runId);
     // @ts-expect-error workflow input does not allow undefined
     await ctx.start(approval);
     // @ts-expect-error callers pass raw input
     await ctx.start(approval, 1);
     // @ts-expect-error resume takes the raw input of the selected wait
-    await ctx.resume(approval, { approved: true }, { runId: started.runId, wait: "decision" });
+    await ctx.resume(approval, started.runId, { wait: "decision", value: { approved: true } });
     // @ts-expect-error input for the other wait is not valid
-    await ctx.resume(approval, { user: 1 }, { runId: started.runId, wait: "decision" });
-    // @ts-expect-error only declared wait names are accepted
-    await ctx.resume(approval, { user: 1 }, { runId: started.runId, wait: "missing" });
+    await ctx.resume(approval, started.runId, { wait: "decision", value: { user: 1 } });
+    await ctx.resume(approval, started.runId, {
+      // @ts-expect-error only declared wait names are accepted
+      wait: "missing",
+      value: { user: 1 },
+    });
     // @ts-expect-error wait names are strings even when the resume value matches
-    await ctx.resume(approval, { user: 1 }, { runId: started.runId, wait: 1 });
+    await ctx.resume(approval, started.runId, { wait: 1, value: { user: 1 } });
     // @ts-expect-error there are no waits on this definition
-    await ctx.resume(emptyWorkflow, {}, { runId: started.runId, wait: "decision" });
-    // @ts-expect-error cancellation has no reason
-    await ctx.cancel(approval, { runId: started.runId, reason: "stop" });
+    await ctx.resume(emptyWorkflow, started.runId, { wait: "decision", value: {} });
+    const wait = Math.random() < 0.5 ? "decision" : "assigned";
+    // @ts-expect-error a value for one wait cannot accompany an undecided wait name
+    await ctx.resume(approval, started.runId, { wait, value: { user: 1 } });
+    // @ts-expect-error cancellation has no options
+    await ctx.cancel(approval, started.runId, { reason: "stop" });
   },
 });
 action({ async handler(ctx) {
@@ -703,10 +709,11 @@ async function workflowOperators(ctx: WorkflowCtx) {
   const names: string[] = workflowRegistry.definitions.workflows.map((entry) => entry.id);
   const def = workflowRegistry.definitions.workflows[0]?.workflow;
   const workflows: Workflows = workflowRegistry.workflows;
-  const address = { runId: "approval" };
-  const run: WorkflowRun<string, number> | null = await workflows.get(approval, address);
-  // @ts-expect-error run operators take a run address object
-  await workflows.get(approval, "approval");
+  const runId = "approval";
+  const run: WorkflowRun<string, number> | null = await workflows.get(approval, runId);
+  const address = { runId };
+  // @ts-expect-error run operators take the run ID as a string
+  await workflows.get(approval, address);
   const status: WorkflowRunStatus | undefined = run?.status;
   if (run?.status === "done") {
     const output: number = run.output;
@@ -723,8 +730,8 @@ async function workflowOperators(ctx: WorkflowCtx) {
     // @ts-expect-error a waiting run has no error
     run.error;
   }
-  const retried: boolean = await workflows.retry(approval, address);
-  const cancelled: boolean = await workflows.cancel(approval, address);
+  const retried: boolean = await workflows.retry(approval, runId);
+  const cancelled: boolean = await workflows.cancel(approval, runId);
   const pruned: number = await workflows.prune({ before: new Date() });
   await workflowRegistry.jobs.sweep();
   // @ts-expect-error workflow contexts cannot satisfy CallerLike
@@ -775,8 +782,8 @@ mutation({
   async handler(ctx) {
     const bookingId = "booking";
     const chargeId = "charge";
-    await ctx.resume(awaitPayment, { chargeId }, { runId: bookingId, wait: "paid" });
-    await ctx.cancel(awaitPayment, { runId: bookingId });
+    await ctx.resume(awaitPayment, bookingId, { wait: "paid", value: { chargeId } });
+    await ctx.cancel(awaitPayment, bookingId);
   },
 });
 
@@ -788,7 +795,7 @@ async function paymentWorkflowTest(guestScope: Scope, requestInput: Input<typeof
     t.stub(remindToPay, async () => {});
     await t.jobs.drain({ until: "2026-06-01T21:00:00Z" });
     const run: WorkflowRun<Input<typeof awaitPayment>, void> | null =
-      await t.registry.workflows.get(awaitPayment, { runId: bookingId });
+      await t.registry.workflows.get(awaitPayment, bookingId);
   } finally {
     await t.rollback();
   }

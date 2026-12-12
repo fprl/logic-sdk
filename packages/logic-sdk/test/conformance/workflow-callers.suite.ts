@@ -12,10 +12,10 @@ const start = mutation({
 });
 const send = mutation({
   input: z.string(),
-  async handler(ctx, runId) { return ctx.resume(ask, { value: "yes" }, { runId, wait: "decision" }); },
+  async handler(ctx, runId) { return ctx.resume(ask, runId, { wait: "decision", value: { value: "yes" } }); },
 });
 const cancel = mutation({
-  async handler(ctx) { return ctx.cancel(ask, { runId: "x" }); },
+  async handler(ctx) { return ctx.cancel(ask, "x"); },
 });
 const modules = { approvals: { ask, start, send, cancel } };
 
@@ -45,21 +45,21 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
         before.setTime(+at(0));
         release.resolve();
         expect(await pruning).toBe(1);
-        expect(await registry.workflows.get(ask, { runId: "finished" })).toBeNull();
+        expect(await registry.workflows.get(ask, "finished")).toBeNull();
       }));
 
     check("start identifies runs by ID and canonical input and generates IDs when omitted", () =>
       withWorkflows(target, ({ app }) => inTest(app(modules), async (t) => {
         const caller = t.as(scope);
-        const address = { runId: "x" };
-        expect(await caller.run(start, { ...address, value: input })).toEqual({ ...address, existing: false });
-        const before = await t.registry.workflows.get(ask, address);
+        const runId = "x";
+        expect(await caller.run(start, { runId, value: input })).toEqual({ runId, existing: false });
+        const before = await t.registry.workflows.get(ask, runId);
         expect(before).toMatchObject({ input, status: "waiting" });
-        expect(await caller.run(start, { ...address, value: { right: 2, left: 1 } })).toEqual({ ...address, existing: true });
-        expect(await caller.try(start, { ...address, value: { left: 3, right: 2 } })).toMatchObject({
+        expect(await caller.run(start, { runId, value: { right: 2, left: 1 } })).toEqual({ runId, existing: true });
+        expect(await caller.try(start, { runId, value: { left: 3, right: 2 } })).toMatchObject({
           ok: false, error: { code: "approvals.ask.differentInput", kind: "rejected" },
         });
-        expect(await t.registry.workflows.get(ask, address)).toEqual(before);
+        expect(await t.registry.workflows.get(ask, runId)).toEqual(before);
         const first = await caller.run(start, { value: input });
         const second = await caller.run(start, { value: input });
         expect(second.runId).not.toBe(first.runId);
@@ -81,10 +81,10 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
           const caller = t.as(scope);
           await expect(caller.run(writeAndStart, true)).rejects.toThrow("rollback request");
           expect(await effects(t.db)).toEqual([]);
-          expect(await t.registry.workflows.get(ask, { runId: "x" })).toBeNull();
+          expect(await t.registry.workflows.get(ask, "x")).toBeNull();
           await caller.run(writeAndStart, false);
           expect(await effects(t.db)).toEqual(["request"]);
-          expect(await t.registry.workflows.get(ask, { runId: "x" })).toMatchObject({ input, status: "waiting" });
+          expect(await t.registry.workflows.get(ask, "x")).toMatchObject({ input, status: "waiting" });
         });
       }));
 
@@ -98,7 +98,7 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
         expect(await caller.run(cancel)).toBe(true);
         expect(await caller.run(cancel)).toBe(false);
         expect(await caller.run(send, "x")).toBe("finished");
-        expect(await t.registry.workflows.get(ask, { runId: "x" })).toMatchObject({
+        expect(await t.registry.workflows.get(ask, "x")).toMatchObject({
           status: "cancelled", finishedAt: at(0).toISOString(),
         });
       })));
@@ -110,15 +110,15 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
           input: z.enum(["start", "resume", "cancel"]),
           async handler(ctx, operation) {
             if (operation === "start") return ctx.start(privateAsk, undefined, { runId: "x" });
-            if (operation === "resume") return ctx.resume(privateAsk, { value: "no" }, { runId: "x", wait: "decision" });
-            return ctx.cancel(privateAsk, { runId: "x" });
+            if (operation === "resume") return ctx.resume(privateAsk, "x", { wait: "decision", value: { value: "no" } });
+            return ctx.cancel(privateAsk, "x");
           },
         });
         return inTest(app({ approvals: { ...modules.approvals, call } }), async (t) => {
           for (const operation of ["start", "resume", "cancel"] as const)
             await expect(t.as(scope).run(call, operation)).rejects.toThrow(/register|export/);
           for (const operator of ["get", "retry", "cancel"] as const)
-            await expect(t.registry.workflows[operator](privateAsk, { runId: "x" })).rejects.toThrow(/register|export/);
+            await expect(t.registry.workflows[operator](privateAsk, "x")).rejects.toThrow(/register|export/);
         });
       }));
 
@@ -168,8 +168,8 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
             release.resolve();
             await result;
           }
-          expect(await t.registry.workflows.get(validated, { runId: "x" })).toMatchObject({ input: { value: "original" } });
-          expect(await t.registry.workflows.get(validated, { runId: "late" })).toBeNull();
+          expect(await t.registry.workflows.get(validated, "x")).toMatchObject({ input: { value: "original" } });
+          expect(await t.registry.workflows.get(validated, "late")).toBeNull();
         });
       }));
 
@@ -179,8 +179,8 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
         const detached = mutation({
           async handler(ctx) {
             const starting = ctx.start(ask, input, { runId: "x" });
-            const resuming = ctx.resume(ask, { value: "early" }, { runId: "x", wait: "decision" });
-            const cancelling = ctx.cancel(ask, { runId: "x" });
+            const resuming = ctx.resume(ask, "x", { wait: "decision", value: { value: "early" } });
+            const cancelling = ctx.cancel(ask, "x");
             late = () => ctx.start(ask, input, { runId: "late" });
             return { starting, resuming, cancelling };
           },
@@ -191,7 +191,7 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
           expect(await result.resuming).toBe("kept");
           expect(await result.cancelling).toBe(true);
           await expect(late!()).rejects.toThrow(/transaction had ended/);
-          expect(await t.registry.workflows.get(ask, { runId: "late" })).toBeNull();
+          expect(await t.registry.workflows.get(ask, "late")).toBeNull();
         });
       }));
 
@@ -211,8 +211,8 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
         return inTest(app({ approvals: { checked, detached } }), async (t) => {
           await expect(t.as(scope).run(detached)).rejects.toThrow(/input/);
           expect(await effects(t.db)).toEqual([]);
-          expect(await t.registry.workflows.get(checked, { runId: "first" })).toBeNull();
-          expect(await t.registry.workflows.get(checked, { runId: "bad" })).toBeNull();
+          expect(await t.registry.workflows.get(checked, "first")).toBeNull();
+          expect(await t.registry.workflows.get(checked, "bad")).toBeNull();
         });
       }));
   });

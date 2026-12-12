@@ -22,7 +22,7 @@ async function requestBooking() {
 test("an unpaid booking sends one reminder and releases the hold at the deadline", async () => {
   const { guest, bookingId, range } = await requestBooking();
   await t.jobs.drain({ until: reminderAt });
-  const run = () => t.registry.workflows.get(bookings.awaitPayment, { runId: bookingId });
+  const run = () => t.registry.workflows.get(bookings.awaitPayment, bookingId);
   expect(await run()).toMatchObject({ status: "waiting", waitingFor: "paid", deadline: new Date(expiresAt).toISOString() });
   expect(mailer.sent.map((mail) => mail.subject)).toEqual(["Payment reminder"]);
   expect(await guest.run(availability.check, range)).toEqual({ available: false });
@@ -38,7 +38,7 @@ test("checkout before the reminder resumes the run and keeps the hold", async ()
   const { guest, bookingId, range } = await requestBooking();
   await guest.run(bookings.checkout, { bookingId });
   await t.jobs.drain({ until: expiresAt });
-  expect(await t.registry.workflows.get(bookings.awaitPayment, { runId: bookingId })).toMatchObject({ status: "done" });
+  expect(await t.registry.workflows.get(bookings.awaitPayment, bookingId)).toMatchObject({ status: "done" });
   expect(await guest.run(availability.check, range)).toEqual({ available: false });
   expect(mailer.sent.map((mail) => mail.subject)).toEqual(["Your booking is confirmed"]);
 });
@@ -47,7 +47,7 @@ test("staff can cancel a pending booking and its payment run", async () => {
   const { guest, bookingId, range } = await requestBooking();
   await t.as(scopeAs("agent")).run(bookings.cancel, { bookingId });
   await t.jobs.drain({ until: expiresAt });
-  expect(await t.registry.workflows.get(bookings.awaitPayment, { runId: bookingId })).toMatchObject({ status: "cancelled" });
+  expect(await t.registry.workflows.get(bookings.awaitPayment, bookingId)).toMatchObject({ status: "cancelled" });
   expect(await guest.run(availability.check, range)).toEqual({ available: true });
   expect(mailer.sent).toEqual([]);
 });

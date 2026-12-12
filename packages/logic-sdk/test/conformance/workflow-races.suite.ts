@@ -66,7 +66,7 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
         await pending;
       }
       await second.jobs.sweep();
-      expect(await second.workflows.get(wf, { runId: "same" })).toMatchObject({ status: "done", output: "first" });
+      expect(await second.workflows.get(wf, "same")).toMatchObject({ status: "done", output: "first" });
     });
 
     race("concurrent start and prune leave a newly inserted run under the reused ID", async ({ connect, dialect }) => {
@@ -78,7 +78,7 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
       const app = (database: SqlDatabase) => workflowApp(database, target.outbox(dropSignals()), modules);
       const first = app(connect());
       await first.as(scope).run(start, "old input");
-      expect(await first.workflows.cancel(wf, { runId: "reused" })).toBe(true);
+      expect(await first.workflows.cancel(wf, "reused")).toBe(true);
       const cutoff = new Date(Date.now() + 60_000);
       const starter = connect();
       const release = Promise.withResolvers<void>();
@@ -134,7 +134,7 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
         }
       }
       expect(await starting).toEqual({ runId: "reused", existing: false });
-      expect(await first.workflows.get(wf, { runId: "reused" })).toMatchObject({ input: "new input", status: "waiting" });
+      expect(await first.workflows.get(wf, "reused")).toMatchObject({ input: "new input", status: "waiting" });
     });
 
     race("concurrent resumes settle an open occurrence only once", async ({ connect }) => {
@@ -143,7 +143,7 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
       } });
       const start = mutation({ async handler(ctx) { return ctx.start(wf, undefined, { runId: "x" }); } });
       const send = mutation({ input: z.string(), async handler(ctx, value) {
-        return ctx.resume(wf, { value }, { runId: "x", wait: "decision" });
+        return ctx.resume(wf, "x", { wait: "decision", value: { value } });
       } });
       const modules = { approvals: { wf, start, send } };
       const first = workflowApp(connect(), target.outbox(dropSignals()), modules);
@@ -160,7 +160,7 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
       const accepted = await Promise.all(results);
       expect(accepted.map(({ outcome }) => outcome).sort()).toEqual(["kept", "resumed"]);
       await first.jobs.sweep();
-      expect(await first.workflows.get(wf, { runId: "x" })).toMatchObject({
+      expect(await first.workflows.get(wf, "x")).toMatchObject({
         status: "done",
         output: [
           { value: accepted.find(({ outcome }) => outcome === "resumed")!.value },
@@ -181,7 +181,7 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
       } });
       const start = mutation({ async handler(ctx) { return ctx.start(wf, undefined, { runId: "x" }); } });
       const send = mutation({ async handler(ctx) {
-        return ctx.resume(wf, { value: "racing" }, { runId: "x", wait: "decision" });
+        return ctx.resume(wf, "x", { wait: "decision", value: { value: "racing" } });
       } });
       const modules = { approvals: { wf, start, send } };
       const db = watchTransactions(connect(), dialect, { async beforeCommit(change) {
@@ -209,7 +209,7 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
         await sweeping;
       }
       await sender.jobs.sweep();
-      expect(await sender.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: [{ value: "racing" }, null] });
+      expect(await sender.workflows.get(wf, "x")).toMatchObject({ status: "done", output: [{ value: "racing" }, null] });
     });
 
     // https://github.com/vercel/workflow/blob/e6e647d9a99f31cb7ab6cbe34372b2954f1714cf/packages/core/src/hook-sleep-interaction.test.ts#L358-L481
@@ -221,7 +221,7 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
       } });
       const start = mutation({ async handler(ctx) { return ctx.start(wf, undefined, { runId: "x" }); } });
       const send = mutation({ async handler(ctx) {
-        return ctx.resume(wf, { value: "after" }, { runId: "x", wait: "decision" });
+        return ctx.resume(wf, "x", { wait: "decision", value: { value: "after" } });
       } });
       const modules = { approvals: { wf, start, send } };
       const senderDb = connect();
@@ -259,7 +259,7 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
       const [outcome] = await Promise.all([resuming!, sweeper.jobs.sweep()]);
       expect(["kept", "resumed"]).toContain(outcome);
       await sweeper.jobs.sweep();
-      expect(await sweeper.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: [null, { value: "after" }] });
+      expect(await sweeper.workflows.get(wf, "x")).toMatchObject({ status: "done", output: [null, { value: "after" }] });
       expect(await sweeper.jobs.sweep()).toEqual(noWork);
     });
 
@@ -291,7 +291,7 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
         const [duplicate, result] = await Promise.all([peer.jobs.run(wake[0]!), peer.jobs.sweep()]);
         expect(duplicate).toBe("done");
         expect(result).toEqual({ ...noWork, done: 1 });
-        expect(await peer.workflows.get(wf, { runId: "other" })).toMatchObject({ status: "done" });
+        expect(await peer.workflows.get(wf, "other")).toMatchObject({ status: "done" });
       } finally {
         release.resolve();
         await holding;
@@ -318,7 +318,7 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
       expect(calls).toBe(1);
       expect(failures).toEqual([]);
       expect(await workflowDb(database, dialect).jobRows()).toEqual([]);
-      expect(await producer.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: 1 });
+      expect(await producer.workflows.get(wf, "x")).toMatchObject({ status: "done", output: 1 });
     });
 
     // https://github.com/laravel/go-framework/blob/dd3169b0f6b76af4b5de96b4a7ca2f7c3ba928a8/workflowtest/store.go#L320-L374
@@ -349,7 +349,7 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
         await oldTurn;
       }
       expect(calls).toBe(2);
-      expect(await b.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: "new" });
+      expect(await b.workflows.get(wf, "x")).toMatchObject({ status: "done", output: "new" });
     });
 
     // https://github.com/dbos-inc/dbos-transact-ts/blob/4a401f39e95322513bb3cb855913a4798d4188e4/packages/drizzle-datasource/tests/datasource.test.ts#L378-L396
@@ -401,7 +401,7 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
         await oldTurn;
       }
       expect(await env.effects()).toEqual(["winner"]);
-      expect(await b.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: "winner" });
+      expect(await b.workflows.get(wf, "x")).toMatchObject({ status: "done", output: "winner" });
     });
 
     // https://github.com/laravel/go-framework/blob/dd3169b0f6b76af4b5de96b4a7ca2f7c3ba928a8/workflows_test.go#L897-L940
@@ -414,22 +414,22 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
       } });
       const start = mutation({ async handler(ctx) { return ctx.start(wf, undefined, { runId: "x" }); } });
       const resume = mutation({ async handler(ctx) {
-        return ctx.resume(wf, { value: "yes" }, { runId: "x", wait: "decision" });
+        return ctx.resume(wf, "x", { wait: "decision", value: { value: "yes" } });
       } });
       const modules = { approvals: { wf, write, start, resume } };
       const first = workflowApp(firstDb, target.outbox(dropSignals()), modules);
       await first.as(scope).run(start);
       expect(await first.jobs.sweep()).toEqual({ ...noWork, done: 1 });
-      const parked = await first.workflows.get(wf, { runId: "x" });
+      const parked = await first.workflows.get(wf, "x");
       expect(parked).toMatchObject({ status: "waiting", waitingFor: "decision", deadline: expect.any(String) });
       await disconnect(firstDb);
       const secondDb = connect();
       const second = workflowApp(secondDb, target.outbox(dropSignals()), modules);
       expect(await second.jobs.sweep()).toEqual(noWork);
-      expect(await second.workflows.get(wf, { runId: "x" })).toEqual(parked);
+      expect(await second.workflows.get(wf, "x")).toEqual(parked);
       expect(await second.as(scope).run(resume)).toBe("resumed");
       await second.jobs.sweep();
-      expect(await second.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: ["stored", { value: "yes" }] });
+      expect(await second.workflows.get(wf, "x")).toMatchObject({ status: "done", output: ["stored", { value: "yes" }] });
       expect(await workflowDb(secondDb, dialect).effects()).toEqual(["once"]);
     });
 
@@ -487,17 +487,17 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
       await expireLease(env, "x");
       phase = "recover";
       expect(await survivor.jobs.sweep()).toEqual({ ...noWork, done: 1 });
-      expect(await survivor.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "waiting" });
+      expect(await survivor.workflows.get(wf, "x")).toMatchObject({ status: "waiting" });
       expect(await survivor.jobs.sweep()).toEqual(noWork);
       await env.query(`update logic_workflow_runs set available_at = ${env.time(1)} where run_id = 'x'`, [0]);
       expect(await survivor.jobs.sweep()).toEqual({ ...noWork, failed: 1 });
-      expect(await survivor.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "failed", error: { reason: "threw" } });
+      expect(await survivor.workflows.get(wf, "x")).toMatchObject({ status: "failed", error: { reason: "threw" } });
       phase = "operator";
-      expect(await survivor.workflows.retry(wf, { runId: "x" })).toBe(true);
+      expect(await survivor.workflows.retry(wf, "x")).toBe(true);
       expect(await survivor.jobs.sweep()).toEqual({ ...noWork, done: 1 });
       expect(attempts).toEqual([reserved, reserved, reserved, reserved]);
       expect(admissions).toEqual([1, 2, 3, 4, 1]);
-      expect(await survivor.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: 4 });
+      expect(await survivor.workflows.get(wf, "x")).toMatchObject({ status: "done", output: 4 });
     });
   });
 }

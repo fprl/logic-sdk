@@ -16,7 +16,7 @@ function launch<O>(wf: WorkflowDef<undefined, O>) {
 function resume<O>(wf: WorkflowDef<unknown, O, { decision: typeof payload }>) {
   return mutation({
     input: z.object({ id: z.string().default("x"), value: z.string() }),
-    async handler(ctx, { id, value }) { return ctx.resume(wf, { value }, { runId: id, wait: "decision" }); },
+    async handler(ctx, { id, value }) { return ctx.resume(wf, id, { wait: "decision", value: { value } }); },
   });
 }
 
@@ -44,7 +44,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       const start = mutation({ async handler(ctx) { return ctx.start(wf, "9", { runId: "x" }); } });
       await inTest(app({ approvals: { wf, start } }), async (t) => {
         await t.as(scope).run(start);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ input: "9", output: 10, status: "done" });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ input: "9", output: 10, status: "done" });
         expect(seen).toEqual(["approvals.approval", "x", at(0).toISOString()]);
       }, "inline");
     });
@@ -79,9 +79,9 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         expect([entered, caught, finalized]).toEqual([1, 0, 0]);
         await t.jobs.drain({ until: at(7.499) });
         expect([entered, caught, finalized]).toEqual([2, 0, 1]);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "waiting" });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "waiting" });
         await t.jobs.drain({ until: at(7.5) });
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({
           status: "done", output: "left", finishedAt: at(7.5).toISOString(),
         });
       });
@@ -102,7 +102,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       await inTest(app({ approvals: { wf, start, next } }), async (t) => {
         await t.as(scope).run(start);
         await t.jobs.drain({ until: at(1) });
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ output: [1, 2, 3] });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ output: [1, 2, 3] });
         expect(calls).toBe(3);
       });
     });
@@ -122,22 +122,20 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       const send = mutation({
         input: z.enum(["primary", "secondary"]),
         async handler(ctx, wait) {
-          return wait === "primary"
-            ? ctx.resume(wf, { value: wait }, { runId: "x", wait })
-            : ctx.resume(wf, { value: wait }, { runId: "x", wait });
+          return ctx.resume(wf, "x", { wait, value: { value: wait } });
         },
       });
       await inTest(app({ approvals: { wf, start, send } }), async (t) => {
         const caller = t.as(scope);
         await caller.run(start);
         await t.jobs.drain();
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({
           status: "waiting", waitingFor: "primary", deadline: at(5).toISOString(),
         });
         expect(await caller.run(send, "secondary")).toBe("kept");
         expect(await caller.run(send, "primary")).toBe("resumed");
         await t.jobs.drain();
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({
           status: "done", output: [{ value: "primary!" }, { value: "secondary!" }],
         });
         expect(await caller.run(send, "primary")).toBe("finished");
@@ -160,9 +158,9 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await t.jobs.drain();
         expect(await caller.run(send, { id: "shared", value: "yes" })).toBe("resumed");
         await t.jobs.drain();
-        expect(await t.registry.workflows.get(first, { runId: "shared" })).toMatchObject({ status: "done", output: { value: "yes" } });
-        expect(await t.registry.workflows.get(first, { runId: "other" })).toMatchObject({ status: "waiting", waitingFor: "decision" });
-        expect(await t.registry.workflows.get(second, { runId: "shared" })).toMatchObject({ status: "waiting", waitingFor: "decision" });
+        expect(await t.registry.workflows.get(first, "shared")).toMatchObject({ status: "done", output: { value: "yes" } });
+        expect(await t.registry.workflows.get(first, "other")).toMatchObject({ status: "waiting", waitingFor: "decision" });
+        expect(await t.registry.workflows.get(second, "shared")).toMatchObject({ status: "waiting", waitingFor: "decision" });
       });
     });
 
@@ -184,9 +182,9 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await t.jobs.drain();
         for (const value of ["first", "same", "same"]) expect(await caller.run(send, { value })).toBe("kept");
         await t.jobs.drain({ until: at(1) });
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ waitingFor: "decision", deadline: at(2).toISOString() });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ waitingFor: "decision", deadline: at(2).toISOString() });
         await t.jobs.drain({ until: at(2) });
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({
           output: [{ value: "first" }, { value: "same" }, { value: "same" }, null],
         });
       });
@@ -211,7 +209,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await expect(caller.run(abort)).rejects.toThrow("rollback resume");
         expect(await caller.run(send, { value: "committed" })).toBe("kept");
         await t.jobs.drain();
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ output: [{ value: "committed" }, null] });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ output: [{ value: "committed" }, null] });
       });
     });
 
@@ -222,19 +220,19 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       const send = resume(wf);
       class Answer { value = "valid"; }
       const invalid = mutation({ input: z.boolean(), async handler(ctx, classValue) {
-        return ctx.resume(wf, classValue ? new Answer() : ({ value: 3 } as never), { runId: "x", wait: "decision" });
+        return ctx.resume(wf, "x", { wait: "decision", value: classValue ? new Answer() : ({ value: 3 } as never) });
       } });
       await inTest(app({ approvals: { wf, start, send, invalid } }), async (t) => {
         const caller = t.as(scope);
         await caller.run(start);
         await t.jobs.drain();
-        const before = await t.registry.workflows.get(wf, { runId: "x" });
+        const before = await t.registry.workflows.get(wf, "x");
         await expect(caller.run(invalid, true)).rejects.toThrow(/plain data.*Answer/i);
         await expect(caller.run(invalid, false)).rejects.toThrow(/value|input|payload/i);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toEqual(before);
+        expect(await t.registry.workflows.get(wf, "x")).toEqual(before);
         expect(await caller.run(send, { value: "valid" })).toBe("resumed");
         await t.jobs.drain();
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ output: { value: "valid" } });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ output: { value: "valid" } });
       });
     });
 
@@ -260,9 +258,9 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await t.jobs.drain();
         expect(await caller.run(send, { id: "settled", value: "settled" })).toBe("resumed");
         await t.jobs.drain({ until: at(10) });
-        expect(await t.registry.workflows.get(wf, { runId: "early" })).toMatchObject({ output: [{ value: "early" }, null] });
+        expect(await t.registry.workflows.get(wf, "early")).toMatchObject({ output: [{ value: "early" }, null] });
         for (const id of ["equal", "late", "settled"])
-          expect(await t.registry.workflows.get(wf, { runId: id })).toMatchObject({ output: [null, { value: id }] });
+          expect(await t.registry.workflows.get(wf, id)).toMatchObject({ output: [null, { value: id }] });
       });
     });
 
@@ -274,10 +272,10 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       const start = launch(wf);
       const send = resume(wf);
       const keep = mutation({ async handler(ctx) {
-        return ctx.resume(wf, { value: "kept" }, { runId: "x", wait: "extra" });
+        return ctx.resume(wf, "x", { wait: "extra", value: { value: "kept" } });
       } });
       const abort = mutation({ async handler(ctx) {
-        if (!await ctx.cancel(wf, { runId: "x" })) throw new Error("cancel should succeed");
+        if (!await ctx.cancel(wf, "x")) throw new Error("cancel should succeed");
         throw new Error("rollback cancellation");
       } });
       await inTest(app({ approvals: { wf, start, send, keep, abort } }), async (t) => {
@@ -286,10 +284,10 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await t.jobs.drain();
         expect(await caller.run(keep)).toBe("kept");
         await expect(caller.run(abort)).rejects.toThrow("rollback cancellation");
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "waiting", waitingFor: "decision" });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "waiting", waitingFor: "decision" });
         expect(await caller.run(send, { value: "answer" })).toBe("resumed");
         await t.jobs.drain();
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ output: [{ value: "answer" }, { value: "kept" }] });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ output: [{ value: "answer" }, { value: "kept" }] });
       });
     });
 
@@ -314,14 +312,14 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await caller.run(start, false);
         await t.jobs.drain();
         for (const id of ["true", "false"]) {
-          expect(await t.registry.workflows.cancel(wf, { runId: id })).toBe(true);
-          expect(await t.registry.workflows.cancel(wf, { runId: id })).toBe(false);
+          expect(await t.registry.workflows.cancel(wf, id)).toBe(true);
+          expect(await t.registry.workflows.cancel(wf, id)).toBe(false);
         }
         expect(await caller.run(send, { id: "false", value: "late" })).toBe("finished");
         await t.jobs.drain({ until: at(11) });
         expect(continued).toBe(0);
         for (const id of ["true", "false"])
-          expect(await t.registry.workflows.get(wf, { runId: id })).toMatchObject({ status: "cancelled" });
+          expect(await t.registry.workflows.get(wf, id)).toMatchObject({ status: "cancelled" });
       });
     });
 
@@ -335,7 +333,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await t.as(scope).run(start);
         await expect(t.jobs.drain()).rejects.toThrow(/register|export/i);
         expect(calls).toBe(0);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "failed" });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "failed" });
       });
     });
 
@@ -364,7 +362,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
           await t.jobs.drain({ until: at(90) });
           expect(calls).toEqual([+at(0), +at(1), +at(3)]);
           expect(prefix).toBe(1);
-          expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({
+          expect(await t.registry.workflows.get(wf, "x")).toMatchObject({
             status: "failed", error: { reason: "threw", message: "attempt 3", step: "approvals.attempt#1" },
           });
         });
@@ -396,9 +394,9 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await expect(t.jobs.drain()).rejects.toThrow("broken");
         expect(await caller.run(send, { value: "during failure" })).toBe("kept");
         failing = false;
-        expect(await t.registry.workflows.retry(wf, { runId: "x" })).toBe(true);
+        expect(await t.registry.workflows.retry(wf, "x")).toBe(true);
         await t.jobs.drain();
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ output: { value: "during failure" }, status: "done" });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ output: { value: "during failure" }, status: "done" });
         expect([successful, caught]).toEqual([1, 1]);
       });
     });
@@ -420,12 +418,12 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         input = "new";
         clock(1);
         await expect(t.jobs.drain()).rejects.toThrow(/input|diverg/i);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ error: { reason: "diverged", step: "approvals.step#1" } });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ error: { reason: "diverged", step: "approvals.step#1" } });
         expect(calls).toBe(1);
         input = "old";
-        expect(await t.registry.workflows.retry(wf, { runId: "x" })).toBe(true);
+        expect(await t.registry.workflows.retry(wf, "x")).toBe(true);
         await t.jobs.drain();
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: "old" });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "done", output: "old" });
         expect(calls).toBe(1);
       });
     });
@@ -455,7 +453,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await t.jobs.drain({ until: at(10) });
         expect(await effects(t.db)).toEqual(["once"]);
         expect(committed).toEqual([{ step: "approvals.write#1", status: "done" }]);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ output: "recorded", status: "done" });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ output: "recorded", status: "done" });
       });
     });
 
@@ -465,7 +463,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         throw new Error("continued after self cancel");
       } });
       const cancel = mutation({ input: z.string(), async handler(ctx, runId): Promise<boolean> {
-        return ctx.cancel(wf, { runId });
+        return ctx.cancel(wf, runId);
       } });
       const write = mutation({ input: z.string(), async handler(ctx, runId) {
         await effect("committed", ctx.db);
@@ -478,7 +476,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await t.as(scope).run(start);
         await t.jobs.drain();
         expect(await effects(t.db)).toEqual(["committed"]);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "cancelled" });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "cancelled" });
       });
     });
 
@@ -510,12 +508,12 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
           const running = t.jobs.drain();
           try {
             await Promise.race([entered.promise, running]);
-            expect(await t.registry.workflows.cancel(wf, { runId })).toBe(true);
+            expect(await t.registry.workflows.cancel(wf, runId)).toBe(true);
           } finally {
             release.resolve();
             await running;
           }
-          expect(await t.registry.workflows.get(wf, { runId })).toMatchObject({ status: "cancelled" });
+          expect(await t.registry.workflows.get(wf, runId)).toMatchObject({ status: "cancelled" });
         }
         await t.jobs.drain({ until: at(90) });
         expect(attempts).toBe(2);
@@ -544,7 +542,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
             [runId, runId === "exhausted" ? 1 : 2, "old-provider-key", +at(-300)], t.db,
           );
           await expect(t.jobs.drain()).rejects.toThrow(/original/);
-          expect(await t.registry.workflows.get(wf, { runId })).toMatchObject({
+          expect(await t.registry.workflows.get(wf, runId)).toMatchObject({
             status: "failed", error: { reason: "unknownOutcome", step: "original#1" },
           });
         }
@@ -580,13 +578,13 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         clock(1);
         await expect(t.jobs.drain()).rejects.toThrow(/charge#1.*unknown/);
         expect(providerKeys).toEqual([]);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "failed", error: { reason: "unknownOutcome" } });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "failed", error: { reason: "unknownOutcome" } });
         await sql("update logic_workflow_steps set attempts = max_attempts where status = 'in_flight'", [], t.db);
         expect(await t.as(scope).run(send, { value: "kept" })).toBe("kept");
         fixed = true;
-        expect(await t.registry.workflows.retry(wf, { runId: "x" })).toBe(true);
+        expect(await t.registry.workflows.retry(wf, "x")).toBe(true);
         await t.jobs.drain();
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: { value: "kept" } });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "done", output: { value: "kept" } });
         expect(providerKeys).toEqual(["old-key"]);
         expect(prefixes).toBe(1);
       });
@@ -612,7 +610,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         expect(await sql("select step, status from logic_workflow_steps", [], t.db)).toEqual([
           { step: "approvals.write#1", status: "error" },
         ]);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({
           status: "failed", error: { reason: "threw", step: "approvals.write#1" },
         });
       });
@@ -630,7 +628,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       await inTest(app({ approvals: { wf, start, registered } }), async (t) => {
         await t.as(scope).run(start);
         await expect(t.jobs.drain()).rejects.toThrow(/await each durable call/i);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "failed", error: { reason: "misuse" } });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "failed", error: { reason: "misuse" } });
       });
     });
 
@@ -650,7 +648,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       await inTest(app({ approvals: { wf, start, rejected } }), async (t) => {
         await t.as(scope).run(start);
         await t.jobs.drain();
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({
           status: "done", output: { code: "approvals.rejected.invalidInput", details: { issues: [{ message: "root issue" }] } },
         });
       });
@@ -663,7 +661,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         throw new Error("continued after cancellation");
       } });
       const write = mutation({ input: z.string(), async handler(ctx, runId) {
-        cancelled.push(await ctx.cancel(wf, { runId }));
+        cancelled.push(await ctx.cancel(wf, runId));
         await effect("cancelled", ctx.db);
         if (cancelled.length === 1) throw new Error("roll back the first cancellation");
       } });
@@ -674,11 +672,11 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await t.jobs.drain();
         expect(cancelled).toEqual([true]);
         expect(await effects(t.db)).toEqual([]);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "waiting" });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "waiting" });
         await t.jobs.drain({ until: at(1) });
         expect(cancelled).toEqual([true, true]);
         expect(await effects(t.db)).toEqual(["cancelled"]);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "cancelled" });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "cancelled" });
       });
     });
 
@@ -705,7 +703,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await t.jobs.drain();
         expect(seen).toEqual([now, now]);
         expect(t.jobs.scheduled).toEqual([]);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: "complete" });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "done", output: "complete" });
       } finally {
         await t.rollback();
       }
@@ -733,19 +731,19 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await caller.run(start);
         expect(await caller.run(send, { value: "kept" })).toBe("kept");
         await t.jobs.drain();
-        const first = await t.registry.workflows.get(wf, { runId: "x" });
+        const first = await t.registry.workflows.get(wf, "x");
         expect(first?.status).toBe("done");
         expect(await t.registry.workflows.prune({ before: at(0) })).toBe(0);
         await caller.run(start, "cancel");
         expect(await caller.run(send, { id: "cancel", value: "kept" })).toBe("kept");
-        expect(await t.registry.workflows.cancel(wf, { runId: "cancel" })).toBe(true);
+        expect(await t.registry.workflows.cancel(wf, "cancel")).toBe(true);
         clock(1);
         expect(await t.registry.workflows.prune({ before: at(1) })).toBe(2);
         for (const table of ["runs", "steps", "inbox"])
           expect(await sql(`select run_id from logic_workflow_${table}`, [], t.db)).toEqual([]);
         expect(await caller.run(start)).toEqual({ runId: "x", existing: false });
         await t.jobs.drain();
-        const reused = await t.registry.workflows.get(wf, { runId: "x" });
+        const reused = await t.registry.workflows.get(wf, "x");
         expect(reused).toMatchObject({ status: "done", output: expect.any(String) });
         expect(reused?.status === "done" && reused.output).not.toBe(first?.status === "done" && first.output);
       });
@@ -760,13 +758,13 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       await inTest(app({ approvals: { wf, start, read } }), async (t) => {
         await t.as(scope).run(start);
         await expect(t.jobs.drain()).rejects.toThrow(/output.*Date/);
-        const run = await t.registry.workflows.get(wf, { runId: "x" });
+        const run = await t.registry.workflows.get(wf, "x");
         expect(run).toMatchObject({ status: "failed", error: { reason: "threw" } });
         expect(run?.status === "failed" && run.error.step).toBeUndefined();
         output = null;
-        expect(await t.registry.workflows.retry(wf, { runId: "x" })).toBe(true);
+        expect(await t.registry.workflows.retry(wf, "x")).toBe(true);
         await t.jobs.drain();
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: { value: 1, output: null } });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "done", output: { value: 1, output: null } });
         expect(calls).toBe(1);
       });
     });
@@ -782,12 +780,12 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       await inTest(app({ approvals: { wf, start, next } }), async (t) => {
         await t.as(scope).run(start);
         await expect(t.jobs.drain()).rejects.toThrow(/1,000 steps/);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ error: { reason: "limit" } });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ error: { reason: "limit" } });
         expect(calls).toBe(1000);
         size = 1000;
-        expect(await t.registry.workflows.retry(wf, { runId: "x" })).toBe(true);
+        expect(await t.registry.workflows.retry(wf, "x")).toBe(true);
         await t.jobs.drain();
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done" });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "done" });
         expect(calls).toBe(1000);
       });
     }, 20_000);
@@ -816,7 +814,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await expect(draining).rejects.toThrow(/misuse|await|outstanding/i);
         await t.jobs.drain({ until: at(30) });
         expect(called).toBe(1);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ error: { reason: "misuse" } });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ error: { reason: "misuse" } });
       });
     });
 
@@ -846,7 +844,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         }, target.outbox(dropSignals(), { backoff: () => 2 }), { approvals: { wf, start, broken } }, { onError() {} });
         await app.as(scope).run(start);
         await app.jobs.run({ kind: "workflow", id: "wake", workflow: "approvals.wf", runId: "x", queue: "default", attempts: 1 });
-        expect(await app.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "failed", error: { reason: "misuse" } });
+        expect(await app.workflows.get(wf, "x")).toMatchObject({ status: "failed", error: { reason: "misuse" } });
         const rows = await sql("select kind,status,attempts from logic_workflow_steps");
         expect(rows).toEqual(kind === "sleep" ? [] : [{ kind: "action", status: "retry", attempts: 1 }]);
       });
@@ -868,7 +866,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await t.as(scope).run(start);
         await t.jobs.drain({ until: at(1) });
         expect(traces).toEqual([values, values]);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: undefined });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "done", output: undefined });
       });
     });
 
@@ -890,7 +888,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         for (const [isWrite, path] of [[true, /nested.*absent/], [false, /date/]] as const) {
           await t.as(scope).run(start, isWrite);
           await expect(t.jobs.drain()).rejects.toThrow(path);
-          expect(await t.registry.workflows.get(wf, { runId: String(isWrite) })).toMatchObject({ status: "failed" });
+          expect(await t.registry.workflows.get(wf, String(isWrite))).toMatchObject({ status: "failed" });
         }
         expect(await effects(t.db)).toEqual([]);
       });
@@ -918,7 +916,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await other.run(roles, "writer");
         await other.run(send, { value: "yes" });
         await t.jobs.drain();
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ output: { who: "starter", role: "writer" } });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ output: { who: "starter", role: "writer" } });
         expect(loaded).toEqual(["starter", "starter"]);
       });
     });
@@ -934,11 +932,11 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         expect(await t.as(scope).run(remote)).toEqual({ own: null, nested: null });
         await t.as(scope).run(start);
         await t.jobs.drain();
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ output: { own: expect.any(String), nested: null } });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ output: { own: expect.any(String), nested: null } });
         t.stub(remote, async () => ({ own: "stub", nested: null }));
         await t.as(scope).run(start, "stubbed");
         await t.jobs.drain();
-        expect(await t.registry.workflows.get(wf, { runId: "stubbed" })).toMatchObject({ output: { own: "stub", nested: null } });
+        expect(await t.registry.workflows.get(wf, "stubbed")).toMatchObject({ output: { own: "stub", nested: null } });
       });
     });
 
@@ -950,7 +948,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       await inTest(app({ approvals: { wf, start } }), async (t) => {
         await t.as(scope).run(start);
         await expect(t.jobs.drain()).rejects.toThrow(/wait registration/);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "running" });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "running" });
         expect(await query("select step from logic_workflow_steps", [], t.db)).toEqual([]);
       });
     });
@@ -962,7 +960,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         return "finished at two";
       } });
       const start = launch(wf);
-      const cancel = mutation({ async handler(ctx) { return ctx.cancel(wf, { runId: "x" }); } });
+      const cancel = mutation({ async handler(ctx) { return ctx.cancel(wf, "x"); } });
       const scene = mutation({ async handler(ctx) {
         await ctx.run(start);
         ctx.schedule(cancel, undefined, { delay: 9 });
@@ -970,9 +968,9 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       await inTest(app({ approvals: { wf, start, cancel, scene } }), async (t) => {
         await t.as(scope).run(scene);
         await t.jobs.drain();
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "waiting" });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "waiting" });
         await t.jobs.drain({ until: at(9) });
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({
           output: "finished at two", status: "done", finishedAt: at(2).toISOString(),
         });
       });
@@ -1002,7 +1000,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await caller.run(start);
         await expect(t.jobs.drain({ until: at(100) })).rejects.toThrow(/100[ -](rounds?|generations?)/i);
         expect(turns).toBe(100);
-        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "waiting" });
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "waiting" });
       });
     }, 25_000);
   });

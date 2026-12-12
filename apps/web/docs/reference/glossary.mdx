@@ -502,7 +502,7 @@ A registered definition made with `workflow` for work that can pause and continu
   <dt id="workflow-run">Workflow run</dt>
   <dd>
 
-One execution of a workflow, identified by its definition and `runId`. Its row controls when a worker can claim it. Read it with `registry.workflows.get(workflow, { runId })`. The `WorkflowRun` view exposes output on done runs, an error on failed runs, and wait fields on waiting runs.
+One execution of a workflow, identified by its definition and `runId`. Its row controls when a worker can claim it. Read it with `registry.workflows.get(workflow, runId)`. The `WorkflowRun` view exposes output on done runs, an error on failed runs, and wait fields on waiting runs.
 
   </dd>
 </dl>

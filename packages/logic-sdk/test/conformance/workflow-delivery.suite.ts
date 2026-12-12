@@ -24,7 +24,7 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
         return ctx.start(approval, undefined, { runId });
       } });
       const resume = mutation({ async handler(ctx) {
-        return ctx.resume(approval, { value: "approved" }, { runId: "answer", wait: "decision" });
+        return ctx.resume(approval, "answer", { wait: "decision", value: { value: "approved" } });
       } });
       const registry = app({ approvals: { approval, start, resume } }, { adapter: target.outbox(dropSignals()) });
       await registry.as(scope).run(start, "answer");
@@ -32,8 +32,8 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       expect(await registry.jobs.sweep()).toEqual({ ...noWork, done: 2 });
       expect(await registry.as(scope).run(resume)).toBe("resumed");
       expect(await registry.jobs.sweep()).toEqual({ ...noWork, done: 1 });
-      expect(await registry.workflows.get(approval, { runId: "answer" })).toMatchObject({ status: "done", output: { value: "approved" } });
-      expect(await registry.workflows.get(approval, { runId: "quiet" })).toMatchObject({ status: "waiting", waitingFor: "decision" });
+      expect(await registry.workflows.get(approval, "answer")).toMatchObject({ status: "done", output: { value: "approved" } });
+      expect(await registry.workflows.get(approval, "quiet")).toMatchObject({ status: "waiting", waitingFor: "decision" });
       expect(await jobRows()).toEqual([]);
       expect(await registry.jobs.sweep()).toEqual(noWork);
     });
@@ -47,7 +47,7 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       } });
       const registry = app({ approvals: { start, wf, write } });
       await registry.as(scope).run(start);
-      expect(await registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: "done" });
+      expect(await registry.workflows.get(wf, "x")).toMatchObject({ status: "done", output: "done" });
       expect(await effects()).toEqual(["start", "step"]);
       expect(await jobRows()).toEqual([]);
     });
@@ -160,7 +160,7 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       expect(acks).toBe(2);
       expect(ran).toBe(1);
       expect(await jobRows()).toEqual([]);
-      expect(await registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: 1 });
+      expect(await registry.workflows.get(wf, "x")).toMatchObject({ status: "done", output: 1 });
     });
 
     // https://github.com/inngest/inngest-js/blob/ef8a82a9b52d108058e1036600226558572541eb/packages/inngest/src/components/InngestStepTools.test.ts#L812-L838
@@ -175,8 +175,8 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       await registry.as(scope).run(start, true);
       await registry.as(scope).run(start, false);
       await handleScheduled(registry, { scheduledTime: Date.now() });
-      expect(await registry.workflows.get(wf, { runId: "true" })).toMatchObject({ status: "waiting" });
-      expect(await registry.workflows.get(wf, { runId: "false" })).toMatchObject({ status: "done", output: "continued" });
+      expect(await registry.workflows.get(wf, "true")).toMatchObject({ status: "waiting" });
+      expect(await registry.workflows.get(wf, "false")).toMatchObject({ status: "done", output: "continued" });
       const [row] = await query("select available_at from logic_workflow_runs where run_id = 'true'");
       expect(+new Date(row?.available_at as string | number)).toBe(+future);
     });
@@ -204,7 +204,7 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
         await stop();
       }
       for (const runId of ["1", "2", "3", "4"])
-        expect(await registry.workflows.get(wf, { runId })).toMatchObject({ status: "done" });
+        expect(await registry.workflows.get(wf, runId)).toMatchObject({ status: "done" });
     });
 
     both("a limit-one sweep claims the oldest eligible run before the job without spending the losing job's attempt", async ({ app, query, param, time }) => {
@@ -232,7 +232,7 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       }
       expect(await registry.jobs.sweep({ limit: 1 })).toEqual({ ...noWork, done: 1 });
       expect(order).toEqual(["oldest"]);
-      expect(await registry.workflows.get(wf, { runId: "newest" })).toMatchObject({ status: "waiting" });
+      expect(await registry.workflows.get(wf, "newest")).toMatchObject({ status: "waiting" });
       expect(await registry.jobs.sweep({ limit: 1 })).toEqual({ ...noWork, done: 1 });
       expect(order).toEqual(["oldest", "job:1"]);
       expect(await registry.jobs.sweep({ limit: 1 })).toEqual({ ...noWork, done: 1 });
@@ -325,12 +325,12 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       await registry.as(scope).run(next, 0);
       const result = await registry.jobs.sweep();
       expect(result.failed).toBe(1);
-      expect(await registry.workflows.get(wf, { runId: "1" })).toMatchObject({ status: "done" });
-      expect(await registry.workflows.get(wf, { runId: "2" })).toMatchObject({ status: "failed" });
-      expect(await registry.workflows.get(wf, { runId: "3" })).toBeNull();
-      expect(await registry.workflows.retry(wf, { runId: "2" })).toBe(true);
+      expect(await registry.workflows.get(wf, "1")).toMatchObject({ status: "done" });
+      expect(await registry.workflows.get(wf, "2")).toMatchObject({ status: "failed" });
+      expect(await registry.workflows.get(wf, "3")).toBeNull();
+      expect(await registry.workflows.retry(wf, "2")).toBe(true);
       expect((await registry.jobs.sweep()).failed).toBe(1);
-      expect(await registry.workflows.get(wf, { runId: "3" })).toBeNull();
+      expect(await registry.workflows.get(wf, "3")).toBeNull();
     });
   });
 }

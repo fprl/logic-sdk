@@ -172,11 +172,11 @@ Call the first three operations in a mutation. They share its transaction.
 | Call | Result |
 |---|---|
 | `ctx.start(workflow, input?, { runId? }?)` | Returns `{ runId, existing }`. Omit `runId` for a UUID. |
-| `ctx.resume(workflow, value, { runId, wait })` | Returns `"resumed"`, `"kept"`, `"finished"`, or `"missing"`. The wait schema defines the input type. |
-| `ctx.cancel(workflow, { runId })` | Returns `true` if the run changed to cancelled. |
-| `registry.workflows.get(workflow, { runId })` | Returns a `WorkflowRun` or `null`. |
-| `registry.workflows.retry(workflow, { runId })` | Returns `true` if the run was failed and the SDK queued it for retry. |
-| `registry.workflows.cancel(workflow, { runId })` | Cancels a run with the same rules as `ctx.cancel`. |
+| `ctx.resume(workflow, runId, { wait, value })` | Returns `"resumed"`, `"kept"`, `"finished"`, or `"missing"`. The selected wait schema defines the type of `value`. |
+| `ctx.cancel(workflow, runId)` | Returns `true` if the run changed to cancelled. |
+| `registry.workflows.get(workflow, runId)` | Returns a `WorkflowRun` or `null`. |
+| `registry.workflows.retry(workflow, runId)` | Returns `true` if the run was failed and the SDK queued it for retry. |
+| `registry.workflows.cancel(workflow, runId)` | Cancels a run with the same rules as `ctx.cancel`. |
 | `registry.workflows.prune({ before })` | Deletes done and cancelled runs that finished before the `Date`. Returns the count. |
 
 Pass `undefined` as the input to set a run ID for a workflow without input. Use `registry.definitions.workflows` to read the registered definitions and their IDs.

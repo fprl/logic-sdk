@@ -58,8 +58,8 @@ Start, resume, and cancel runs from mutations. These calls commit with the mutat
 
 ```ts
 await ctx.start(awaitPayment, { bookingId }, { runId: bookingId });
-await ctx.resume(awaitPayment, { chargeId }, { runId: bookingId, wait: "paid" });
-await ctx.cancel(awaitPayment, { runId: bookingId });
+await ctx.resume(awaitPayment, bookingId, { wait: "paid", value: { chargeId } });
+await ctx.cancel(awaitPayment, bookingId);
 ```
 
 A start with the same ID and input returns `existing: true`. A start with different input throws `differentInput`.

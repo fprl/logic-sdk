@@ -81,7 +81,7 @@ try {
   const { id: bookingId } = await t.as(guestScope).run(bookings.request, requestInput);
   t.stub(bookings.remindToPay, async () => {});
   await t.jobs.drain({ until: "2026-06-01T21:00:00Z" });
-  const run = await t.registry.workflows.get(bookings.awaitPayment, { runId: bookingId });
+  const run = await t.registry.workflows.get(bookings.awaitPayment, bookingId);
   expect(run).toMatchObject({ status: "waiting", waitingFor: "paid" });
 } finally {
   await t.rollback();

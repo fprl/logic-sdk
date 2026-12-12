@@ -412,8 +412,8 @@ type CheckedWaits<W extends WorkflowWaits> = {
   [K in keyof W]: Extract<Out<W[K]>, NonPlainWait> extends never ? W[K] : never;
 };
 type WaitName<W extends WorkflowWaits> = keyof W & string;
-type ResumeArgs<W extends WorkflowWaits> = {
-  [N in WaitName<W>]: [value: In<W[N]>, options: { runId: string; wait: N }];
+type ResumeMessage<W extends WorkflowWaits> = {
+  [N in WaitName<W>]: { wait: N; value: In<W[N]> };
 }[WaitName<W>];
 
 export interface WorkflowDef<
@@ -490,9 +490,9 @@ export type WorkflowRun<I = unknown, O = unknown> = {
 );
 
 export interface Workflows {
-  get<I, O>(workflow: WorkflowDef<I, O>, options: { runId: string }): Promise<WorkflowRun<I, O> | null>;
-  retry(workflow: WorkflowDef, options: { runId: string }): Promise<boolean>;
-  cancel(workflow: WorkflowDef, options: { runId: string }): Promise<boolean>;
+  get<I, O>(workflow: WorkflowDef<I, O>, runId: string): Promise<WorkflowRun<I, O> | null>;
+  retry(workflow: WorkflowDef, runId: string): Promise<boolean>;
+  cancel(workflow: WorkflowDef, runId: string): Promise<boolean>;
   prune(options: { before: Date }): Promise<number>;
 }
 
@@ -516,8 +516,8 @@ export interface QueryCtx<C extends Config, S = ScopeOf<C>> extends BaseCtx<C, S
 export interface MutationCtx<C extends Config, S = ScopeOf<C>> extends BaseCtx<C, S> {
   db: TxOf<C>;
   start<I>(workflow: WorkflowDef<I>, ...args: WorkflowArgs<NoInfer<I>, { runId?: string }>): Promise<{ runId: string; existing: boolean }>;
-  resume<W extends WorkflowWaits>(workflow: WorkflowDef<unknown, unknown, W>, ...args: ResumeArgs<NoInfer<W>>): Promise<ResumeResult>;
-  cancel(workflow: WorkflowDef, options: { runId: string }): Promise<boolean>;
+  resume<W extends WorkflowWaits>(workflow: WorkflowDef<unknown, unknown, W>, runId: string, message: ResumeMessage<NoInfer<W>>): Promise<ResumeResult>;
+  cancel(workflow: WorkflowDef, runId: string): Promise<boolean>;
   /**
    * Call a query or mutation inside this same transaction, with its policy and validation:
    * `await ctx.run(availability.hold, { propertyId })`. If it fails, the whole transaction rolls back.

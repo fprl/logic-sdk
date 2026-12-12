@@ -95,7 +95,7 @@ Use a workflow for ordered steps that must continue after a pause or restart. Us
 3. Add the workflow tables from `logic-sdk/drizzle/pg` or `logic-sdk/drizzle/sqlite`.
 4. Use `databaseQueue()` or `outbox(cloudflareQueue(env.JOBS))` with `jobs.scope.load`.
 
-In a mutation, start with `ctx.start(awaitPayment, input, { runId })`. Use the same ID and input to reuse a run. Resume with `ctx.resume(awaitPayment, { chargeId }, { runId, wait: "paid" })`. Cancel with `ctx.cancel(awaitPayment, { runId })`. Guard each call with the app's policy and record rules.
+In a mutation, start with `ctx.start(awaitPayment, input, { runId })`. Use the same ID and input to reuse a run. Resume with `ctx.resume(awaitPayment, runId, { wait: "paid", value: { chargeId } })`. Cancel with `ctx.cancel(awaitPayment, runId)`. Guard each call with the app's policy and record rules.
 
 Each turn starts the handler from the first line. Replay uses recorded results and errors. Await each step before the next one.
 
@@ -105,7 +105,7 @@ Each turn starts the handler from the first line. Replay uses recorded results a
 
 Use `ctx.sleep({ delay: 60 })` to sleep for seconds. Use `ctx.sleep({ at })` for a date. Declare a schema for each wait in `waits`. Use `ctx.wait("paid", { timeout: 3600 })` to allow one hour. Check for `null` after a timed wait. An untimed wait returns the parsed value.
 
-Read the run with `registry.workflows.get(awaitPayment, { runId })`. Guard operator calls with an app policy. Use `registry.workflows.retry(awaitPayment, { runId })` only after you fix the cause of failure. Use `registry.workflows.cancel(awaitPayment, { runId })` to end a run. Use `registry.workflows.prune({ before })` to remove old done and cancelled runs.
+Read the run with `registry.workflows.get(awaitPayment, runId)`. Guard operator calls with an app policy. Use `registry.workflows.retry(awaitPayment, runId)` only after you fix the cause of failure. Use `registry.workflows.cancel(awaitPayment, runId)` to end a run. Use `registry.workflows.prune({ before })` to remove old done and cancelled runs.
 
 Keep a worker on the `"default"` queue. Use `work(registry)` on Node or Bun. Use a Cron Trigger with `handleScheduled` on Workers. The sweep advances sleeps, wait deadlines, and retries. It also recovers lost wakes and expired leases.
 
@@ -135,7 +135,7 @@ test("cancel frees the dates", async () => {
 - Use the real database. Don't mock modules. If you must simulate a failure elsewhere: `t.stub(availability.hold, async () => { throw … })`.
 - Services are the test's own, never the registry's: pass the ones it uses (`{ ...testServices, llm: () => model }` for a shared set). A service you didn't pass throws when touched, naming it.
 - A failing listener makes `run` throw in tests. `createTestRegistry(registry, { jobs: "manual" })` keeps jobs in `t.jobs.queued` to test one module alone; `t.jobs.drain()` runs them, `t.jobs.perform(listener, payload, { scope })` runs one (no `{ scope }` for a listener that declares its own).
-- Use `t.jobs.drain({ until })` to advance a workflow. Inspect the run with `t.registry.workflows.get(awaitPayment, { runId })`. Use `t.stub(fn, impl)` to replace a step.
+- Use `t.jobs.drain({ until })` to advance a workflow. Inspect the run with `t.registry.workflows.get(awaitPayment, runId)`. Use `t.stub(fn, impl)` to replace a step.
 - Test the deny path: another account's id is `not_found`, a caller who fails `authorize` or `can*` is `forbidden`.
 
 ## Done means

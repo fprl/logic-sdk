@@ -74,7 +74,7 @@ pgRace("a stale self-cancelling mutation rolls back and leaves the newer owner u
       ctx.schedule(ordinary, undefined, { delay: 3600 });
       entered.resolve();
       await release.promise;
-      await ctx.cancel(wf, { runId });
+      await ctx.cancel(wf, runId);
       return "stale";
     }
     winnerEntered.resolve();
@@ -97,7 +97,7 @@ pgRace("a stale self-cancelling mutation rolls back and leaves the newer owner u
       await Promise.race([winnerEntered.promise, winning]);
       release.resolve();
       await interrupted;
-      expect(await original.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "running" });
+      expect(await original.workflows.get(wf, "x")).toMatchObject({ status: "running" });
     } finally {
       release.resolve();
       winnerReleased.resolve();
@@ -105,9 +105,9 @@ pgRace("a stale self-cancelling mutation rolls back and leaves the newer owner u
     }
     expect(dispatched).toBe(2);
     expect(await env.effects()).toEqual(["winning effect"]);
-    expect(await current.workflows.get(child, { runId: "stale-child" })).toBeNull();
+    expect(await current.workflows.get(child, "stale-child")).toBeNull();
     expect(await env.jobRows()).toEqual([]);
-    expect(await current.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: "winner" });
+    expect(await current.workflows.get(wf, "x")).toMatchObject({ status: "done", output: "winner" });
   } finally {
     await Promise.all([a.close(), b.close()]);
   }
@@ -327,7 +327,7 @@ for (const renewal of ["loses its receipt", "throws"] as const) {
         .then((outcome) => { returned = true; return outcome; });
       try {
         await Promise.race([committed.promise, turning]);
-        expect(await registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "failed", error: { reason: "unknownOutcome" } });
+        expect(await registry.workflows.get(wf, "x")).toMatchObject({ status: "failed", error: { reason: "unknownOutcome" } });
         await Promise.race([observedRenewal.promise, turning]);
         await new Promise<void>((resolve) => setImmediate(resolve));
         expect(returned).toBe(false);
@@ -371,7 +371,7 @@ pgRace("a caught workflow deadlock survives the transaction aborted error and re
     await app.as(scope).run(start);
     expect(attempts).toBe(2);
     expect(await env.effects()).toEqual(["once"]);
-    expect(await app.workflows.get(wf, { runId: "once" })).toMatchObject({ status: "waiting" });
+    expect(await app.workflows.get(wf, "once")).toMatchObject({ status: "waiting" });
   } finally {
     await connection.close();
   }
@@ -417,9 +417,7 @@ pgRace("sweepers recover interrupted claims while running and expired turns race
     ctx.schedule(replaced, undefined, { at: new Date(input.at), replace: true });
   } });
   const resume = mutation({ input: z.object({ runId: z.string(), wait: z.enum(["armed", "decision"]) }), async handler(ctx, { runId, wait }) {
-    return wait === "armed"
-      ? ctx.resume(wf, { value: runId }, { runId, wait: "armed" })
-      : ctx.resume(wf, { value: runId }, { runId, wait: "decision" });
+    return ctx.resume(wf, runId, { wait, value: { value: runId } });
   } });
   const modules = { approvals: { wf, write, probe, seed, seedJobs, resume, replaced, incoming, keyed, unique } };
   const adapter = () => outbox(dropSignals(), { lease: 3600 });
@@ -514,7 +512,7 @@ pgRace("sweepers recover interrupted claims while running and expired turns race
         }
         await Promise.all(group.map(async (runId, i) => {
           const operator = operators[i % operators.length]!;
-          expect(await operator.workflows.get(wf, { runId })).toMatchObject({ status: "running" });
+          expect(await operator.workflows.get(wf, runId)).toMatchObject({ status: "running" });
           const counts = races[expiring[i] ? "expired" : "running"];
           if (counts.resumed === counts.cancelled) {
             counts.resumed++;
@@ -522,7 +520,7 @@ pgRace("sweepers recover interrupted claims while running and expired turns race
             expected.set(runId, "done");
           } else {
             counts.cancelled++;
-            expect(await operator.workflows.cancel(wf, { runId })).toBe(true);
+            expect(await operator.workflows.cancel(wf, runId)).toBe(true);
             expected.set(runId, "cancelled");
           }
         }));
@@ -535,7 +533,7 @@ pgRace("sweepers recover interrupted claims while running and expired turns race
     }
 
     for (const count of Object.values(races).flatMap(Object.values)) expect(count).toBeGreaterThan(0);
-    const runs = await Promise.all(ids.map((runId) => controlApp.workflows.get(wf, { runId })));
+    const runs = await Promise.all(ids.map((runId) => controlApp.workflows.get(wf, runId)));
     expect(runs.map((run) => run?.status)).toEqual(ids.map((id) => expected.get(id)));
     for (const run of runs) if (run?.status === "done") expect(run.output).toEqual({ value: run.runId });
     expect(await env.effects()).toEqual(ids);
