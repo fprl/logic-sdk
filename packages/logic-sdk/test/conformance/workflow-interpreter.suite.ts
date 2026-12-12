@@ -61,7 +61,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         entered++;
         const side = await ctx.run(read);
         try {
-          await ctx.sleep({ delay: 1_500 });
+          await ctx.sleep({ delay: 1_499.0004 });
         } catch {
           caught++;
         } finally {
@@ -990,7 +990,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       });
     });
 
-    check("invalid sleep and wait times fail the run without a timer", async ({ app }) => {
+    both("invalid sleep and wait times fail the run without a timer", async ({ app }) => {
       const invalid = [
         { delay: NaN }, { delay: Infinity }, { delay: -1 }, { delay: 1e20 }, { at: new Date(NaN) },
       ];

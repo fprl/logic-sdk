@@ -190,7 +190,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     return { due: Boolean(facts.due), beforeDeadline: Boolean(facts.before_deadline) };
   };
   const later = async (tx: WorkflowClient, now: Timestamp, delay: number) =>
-    (await one<{ at: Timestamp }>(tx, statements.addDelay, [now, String(delay)]))!.at;
+    (await one<{ at: Timestamp | null }>(tx, statements.addDelay, [now, String(Math.ceil(delay))]))!.at;
   const hasRoom = async (tx: WorkflowClient, key: RunKey) =>
     Number((await one<{ count: string | number }>(tx, statements.countSteps, keyOf(key)))!.count) < 1_000;
 
@@ -277,7 +277,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     }
     if (registration === "limit") return failAt(tx, run, limitFailure, now);
     if (timer.kind === "sleep") {
-      let at: Timestamp;
+      let at: Timestamp | null;
       if (timer.time.at !== undefined) {
         const requested = timer.time.at.getTime();
         at = (await one<{ at: Timestamp }>(tx, statements.sleepAt, [now, requested]))!.at;
@@ -434,7 +434,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     },
 
     async extend(tx, run, clock) {
-      const row = await one<{ extended: boolean | number }>(tx, statements.extend, [clock(), lease, ...receiptOf(run)]);
+      const row = await one<{ extended: boolean | number }>(tx, statements.extend, [clock(), Math.ceil(lease), ...receiptOf(run)]);
       return row ? Boolean(row.extended) : "lost";
     },
 

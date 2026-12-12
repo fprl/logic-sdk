@@ -131,9 +131,8 @@ const workflowStatements: WorkflowsSql = {
   clock: `SELECT ${workflowNow} AS now`,
   clockFacts: `WITH times(now, available_at, deadline) AS (VALUES (?, ?, ?))
     SELECT available_at <= now AS due, now < deadline AS before_deadline FROM times`,
-  addDelay: `WITH times(now, us) AS (VALUES (?, round(CAST(? AS REAL) * 1000)))
-    SELECT CASE WHEN us <= (8640000000000000 - now) * 1000.0
-      THEN now + (CAST(us AS INTEGER) + 999) / 1000 END AS at FROM times`,
+  addDelay: `WITH times(now, delay) AS (VALUES (?, CAST(? AS NUMERIC)))
+    SELECT CASE WHEN delay <= 8640000000000000 - now THEN now + delay END AS at FROM times`,
   sleepAt: `SELECT max(?, ?) AS at`,
   loadReplay: `SELECT input, scope, depth, created_at FROM logic_workflow_runs WHERE ${ownedWorkflow}`,
   listSteps: `SELECT * FROM logic_workflow_steps WHERE ${workflowKey}`,
@@ -146,7 +145,7 @@ const workflowStatements: WorkflowsSql = {
     WHERE logic_workflow_runs.workflow = args.workflow AND logic_workflow_runs.run_id = args.run_id
       AND status IN ('waiting', 'running') AND available_at <= args.at RETURNING run_id`,
   extend: `
-    WITH sampled(at, duration) AS MATERIALIZED (VALUES (${workflowNow}, (CAST(round(? * 1000) AS INTEGER) + 999) / 1000))
+    WITH sampled(at, duration) AS MATERIALIZED (VALUES (${workflowNow}, CAST(? AS INTEGER)))
     UPDATE logic_workflow_runs SET available_at = CASE WHEN (SELECT at FROM sampled) - claimed_at < 900000
       THEN (SELECT at + duration FROM sampled) ELSE available_at END
     WHERE ${ownedWorkflow} RETURNING (SELECT at FROM sampled) - claimed_at < 900000 AS extended`,

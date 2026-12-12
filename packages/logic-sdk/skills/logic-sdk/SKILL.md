@@ -7,7 +7,7 @@ description: Write and change business logic with logic-sdk (queries, mutations,
 
 Follow this exactly. Every module looks the same.
 
-**All durations are in milliseconds. Absolute times are `Date` objects.**
+**All durations are in milliseconds. Times you pass are `Date` objects. Times the API returns are ISO strings.**
 
 ## Where things go
 

@@ -132,8 +132,9 @@ const workflowStatements: WorkflowsSql = {
   clockFacts: `SELECT $2::timestamptz <= $1::timestamptz AS due, $1::timestamptz < $3::timestamptz AS before_deadline`,
   // Keep the sampled microseconds and split large intervals to stay within the native range.
   addDelay: `
-    SELECT ${utc(`(($1::timestamptz AT TIME ZONE 'UTC') + make_interval(days => div($2::numeric, 86400000)::integer)
-      + mod($2::numeric, 86400000)::float8 * interval '1 millisecond') AT TIME ZONE 'UTC'`)} AS at`,
+    SELECT ${utc(`CASE WHEN extract(epoch FROM $1::timestamptz) * 1000 + $2::numeric <= 8640000000000000
+      THEN (($1::timestamptz AT TIME ZONE 'UTC') + make_interval(days => div($2::numeric, 86400000)::integer)
+        + mod($2::numeric, 86400000)::float8 * interval '1 millisecond') AT TIME ZONE 'UTC' END`)} AS at`,
   sleepAt: `SELECT ${utc(`CASE WHEN $2::numeric > extract(epoch FROM $1::timestamptz) * 1000
     THEN to_timestamp($2::float8 / 1000) ELSE $1::timestamptz END`)} AS at`,
   loadReplay: `SELECT input::text, scope::text, depth, ${utc("created_at")} AS created_at FROM logic_workflow_runs WHERE ${ownedWorkflow(1)} FOR UPDATE`,

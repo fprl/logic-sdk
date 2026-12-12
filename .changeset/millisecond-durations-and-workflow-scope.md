@@ -2,7 +2,7 @@
 "logic-sdk": minor
 ---
 
-All durations are in milliseconds. Absolute times are `Date` objects.
+All durations are in milliseconds. Times you pass are `Date` objects. Times the API returns are ISO strings.
 
 Multiply existing listener delays and timeouts, scheduled call delays, workflow sleeps and wait timeouts by 1,000. Convert adapter hold limits, leases, backoff return values, worker poll intervals, and shutdown timeouts the same way. The defaults keep their durations. Applications that use `defaultBackoff` now receive milliseconds.
 
