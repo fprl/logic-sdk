@@ -154,6 +154,25 @@ export function jobsTableSuite(name: string, target: Target, { withWorkflow = fa
       expect(await rows()).toEqual([]);
     });
 
+    if (probes) {
+      test("failed storage preserves bound JSON, scope and timestamps", async () => {
+        const { registry, add, state } = await app();
+        state.down = true;
+        const scope = { who: AWKWARD, org: { vip: true, note: null } };
+        await registry.as(scope).run(add, { name: AWKWARD });
+        await makeDue();
+        await registry.jobs.sweep();
+        const { jobs } = await registry.jobs.failed({ scope });
+        expect(jobs).toEqual([expect.objectContaining({
+          job: expect.objectContaining({ envelope: expect.objectContaining({ payload: { name: AWKWARD } }) }),
+          scope,
+          error: expect.stringContaining(AWKWARD),
+        })]);
+        expect(Number.isNaN(Date.parse(jobs[0]!.failedAt))).toBe(false);
+      });
+      return;
+    }
+
     test("failed: newest first, by source and by stored scope, a page at a time; forget deletes failed rows only", async () => {
       const { registry, add, book, ran, state } = await app();
       const as = (scope: object) => registry.as(scope as { who: string }); // stored as it was emitted
@@ -165,7 +184,12 @@ export function jobsTableSuite(name: string, target: Target, { withWorkflow = fa
       await registry.jobs.sweep(); // their second tries fail too: out of attempts
       state.cronDown = true;
       await new Promise((resolve) => setTimeout(resolve, 5)); // a later millisecond, for SQLite's clock
-      await registry.jobs.tick(new Date("2026-11-23T03:00:00Z")); // one try, failed last
+      const minute = new Date("2026-11-23T03:00:00Z");
+      await registry.jobs.tick(minute); // one try, failed last
+      if (!once) {
+        await registry.jobs.tick(minute);
+        expect(state.minutes).toEqual([minute.toISOString()]);
+      }
       const named = (page: { jobs: { kind: string; job: Job }[] }) =>
         page.jobs.map(({ kind, job }) => (job.kind === "delivery" ? (job.envelope.payload as { name: string }).name : kind)).sort();
 
@@ -206,8 +230,6 @@ export function jobsTableSuite(name: string, target: Target, { withWorkflow = fa
       expect(named(await registry.jobs.failed())).toEqual(["a1", "a2", "b1"]);
       expect(ran.filter((r) => r === "tidy")).toEqual([]);
     });
-
-    if (probes) return;
 
     test("key: one job at a time per key, in order; the next waits without spending an attempt and runs right after", async () => {
       const { as, say, ran, hold, open } = await keyedApp();

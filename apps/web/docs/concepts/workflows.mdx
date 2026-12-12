@@ -63,6 +63,8 @@ await ctx.cancel(awaitPayment, bookingId);
 ```
 
 A start with the same ID and input returns `existing: true`. A start with different input throws `differentInput`.
+If a mutation catches an error from `ctx.start`, `ctx.resume`, or `ctx.cancel` and returns, commit still throws.
+The transaction rolls back.
 
 | Resume result | Meaning |
 |---|---|

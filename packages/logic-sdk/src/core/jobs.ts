@@ -207,7 +207,7 @@ interface JobsDeps {
   /** `jobs.failed`: where failed jobs are kept when the adapter keeps none. */
   failedStore: FailedJobs | undefined;
   claimNext?: WorkflowSweep["claimNext"];
-  runWorkflow(job: WorkflowJob | WorkflowClaim, queued?: Job[]): Promise<WorkflowFailure | undefined>;
+  runWorkflow(job: WorkflowJob | WorkflowClaim, queued?: Job[]): Promise<WorkflowFailure | "retrying" | undefined>;
   maxEventDepth: number;
   /** `jobs.queues`: the queues besides `"default"`. */
   queues: readonly string[];
@@ -365,10 +365,15 @@ export function makeJobs(deps: JobsDeps) {
     return loaded;
   }
 
-  async function workflowOutcome(job: WorkflowJob | WorkflowClaim, queued?: Job[]): Promise<"done" | "failed"> {
-    const info = "receipt" in job ? { source: job.workflow } : infoOf(job);
+  async function workflowOutcome(job: WorkflowJob | WorkflowClaim, queued?: Job[]): Promise<"done" | "failed" | "retrying"> {
+    const { workflow, runId } = job;
+    const info = { ...("receipt" in job ? { source: workflow } : infoOf(job)), workflow, runId };
     try {
       const failure = await deps.runWorkflow(job, queued);
+      if (failure === "retrying") {
+        report(new Error(`[logic-sdk] ${workflow} isn't a registered workflow (renamed, removed or not deployed here yet?), so run ${runId} can't run.`), { ...info, outcome: "retry" });
+        return "retrying";
+      }
       if (failure) {
         report(new Error(failure.message), { ...info, outcome: "failed" });
         return "failed";

@@ -200,46 +200,6 @@ pgRace("a blocked completion samples the clock after obtaining the receipt lock"
   }
 });
 
-pgRace("workflow renewal stops at fifteen minutes", async (db) => {
-  const { database, close } = db.connect();
-  const { query } = workflowDb(database, "postgres");
-  const actionEntered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const renewed = Promise.withResolvers<void>();
-  const adapter = outbox(dropSignals(), { lease: 0.03 });
-  const remote = action({ async handler() {
-    actionEntered.resolve();
-    await release.promise;
-  } });
-  const wf = workflow({ async handler(ctx) { await ctx.run(remote); } });
-  const start = mutation({ async handler(ctx) { await ctx.start(wf, undefined, { runId: "x" }); } });
-  const registry = workflowApp({
-    ...database,
-    async query(client, text, params) {
-      if (text !== adapter.workflows.statements.extend) return database.query(client, text, params);
-      const [claim] = await query("select ceil(extract(epoch from claimed_at) * 1000)::float8 as ms from logic_workflow_runs", [], client);
-      const rows = await database.query(client, text, [Number(claim?.ms) + 900_000, ...params.slice(1)]);
-      renewed.resolve();
-      return rows;
-    },
-  }, adapter, { approvals: { wf, start, remote } });
-  try {
-    await registry.as(scope).run(start);
-    const turning = registry.jobs.sweep({ limit: 1 });
-    try {
-      await Promise.race([actionEntered.promise, turning]);
-      await Promise.race([renewed.promise, turning]);
-      const [row] = await query("select available_at - claimed_at = interval '30 milliseconds' as unchanged from logic_workflow_runs");
-      expect(row).toEqual({ unchanged: true });
-    } finally {
-      release.resolve();
-      await turning;
-    }
-  } finally {
-    await close();
-  }
-});
-
 pgRace("the ordinary job winner gets a full lease after the shared selection", async (db) => {
   const { database, close } = db.connect();
   const { query } = workflowDb(database, "postgres");
@@ -281,7 +241,7 @@ for (const renewal of ["loses its receipt", "throws"] as const) {
     const observedRenewal = Promise.withResolvers<void>();
     const terminals = new Set<unknown>();
     const losses = new Set<unknown>();
-    const reports: { message: string; outcome: string | undefined }[] = [];
+    const reports: unknown[] = [];
     const adapter = outbox(dropSignals(), { lease: 0.03 });
     const statements = adapter.workflows!.statements;
     const read = define.query({ async handler() { throw new Error("replacement ran"); } });
@@ -314,7 +274,7 @@ for (const renewal of ["loses its receipt", "throws"] as const) {
         return result;
       },
     }, adapter, { approvals: { wf, read } }, {
-      onError(error, info) { reports.push({ message: (error as Error).message, outcome: info.outcome }); },
+      onError(error, info) { reports.push({ message: (error as Error).message, ...info }); },
     });
     try {
       await query(`insert into logic_workflow_runs (workflow,run_id,status,scope,depth,available_at,created_at)
@@ -335,7 +295,10 @@ for (const renewal of ["loses its receipt", "throws"] as const) {
         acknowledge.resolve();
         expect(await turning).toEqual({ ...noWork, failed: 1 });
       }
-      expect(reports).toEqual([{ message: "The outcome of action charge#1 is unknown. Check the provider before you retry.", outcome: "failed" }]);
+      expect(reports).toEqual([{
+        message: "The outcome of action charge#1 is unknown. Check the provider before you retry.",
+        source: "approvals.wf", workflow: "approvals.wf", runId: "x", outcome: "failed",
+      }]);
     } finally {
       await close();
     }

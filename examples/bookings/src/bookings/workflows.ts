@@ -5,7 +5,7 @@ import { lockBooking, setStatus } from "./data";
 
 const bookingInput = z.object({ bookingId: z.uuid() });
 
-/** Release held dates if the guest does not pay within 24 hours. */
+/** Remind an unpaid guest after 12 hours, then release the dates 12 hours after the reminder. */
 export const awaitPayment = workflow({
   input: bookingInput,
   waits: { paid: z.object({ chargeId: z.string() }) },

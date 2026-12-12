@@ -114,7 +114,7 @@ export interface WorkflowSweep {
     queues?: readonly string[],
   ): Promise<SweepClaim | null>;
   /** Execute an already committed workflow claim and account for its outcome in this slot. */
-  run(claim: WorkflowClaim): Promise<"done" | "failed">;
+  run(claim: WorkflowClaim): Promise<"done" | "failed" | "retrying">;
 }
 
 export const workflowWake = (workflow: string, runId: string): WorkflowJob =>
@@ -125,35 +125,25 @@ type Branch<F, D> = { when: (facts: F) => boolean; then: D };
 type Cell<F, D> = readonly [...Branch<F, D>[], { otherwise: D }];
 type Table<F, D extends { [K in keyof F]: unknown }> = { [K in keyof F]: Cell<F[K], D[K]> };
 
-type RunSource = WorkflowRunStatus | "missing";
 type RunFacts = {
   claim: { scheduled: boolean; due: boolean; wait: "none" | "expired" | "open" };
-  retry: { reset: "keep" | "terminalError" | "unresolvedAction" | "invalid" };
-  cancel: { caller: "external" | "owningStep" | "staleStep" | "alreadyCancelled" };
+  cancel: undefined;
   resume: { matchesWait: boolean; timed: boolean; beforeDeadline: boolean };
-  start: { equalInput: boolean };
 };
 type RunDecision = {
   claim: false | "claim" | "expireAndClaim" | "invalid";
-  retry: false | "retry" | "resetErrorAndRetry" | "resetUnresolvedAndRetry" | "invalid";
-  cancel: false | "lost" | "cancel" | "selfCancel";
-  resume: "resume" | "keep" | "finished" | "missing";
-  start: "insert" | "existing" | "differentInput";
+  cancel: boolean;
+  resume: "resume" | "keep" | "finished";
 };
 type RunCells = Table<RunFacts, RunDecision>;
 
 const no = [{ otherwise: false }] as const;
-const existing: RunCells["start"] = [
+const cancel = [{ otherwise: true }] as const;
+const start: Cell<{ equalInput: boolean }, "existing" | "differentInput"> = [
   { when: ({ equalInput }) => equalInput, then: "existing" },
   { otherwise: "differentInput" },
 ];
-const beforeCancel: readonly Branch<RunFacts["cancel"], RunDecision["cancel"]>[] = [
-  { when: ({ caller }) => caller === "alreadyCancelled", then: false },
-  { when: ({ caller }) => caller === "staleStep", then: "lost" },
-];
-const cancel: RunCells["cancel"] = [...beforeCancel, { otherwise: "cancel" }];
-const terminalCancel: RunCells["cancel"] = [...beforeCancel, { otherwise: false }];
-export const WORKFLOW_LIFECYCLE: Record<RunSource, RunCells> = {
+const WORKFLOW_LIFECYCLE: Record<WorkflowRunStatus, RunCells> = {
   waiting: {
     claim: [
       { when: ({ scheduled }) => !scheduled, then: false },
@@ -162,45 +152,27 @@ export const WORKFLOW_LIFECYCLE: Record<RunSource, RunCells> = {
       { when: ({ wait }) => wait === "none", then: "claim" },
       { otherwise: "invalid" },
     ],
-    retry: no,
     cancel,
     resume: [
       { when: ({ matchesWait, timed, beforeDeadline }) => matchesWait && (!timed || beforeDeadline), then: "resume" },
       { otherwise: "keep" },
     ],
-    start: existing,
   },
   running: {
     claim: [{ when: ({ due }) => !due, then: false }, { otherwise: "claim" }],
-    retry: no,
-    cancel: [
-      ...beforeCancel,
-      { when: ({ caller }) => caller === "owningStep", then: "selfCancel" },
-      { otherwise: "cancel" },
-    ],
+    cancel,
     resume: [{ otherwise: "keep" }],
-    start: existing,
   },
   done: {
-    claim: no, retry: no, cancel: terminalCancel, resume: [{ otherwise: "finished" }], start: existing,
+    claim: no, cancel: no, resume: [{ otherwise: "finished" }],
   },
   failed: {
     claim: no,
-    retry: [
-      { when: ({ reset }) => reset === "terminalError", then: "resetErrorAndRetry" },
-      { when: ({ reset }) => reset === "unresolvedAction", then: "resetUnresolvedAndRetry" },
-      { when: ({ reset }) => reset === "invalid", then: "invalid" },
-      { otherwise: "retry" },
-    ],
     cancel,
     resume: [{ otherwise: "keep" }],
-    start: existing,
   },
   cancelled: {
-    claim: no, retry: no, cancel: terminalCancel, resume: [{ otherwise: "finished" }], start: existing,
-  },
-  missing: {
-    claim: no, retry: no, cancel: terminalCancel, resume: [{ otherwise: "missing" }], start: [{ otherwise: "insert" }],
+    claim: no, cancel: no, resume: [{ otherwise: "finished" }],
   },
 };
 
@@ -249,7 +221,7 @@ export type StepStatus = "open" | "in_flight" | "retry" | "done" | "error";
 type StepSource = StepStatus | "absent";
 type Replay = { matches: boolean; blockedByUnresolved: boolean; hasBudget: boolean; hasRoom: boolean };
 type Reservation = { matches: boolean; hasBudget: boolean; inherited: boolean; hasRoom: boolean };
-type Outcome = { expected: boolean; eligible: boolean };
+type Outcome = { expected: boolean };
 type StepFacts = {
   registerTimer: { hasRoom: boolean };
   reserveAction: Reservation;
@@ -284,15 +256,14 @@ const replayNew = [
 ] as const;
 const replayAbsent = [...replayNew, { when: ({ hasRoom }: Replay) => !hasRoom, then: "limit" }] as const;
 const replaySettled = { when: ({ matches }: Replay) => !matches, then: "diverged" } as const;
-const canRecord = ({ expected, eligible }: Outcome) => expected && eligible;
-const canSettle = ({ expected }: Outcome) => expected;
+const expectedWrite = ({ expected }: Outcome) => expected;
 const canReserve = ({ matches, hasBudget }: Reservation) => matches && hasBudget;
 
 const functionEntry: StepCells = {
   ...noWrites,
-  success: [{ when: canRecord, then: "recordSuccess" }, { otherwise: "rejected" }],
-  terminalError: [{ when: canRecord, then: "recordError" }, { otherwise: "rejected" }],
-  backoff: [{ when: canRecord, then: "recordRetry" }, { otherwise: "rejected" }],
+  success: [{ when: expectedWrite, then: "recordSuccess" }, { otherwise: "rejected" }],
+  terminalError: [{ when: expectedWrite, then: "recordError" }, { otherwise: "rejected" }],
+  backoff: [{ when: expectedWrite, then: "recordRetry" }, { otherwise: "rejected" }],
   replay: [...replayNew, { otherwise: "dispatch" }],
   operatorReset: keep,
 };
@@ -311,7 +282,7 @@ const functionSteps = {
   done,
 } satisfies Record<StepSource, StepCells>;
 
-export const WORKFLOW_STEP_LIFECYCLE: Record<StepKind, Record<StepSource, StepCells>> = {
+const WORKFLOW_STEP_LIFECYCLE: Record<StepKind, Record<StepSource, StepCells>> = {
   query: functionSteps,
   mutation: functionSteps,
   action: {
@@ -332,9 +303,9 @@ export const WORKFLOW_STEP_LIFECYCLE: Record<StepKind, Record<StepSource, StepCe
         { when: (facts) => facts.inherited && canReserve(facts), then: "recoverReservation" },
         { otherwise: "rejected" },
       ],
-      success: [{ when: canSettle, then: "settleActionSuccess" }, { otherwise: "rejected" }],
-      terminalError: [{ when: canSettle, then: "settleActionError" }, { otherwise: "rejected" }],
-      backoff: [{ when: canRecord, then: "settleActionRetry" }, { otherwise: "rejected" }],
+      success: [{ when: expectedWrite, then: "settleActionSuccess" }, { otherwise: "rejected" }],
+      terminalError: [{ when: expectedWrite, then: "settleActionError" }, { otherwise: "rejected" }],
+      backoff: [{ when: expectedWrite, then: "settleActionRetry" }, { otherwise: "rejected" }],
       replay: [
         { when: ({ matches, hasBudget }) => !matches || !hasBudget, then: "unknownOutcome" },
         { otherwise: "recover" },
@@ -382,7 +353,11 @@ function decide<F, D>(cell: Cell<F, D>, facts: F): D {
   return (cell.at(-1) as { otherwise: D }).otherwise;
 }
 
-export function decideRun<K extends keyof RunFacts>(source: RunSource, operation: K, facts: RunFacts[K]) {
+export function decideStart(equalInput: boolean) {
+  return decide(start, { equalInput });
+}
+
+export function decideRun<K extends keyof RunFacts>(source: WorkflowRunStatus, operation: K, facts: RunFacts[K]) {
   const decision = decide<RunFacts[K], RunDecision[K]>(WORKFLOW_LIFECYCLE[source][operation], facts);
   if (decision === "invalid") throw new Error(`[logic-sdk] invalid workflow run state for ${operation}: ${source}`);
   return decision;

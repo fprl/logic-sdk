@@ -11,7 +11,7 @@ const now = `cast(unixepoch('subsec') * 1000 as integer)`;
 export const jobsSchema = `
 CREATE TABLE IF NOT EXISTS logic_jobs (
   id text PRIMARY KEY NOT NULL,
-  job text NOT NULL CONSTRAINT logic_jobs_no_workflow CHECK (job ->> 'kind' <> 'workflow'),
+  job text NOT NULL,
   status text NOT NULL DEFAULT 'pending',
   attempts integer NOT NULL DEFAULT 0,
   available_at integer NOT NULL DEFAULT (${now}),

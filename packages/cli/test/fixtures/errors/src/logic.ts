@@ -6,4 +6,4 @@ export type Ctx = MutationCtx<Config>;
 
 export const member = (s: Scope) => s.actor !== null;
 
-export const { mutation, error, createRegistry } = init<Config>();
+export const { mutation, error, workflow, createRegistry } = init<Config>();

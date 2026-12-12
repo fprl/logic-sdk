@@ -64,7 +64,7 @@ bookings.(private) confirmPaid   mutation private   none     Confirm a paid book
 enquiries.winOnBooking           listener           -        Mark the enquiry won when its booking is confirmed
 bookings.emailPaymentReminder    listener           -        on bookings.paymentReminder
 tasks.prepareStay                listener           -        Create the key-handover task and email the guest in their language
-bookings.awaitPayment            workflow           -        waits for paid · Release held dates if the guest does not pay within 24 hours.
+bookings.awaitPayment            workflow           -        waits for paid · Remind an unpaid guest after 12 hours, then release the dates 12 hours after the reminder.
 availability.datesUnavailable    error              -        conflict · raised by availability.block, availability.hold
 pricing.minNights                error              -        rejected · raised by pricing.priceStay
 bookings.alreadyCancelled        error              -        rejected · raised by bookings.cancel
@@ -78,7 +78,7 @@ Use `--kind workflow` to list workflows. The description names their waits.
 
 ```text cli="list --kind workflow"
 NAME                    KIND       POLICY   DESCRIPTION
-bookings.awaitPayment   workflow   -        waits for paid · Release held dates if the guest does not pay within 24 hours.
+bookings.awaitPayment   workflow   -        waits for paid · Remind an unpaid guest after 12 hours, then release the dates 12 hours after the reminder.
 
 1 of 30 · logic-sdk show <name> for details
 ```
@@ -107,7 +107,7 @@ Run `bun run logic-sdk show bookings.awaitPayment` to inspect the workflow.
 
 ```text cli="show bookings.awaitPayment"
 bookings.awaitPayment  workflow
-Release held dates if the guest does not pay within 24 hours.
+Remind an unpaid guest after 12 hours, then release the dates 12 hours after the reminder.
 src/bookings/workflows.ts:9:14
 
 module      bookings

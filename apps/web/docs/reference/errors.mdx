@@ -33,6 +33,7 @@ An `AppError` carries a kind, code, message, and optional details. Its `trail` l
 
 - **Definition IDs.** `<definition>` and `<function>` include the module key, as in `bookings.confirm`.
 - **Reserved names.** Built-in codes are reserved. This includes each registered workflow's `differentInput` code.
+- **Workflow calls.** If a mutation catches an error from `ctx.start`, `ctx.resume`, or `ctx.cancel` and returns, commit still throws. The transaction rolls back.
 - **Validation.** Invalid nested input, output, event payloads, and error details throw unexpected exceptions.
 - **Unexpected exceptions.** Fetch and oRPC rethrow. AI reports `internal_error` to the model.
 

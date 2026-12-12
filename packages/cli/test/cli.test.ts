@@ -70,7 +70,7 @@ test("list: a workflow row names its waits and the kind filter selects it", () =
   expect(rows).toEqual([expect.objectContaining({ id: "bookings.awaitPayment", kind: "workflow", authorize: null })]);
   const output = cli(app, "list", "--kind", "workflow").out;
   expect(output).toContain("waits for paid");
-  expect(output).toContain("Release held dates");
+  expect(output).toContain("Remind an unpaid guest");
 });
 
 test("show: a workflow has a source, input, wait schemas and step targets", () => {
@@ -340,6 +340,10 @@ test("when loading still fails, the fix names the env files it loaded, or that t
 
 const errorsApp = fixture("errors");
 const failsWith = (id: string) => cli(errorsApp, "show", id, "--json").json().failsWith;
+
+test("show: an error names the workflow that raises it", () => {
+  expect(cli(errorsApp, "show", "orders.expired", "--json").json().raisedBy).toEqual(["orders.followUp"]);
+});
 
 test("show: its own errors, then what the functions it runs raise (transitively, via the one raising it), then its built-ins", () => {
   expect(failsWith("orders.place")).toEqual([

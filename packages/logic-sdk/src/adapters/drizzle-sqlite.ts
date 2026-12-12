@@ -1,5 +1,5 @@
 import { sql, type SQL } from "drizzle-orm";
-import { check, index, integer, sqliteTable, primaryKey, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, integer, sqliteTable, primaryKey, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { StoredJob, ReadWrite, SqlDatabase, WorkflowFailure, WorkflowRunStatus } from "../core/types.ts";
 import type { StepKind, StepStatus } from "../core/workflows.ts";
 import { causes } from "../core/errors.ts";
@@ -224,7 +224,6 @@ export const jobsTable = sqliteTable(
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(now),
   },
   (t) => [
-    check("logic_jobs_no_workflow", sql`job ->> 'kind' <> 'workflow'`),
     index("logic_jobs_due").on(t.availableAt).where(sql`${t.status} = 'pending'`),
     // one waiting row per key: a claimed row (attempts > 0) has started, so a newer one doesn't touch it
     uniqueIndex("logic_jobs_unique").on(t.uniqueKey).where(sql`status = 'pending' and attempts = 0`),

@@ -762,10 +762,14 @@ export interface JobsAdapter {
  * itself, like Laravel's `JobFailed` and Oban's exception telemetry.
  */
 export interface FailureInfo {
-  /** The listener, cron or scheduled function that failed, or the part of the registry (`"(jobs adapter)"`). */
+  /** The listener, cron, function or workflow that failed, or the part of the registry (`"(jobs adapter)"`). */
   source: string;
   /** The job that failed, or that the adapter couldn't take (`"(jobs adapter)"`). */
   job?: Job;
+  /** The name of the workflow that failed. */
+  workflow?: string;
+  /** The ID of the workflow run that failed. */
+  runId?: string;
   attempt?: number;
   /** `retry`: tries are left and the adapter may run it again. `failed` and `discarded`: it's over. */
   outcome?: "retry" | "failed" | "discarded";

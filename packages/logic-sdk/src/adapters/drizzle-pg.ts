@@ -1,5 +1,5 @@
 import { sql, type SQL } from "drizzle-orm";
-import { bigserial, check, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { bigserial, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 import type { StoredJob, ReadWrite, SqlDatabase, WorkflowFailure, WorkflowRunStatus } from "../core/types.ts";
 import type { StepKind, StepStatus } from "../core/workflows.ts";
 import { causes } from "../core/errors.ts";
@@ -97,7 +97,6 @@ export const jobsTable = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    check("logic_jobs_no_workflow", sql`job ->> 'kind' <> 'workflow'`),
     index("logic_jobs_due").on(t.availableAt).where(sql`${t.status} = 'pending'`),
     // one waiting row per key: a claimed row (attempts > 0) has started, so a newer one doesn't touch it
     uniqueIndex("logic_jobs_unique").on(t.uniqueKey).where(sql`status = 'pending' and attempts = 0`),
@@ -119,16 +118,14 @@ export const cronRunsTable = pgTable("logic_cron_runs", {
 }, (t) => [index("logic_cron_runs_ran_at").on(t.ranAt)]);
 
 const workflowTime = (name: string) => timestamp(name, { withTimezone: true });
-const workflowJson = jsonb;
-
 export const workflowRunsTable = pgTable("logic_workflow_runs", {
   workflow: text("workflow").notNull(),
   runId: text("run_id").notNull(),
   status: text("status").$type<WorkflowRunStatus>().notNull(),
-  input: workflowJson("input").$type<unknown>(),
-  output: workflowJson("output").$type<unknown>(),
-  error: workflowJson("error").$type<WorkflowFailure>(),
-  scope: workflowJson("scope").$type<object>().notNull(),
+  input: jsonb("input").$type<unknown>(),
+  output: jsonb("output").$type<unknown>(),
+  error: jsonb("error").$type<WorkflowFailure>(),
+  scope: jsonb("scope").$type<object>().notNull(),
   depth: integer("depth").notNull(),
   waitingFor: text("waiting_for"),
   waitStep: text("wait_step"),
@@ -155,8 +152,8 @@ export const workflowStepsTable = pgTable("logic_workflow_steps", {
   status: text("status").$type<StepStatus>().notNull(),
   attempts: integer("attempts").notNull(),
   maxAttempts: integer("max_attempts").notNull(),
-  result: workflowJson("result").$type<unknown>(),
-  error: workflowJson("error").$type<unknown>(),
+  result: jsonb("result").$type<unknown>(),
+  error: jsonb("error").$type<unknown>(),
   stepId: text("step_id"),
   reservationReceipt: text("reservation_receipt"),
   createdAt: workflowTime("created_at").notNull(),
@@ -168,5 +165,5 @@ export const workflowInboxTable = pgTable("logic_workflow_inbox", {
   runId: text("run_id").notNull(),
   seq: integer("seq").notNull(),
   wait: text("wait").notNull(),
-  value: workflowJson("value").$type<object>().notNull(),
+  value: jsonb("value").$type<object>().notNull(),
 }, (t) => [primaryKey({ columns: [t.workflow, t.runId, t.seq] })]);

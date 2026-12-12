@@ -4,7 +4,7 @@ import { sqliteConnections, sqliteWorkflowDatabase } from "../support/workflow-c
 import { workflowCallersSuite } from "../conformance/workflow-callers.suite.ts";
 import { workflowInterpreterSuite } from "../conformance/workflow-interpreter.suite.ts";
 import { workflowDeliverySuite } from "../conformance/workflow-delivery.suite.ts";
-import { noWork, type WorkflowTarget } from "../support/workflows.ts";
+import { at, define, dropSignals, noWork, scope, workflowApp, workflowDb, type WorkflowTarget } from "../support/workflows.ts";
 import { Database } from "bun:sqlite";
 import { sql } from "drizzle-orm";
 import { drizzle as bunSqlite } from "drizzle-orm/bun-sqlite";
@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { cronRunsTable, drizzleAdapter, jobsTable, workflowInboxTable, workflowRunsTable, workflowStepsTable, type DrizzleDb } from "../../src/drizzle/sqlite.ts";
-import { init, type Job, type SqlDatabase, type StoredJob, type WorkflowJob } from "../../src/index.ts";
+import { init, type FailureInfo, type SqlDatabase } from "../../src/index.ts";
 import * as sqlite from "../../src/sqlite.ts";
 import { createTestRegistry } from "../../src/testing.ts";
 import { jobsTableSuite } from "../conformance/jobs-table.suite.ts";
@@ -373,17 +373,30 @@ test("a registry without workflows sweeps a jobs-only schema", async () => {
   expect(await registry.jobs.sweep()).toEqual(noWork);
 });
 
-test("SQLite refuses workflow signals in failed storage and in the jobs table", async () => {
-  const wake: WorkflowJob = { kind: "workflow", id: "transport", workflow: "approvals.askOwner", runId: "run", queue: "default", attempts: 1 };
+test("a run with missing code waits for the newer registry without entering failed jobs storage", async () => {
   const { database, close } = await sqliteWorkflowDatabase();
+  const { query, jobRows } = workflowDb(database, "sqlite");
+  const askOwner = define.workflow({ async handler() { return "approved"; } });
+  const start = define.mutation({ async handler(ctx) { await ctx.start(askOwner, undefined, { runId: "x" }); } });
+  const other = define.workflow({ async handler() {} });
+  const errors: { error: unknown; info: FailureInfo }[] = [];
+  const adapter = () => sqlite.outbox(dropSignals(), { backoff: () => 3600 });
+  const newer = workflowApp(database, adapter(), { approvals: { askOwner, start } });
+  const older = workflowApp(database, adapter(), { approvals: { other } }, {
+    onError(error, info) { errors.push({ error, info }); },
+  });
   try {
-    const failed = sqlite.failedJobs();
-    failed.connect!({ sql: database, workers: { takes: () => false, wake: () => {} } });
-    await expect(failed.fail(wake as Job as StoredJob, new Error("failed wake")))
-      .rejects.toMatchObject({ cause: { message: expect.stringMatching(/logic_jobs_no_workflow/) } });
-    await expect(database.query(database.db, "insert into logic_jobs (id, job, status) values (?, ?, 'failed') returning id",
-      [wake.id, JSON.stringify(wake)])).rejects.toMatchObject({ cause: { message: expect.stringMatching(/logic_jobs_no_workflow/) } });
-    expect(await failed.take(wake.id)).toBeUndefined();
+    await newer.as(scope).run(start);
+    expect(await older.jobs.sweep()).toEqual({ ...noWork, retrying: 1 });
+    expect(errors).toEqual([{
+      error: expect.objectContaining({ message: expect.stringContaining("isn't a registered workflow") }),
+      info: { source: "approvals.askOwner", workflow: "approvals.askOwner", runId: "x", outcome: "retry" },
+    }]);
+    expect(await newer.jobs.sweep()).toEqual(noWork);
+    expect(await jobRows()).toEqual([]);
+    await query("update logic_workflow_runs set available_at = ?", [+at(0)]);
+    expect(await newer.jobs.sweep()).toEqual({ ...noWork, done: 1 });
+    expect(await newer.workflows.get(askOwner, "x")).toMatchObject({ status: "done", output: "approved" });
   } finally {
     await close();
   }

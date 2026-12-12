@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Job, SqlDatabase } from "../../src/index.ts";
 import { watchTransactions, type Connections } from "../support/workflow-connections.ts";
 import {
-  define, dropSignals, expireLease, noWork, payload, scope, workflowApp, workflowDb, type WorkflowTarget,
+  at, define, dropSignals, expireLease, noWork, payload, scope, workflowApp, workflowDb, type WorkflowTarget,
 } from "../support/workflows.ts";
 
 const { workflow, mutation, action, query } = define;
@@ -31,6 +31,72 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
         }
       });
     };
+
+    race("renewal protects a turn past its original lease and stops at fifteen minutes", async ({ connect, dialect }) => {
+      const database = connect();
+      const peer = connect();
+      const { query: sql, time } = workflowDb(peer, dialect);
+      const adapter = () => target.outbox(dropSignals(), { lease: 0.03 });
+      const stored = adapter();
+      const { clock, extend } = stored.workflows.statements;
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const renewed = Promise.withResolvers<void>();
+      const capped = Promise.withResolvers<void>();
+      const remote = action({ async handler() {
+        entered.resolve();
+        await release.promise;
+      } });
+      const wf = workflow({ async handler(ctx) { await ctx.run(remote); } });
+      const start = mutation({ async handler(ctx) { await ctx.start(wf, undefined, { runId: "x" }); } });
+      const modules = { approvals: { wf, start, remote } };
+      const extensions = new Map<unknown, boolean>();
+      let renewAt = +at(0.02);
+      const worker = workflowApp({
+        ...database,
+        async query(client, text, params) {
+          if (text === clock) return database.query(client, text, [+at(0)]);
+          if (text !== extend) return database.query(client, text, params);
+          const rows = await database.query(client, text, [renewAt, ...params.slice(1)]);
+          if (rows[0]) extensions.set(client, Boolean(rows[0].extended));
+          return rows;
+        },
+        async transaction(fn) {
+          let extended: boolean | undefined;
+          const result = await database.transaction(async (client) => {
+            const value = await fn(client);
+            extended = extensions.get(client);
+            extensions.delete(client);
+            return value;
+          });
+          if (extended !== undefined) (extended ? renewed : capped).resolve();
+          return result;
+        },
+      }, stored, modules);
+      const competitor = workflowApp({
+        ...peer,
+        query(client, text, params) { return peer.query(client, text, text === clock ? [+at(0.04)] : params); },
+      }, adapter(), modules);
+      const hasExtendedLease = async () => Boolean(
+        (await sql(`select available_at = ${time(1)} as extended from logic_workflow_runs`, [+at(0.05)]))[0]?.extended,
+      );
+
+      await worker.as(scope).run(start);
+      await sql(`update logic_workflow_runs set available_at = ${time(1)}`, [+at(0)]);
+      const turning = worker.jobs.sweep({ limit: 1 });
+      try {
+        await Promise.race([entered.promise, turning]);
+        await Promise.race([renewed.promise, turning]);
+        expect(await hasExtendedLease()).toBe(true);
+        expect(await competitor.jobs.sweep({ limit: 1 })).toEqual(noWork);
+        renewAt = +at(900);
+        await Promise.race([capped.promise, turning]);
+        expect(await hasExtendedLease()).toBe(true);
+      } finally {
+        release.resolve();
+        expect(await turning).toEqual({ ...noWork, done: 1 });
+      }
+    });
 
     // https://github.com/vercel/workflow/blob/e6e647d9a99f31cb7ab6cbe34372b2954f1714cf/packages/world-postgres/test/atomic-start-hook.test.ts#L650-L676
     race("competing committed connections create one run and only the winning input reaches execution", async ({ connect }) => {

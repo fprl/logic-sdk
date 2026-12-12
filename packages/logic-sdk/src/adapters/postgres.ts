@@ -8,7 +8,7 @@ import type { FailedJobs, JobsAdapter } from "../core/types.ts";
 export const jobsSchema = `
 CREATE TABLE IF NOT EXISTS logic_jobs (
   id text PRIMARY KEY,
-  job jsonb NOT NULL CONSTRAINT logic_jobs_no_workflow CHECK (job ->> 'kind' <> 'workflow'),
+  job jsonb NOT NULL,
   status text NOT NULL DEFAULT 'pending',
   attempts integer NOT NULL DEFAULT 0,
   available_at timestamptz NOT NULL DEFAULT now(),
@@ -132,9 +132,8 @@ const workflowStatements: WorkflowsSql = {
   clockFacts: `SELECT $2::timestamptz <= $1::timestamptz AS due, $1::timestamptz < $3::timestamptz AS before_deadline`,
   // Keep the sampled microseconds and split large intervals so the seconds field stays within the native range.
   addDelay: `
-    SELECT ${utc(`CASE WHEN extract(epoch FROM $1::timestamptz) + $2::numeric <= 8640000000000
-      THEN (($1::timestamptz AT TIME ZONE 'UTC') + make_interval(days => div($2::numeric, 86400)::integer,
-        secs => mod($2::numeric, 86400)::float8)) AT TIME ZONE 'UTC' END`)} AS at`,
+    SELECT ${utc(`(($1::timestamptz AT TIME ZONE 'UTC') + make_interval(days => div($2::numeric, 86400)::integer,
+      secs => mod($2::numeric, 86400)::float8)) AT TIME ZONE 'UTC'`)} AS at`,
   sleepAt: `SELECT ${utc(`CASE WHEN $2::numeric > extract(epoch FROM $1::timestamptz) * 1000
     THEN to_timestamp($2::float8 / 1000) ELSE $1::timestamptz END`)} AS at`,
   loadReplay: `SELECT input::text, scope::text, depth, ${utc("created_at")} AS created_at FROM logic_workflow_runs WHERE ${ownedWorkflow(1)} FOR UPDATE`,

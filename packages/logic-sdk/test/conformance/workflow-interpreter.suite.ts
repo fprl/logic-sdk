@@ -392,6 +392,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         const caller = t.as(scope);
         await caller.run(start);
         await expect(t.jobs.drain()).rejects.toThrow("broken");
+        expect(await t.registry.workflows.prune({ before: at(1) })).toBe(0);
         expect(await caller.run(send, { value: "during failure" })).toBe("kept");
         failing = false;
         expect(await t.registry.workflows.retry(wf, "x")).toBe(true);
@@ -559,8 +560,8 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       const wf = workflow({ waits: { decision: payload }, async handler(ctx) {
         await ctx.run(prefix);
         await ctx.sleep({ delay: 1 });
-        const options: { unstableInput?: true } = {};
-        const pending = ctx.run(charge, fixed ? "original" : "changed", options);
+        const options: { unstableInput?: true } = fixed ? { unstableInput: true } : {};
+        const pending = ctx.run(charge, "changed", options);
         options.unstableInput = true;
         await pending;
         return ctx.wait("decision");
@@ -616,19 +617,25 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       });
     });
 
-    check("an unregistered concurrent call latches misuse before registration can throw", async ({ app }) => {
-      const registered = query({ async handler() { return true; } });
+    check("concurrent calls latch misuse even during registration and option evaluation", async ({ app, effect, effects }) => {
+      const writeA = mutation({ async handler(ctx) { await effect("a", ctx.db); } });
+      const writeB = mutation({ async handler(ctx) { await effect("b", ctx.db); } });
       const privateQuery = query({ async handler() { throw new Error("private query ran"); } });
       const wf = workflow({ async handler(ctx) {
-        const pending = ctx.run(registered);
+        if (ctx.workflow.runId === "getter")
+          return ctx.run(writeB, undefined, { get step() { void ctx.run(writeA); return "b"; } });
+        const pending = ctx.run(writeA);
         try { void ctx.run(privateQuery); } catch {}
         return pending;
       } });
       const start = launch(wf);
-      await inTest(app({ approvals: { wf, start, registered } }), async (t) => {
-        await t.as(scope).run(start);
-        await expect(t.jobs.drain()).rejects.toThrow(/await each durable call/i);
-        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "failed", error: { reason: "misuse" } });
+      await inTest(app({ approvals: { wf, start, writeA, writeB } }), async (t) => {
+        for (const runId of ["unregistered", "getter"]) {
+          await t.as(scope).run(start, runId);
+          await expect(t.jobs.drain()).rejects.toThrow(/await each durable call/i);
+          expect(await t.registry.workflows.get(wf, runId)).toMatchObject({ status: "failed", error: { reason: "misuse" } });
+        }
+        expect(await effects(t.db)).not.toContain("b");
       });
     });
 
@@ -733,10 +740,12 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await t.jobs.drain();
         const first = await t.registry.workflows.get(wf, "x");
         expect(first?.status).toBe("done");
+        await expect(t.registry.workflows.prune({ before: new Date(NaN) })).rejects.toThrow(/needs a valid date/);
         expect(await t.registry.workflows.prune({ before: at(0) })).toBe(0);
         await caller.run(start, "cancel");
         expect(await caller.run(send, { id: "cancel", value: "kept" })).toBe("kept");
         expect(await t.registry.workflows.cancel(wf, "cancel")).toBe(true);
+        expect(await t.registry.workflows.retry(wf, "cancel")).toBe(false);
         clock(1);
         expect(await t.registry.workflows.prune({ before: at(1) })).toBe(2);
         for (const table of ["runs", "steps", "inbox"])
@@ -910,7 +919,8 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         return { ...saved, role: (await effects(db)).at(-1) as string ?? "reader" };
       };
       await inTest(app({ approvals: { wf, start, send, read, roles } }, { load }), async (t) => {
-        await t.as(scope).run(start);
+        const starter = { ...scope, org: undefined };
+        await t.as(starter).run(start);
         await t.jobs.drain();
         const other = t.as({ who: "resumer", role: "owner" });
         await other.run(roles, "writer");
@@ -940,16 +950,24 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       });
     });
 
-    check("a timeout beyond the storage range cannot register an untimed wait", async ({ app, query }) => {
+    check("invalid sleep and wait times fail the run without a timer", async ({ app }) => {
+      const invalid = [
+        { delay: NaN }, { delay: Infinity }, { delay: -1 }, { delay: 1e20 }, { at: new Date(NaN) },
+      ];
       const wf = workflow({ waits: { decision: payload }, async handler(ctx) {
-        await ctx.wait("decision", { timeout: 9e12 });
+        const time = invalid[Number(ctx.workflow.runId)];
+        if (time) await ctx.sleep(time);
+        else await ctx.wait("decision", { timeout: NaN });
       } });
       const start = launch(wf);
       await inTest(app({ approvals: { wf, start } }), async (t) => {
-        await t.as(scope).run(start);
-        await expect(t.jobs.drain()).rejects.toThrow(/wait registration/);
-        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "running" });
-        expect(await query("select step from logic_workflow_steps", [], t.db)).toEqual([]);
+        for (let i = 0; i <= invalid.length; i++) {
+          const runId = String(i);
+          await t.as(scope).run(start, runId);
+          const call = i < invalid.length ? "ctx.sleep" : "ctx.wait";
+          await expect(t.jobs.drain()).rejects.toThrow(`${call} needs`);
+          expect(await t.registry.workflows.get(wf, runId)).toMatchObject({ status: "failed", error: { reason: "threw" } });
+        }
       });
     });
 

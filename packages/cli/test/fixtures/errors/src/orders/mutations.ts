@@ -1,9 +1,14 @@
 import { z } from "zod";
-import { error, member, mutation } from "../logic";
+import { error, member, mutation, workflow } from "../logic";
 import * as stock from "../stock";
 import { findOrder } from "./data";
 
 export const empty = error();
+export const expired = error();
+
+export const followUp = workflow({
+  async handler(ctx) { throw ctx.error(expired); },
+});
 
 /** Its own error, one two runs deep, a private function's policy, and its built-ins */
 export const place = mutation({

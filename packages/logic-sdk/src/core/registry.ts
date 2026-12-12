@@ -3,7 +3,7 @@ import { endWorkflowTurn, runWorkflowTurn, WorkflowStorageError, type MutationCh
 import { isSelfCancelled, workflowStore, type WorkflowClient, type WorkflowMutationTransaction } from "../adapters/stored-workflows.ts";
 import { AppError, CaughtNestedFailure, describeIssues, forbiddenOf, messageOf, moduleOf, PRIVATE, callerOf, type ErrorKind } from "./errors.ts";
 import { inProcess } from "./in-process.ts";
-import { ADAPTERS, assertPlain, deliveryOf, isPlainObject, makeJobs, replaceKeyOf, workersOf } from "./jobs.ts";
+import { ADAPTERS, assertPlain, canonical, deliveryOf, isPlainObject, makeJobs, replaceKeyOf, workersOf } from "./jobs.ts";
 import { assertTimeZone, parseSchedule } from "./schedule.ts";
 import { decodeWorkflowValue, encodeWorkflowValue } from "./workflow-values.ts";
 import { BRAND, INTERNAL } from "./types.ts";
@@ -637,7 +637,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         const depth = frame.eventDepth + 1;
         if (depth > maxEventDepth) throw new Error(`[logic-sdk] ctx.start(${name}) exceeds maxEventDepth (${maxEventDepth}). Reduce the depth of the call chain.`);
         const raw = encodeWorkflowValue(input, `${name} input`);
-        const scope = encodeWorkflowValue(scopeToStore(frame.scope), `${name} scope`)!;
+        const scope = canonical(storedScope(frame.scope, `${name} scope`));
         return async () => {
           client.check?.();
           if (workflow.input) await parseOwn(workflow.input, decodeWorkflowValue(raw), `${name} input`);
@@ -795,12 +795,16 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     failedStore,
     claimNext,
     async runWorkflow(job, queued) {
-      const definition = workflowByName.get(job.workflow);
-      if (!definition) return;
-      const run = "receipt" in job ? job : await sql!.transaction((db) => store!.claim({ db }, job, workflowClock));
+      if (!store) return "retrying";
+      const run = "receipt" in job ? job : await sql!.transaction((db) => store.claim({ db }, job, workflowClock));
       if (!run) return;
+      const definition = workflowByName.get(run.workflow);
+      if (!definition) {
+        const deferred = await sql!.transaction((db) => store.defer({ db }, run, workflowClock));
+        return deferred ? "retrying" : undefined;
+      }
       return runWorkflowTurn(run, {
-        sql: sql!, store: store!, clock: workflowClock, lease: jobsAdapter.workflows!.lease,
+        sql: sql!, store, clock: workflowClock, lease: jobsAdapter.workflows!.lease,
         definition, errors, error: errorFor(job.workflow, [job.workflow]), idOf,
         load: (scope) => jobScope!.load!({ db: database?.db, config }, scope),
         parse: parseOwn,
@@ -992,6 +996,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
       },
       async prune({ before }) {
         const cutoff = before.getTime();
+        if (Number.isNaN(cutoff)) throw new Error(`[logic-sdk] workflows.prune({ before }) needs a valid date (got ${String(before)}).`);
         if (!store) return 0;
         return sql!.transaction((db) => store.prune({ db }, cutoff));
       },

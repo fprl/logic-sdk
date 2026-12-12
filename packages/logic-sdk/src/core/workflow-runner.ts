@@ -158,9 +158,7 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
     const unknownOutcome = (step: string) => fail({
       reason: "unknownOutcome", step, message: `The outcome of action ${step} is unknown. Check the provider before you retry.`,
     });
-    if (inherited && decideStep("action", "in_flight", "replay", {
-      matches: true, hasBudget: inherited.attempts < inherited.maxAttempts, hasRoom: true, blockedByUnresolved: false,
-    }) === "unknownOutcome") await unknownOutcome(inherited.step);
+    if (inherited && inherited.attempts >= inherited.maxAttempts) await unknownOutcome(inherited.step);
 
     const loaded = await observe(() => deps.load(snapshot.scope));
     if ("error" in loaded) return await fail({ reason: "scope", message: diagnostic(loaded.error) });
@@ -218,6 +216,8 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
       noteMisuse(`Workflow ${run.workflow} ${attempted} while ${outstanding.step} was still open. Await each durable call.`);
       return false;
     }
+
+    const validDelay = (seconds: number) => seconds >= 0 && Number.isFinite(new Date(Date.now() + seconds * 1000).getTime());
 
     function durable(base: string, perform: (step: string) => Promise<StepResult>): Promise<unknown> {
       const occurrence = (occurrences.get(base) ?? 0) + 1;
@@ -309,10 +309,17 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
       workflow: { runId: run.runId, name: run.workflow, createdAt: snapshot.createdAt },
       error: deps.error,
       run(fn: Fn, ...[raw, options]) {
+        let args: { name?: string; attempts: number; unstableInput?: true; id: string; inputHash: string | null } | { error: unknown };
+        try {
+          const { step: name, attempts = 1, unstableInput } = options ?? {};
+          const id = deps.idOf(fn);
+          args = { name, attempts, unstableInput, id, inputHash: encodeWorkflowValue(raw, `${id} input`) };
+        } catch (error) {
+          args = { error };
+        }
         if (!admit()) return suspended;
-        const { step: name, attempts = 1, unstableInput } = options ?? {};
-        const id = deps.idOf(fn);
-        const inputHash = encodeWorkflowValue(raw, `${id} input`);
+        if ("error" in args) throw args.error;
+        const { name, attempts, unstableInput, id, inputHash } = args;
         return durable(name ?? id, async (step) => {
           return replay(step, fn.kind, (entry) => entry.fn === id && (unstableInput === true || entry.inputHash === inputHash), async (entry) => {
             const maxAttempts = entry?.maxAttempts ?? attempts;
@@ -332,22 +339,27 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
         }) as never;
       },
       sleep(options) {
-        const base = options.step ?? "sleep";
+        const { step: base = "sleep", at, delay } = options;
+        const time = at === undefined ? { delay: delay! } : { at: new Date(at.getTime()) };
         if (!admit(base)) return suspended;
+        if (time.at === undefined ? !validDelay(time.delay) : Number.isNaN(time.at.getTime()))
+          throw new Error("[logic-sdk] ctx.sleep needs an `at` date or a `delay` in seconds, 0 or more.");
         return durable(base, (step) => replay(step, "sleep", () => true, async () => {
           await applyWrite(() => settleSchedule(
-            (client) => store.parkSleep(client, run, step, options, clock, settlement),
+            (client) => store.parkSleep(client, run, step, time, clock, settlement),
             (outcome) => outcome === "parked",
           ));
           throw endWorkflowTurn;
         })) as Promise<void>;
       },
       wait(name, options) {
-        const base = options?.step ?? name;
+        const { step: base = name, timeout } = options ?? {};
         if (!admit(base)) return suspended;
+        if (timeout !== undefined && !validDelay(timeout))
+          throw new Error("[logic-sdk] ctx.wait needs a `timeout` in seconds, 0 or more.");
         return durable(base, (step) => replay(step, "wait", (entry) => entry.wait === name, async () => {
           const result = await applyWrite(() => settleSchedule(
-            (client) => store.parkWait(client, run, step, name, options?.timeout, clock, settlement),
+            (client) => store.parkWait(client, run, step, name, timeout, clock, settlement),
             (outcome) => outcome === "parked" || (typeof outcome === "object" && "value" in outcome),
           ));
           if (result === "parked") throw endWorkflowTurn;
