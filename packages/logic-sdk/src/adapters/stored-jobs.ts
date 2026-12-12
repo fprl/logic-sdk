@@ -1,8 +1,9 @@
 // Jobs in the registry's database, written in the mutation's transaction: run from there (databaseQueue), or kept
 // until a queue has them (outbox). The table's statements are SQL, one set per database (postgres.ts, sqlite.ts), and run through
 // the database adapter's `query`, so this file knows no ORM and no driver.
+import { type JobSweepSql, type SweepClaim, type WorkflowsSql } from "../core/workflows.ts";
 import { defaultBackoff, storedUniqueKey } from "../core/jobs.ts";
-import type { AdapterSetup, FailedJobs, FailedQuery, FailedRow, Job, JobOutcome, JobsAdapter, Runner, SqlDatabase, SweepOptions, SweepResult } from "../core/types.ts";
+import type { AdapterSetup, FailedJobs, FailedQuery, FailedRow, Job, JobOutcome, JobsAdapter, Runner, StoredJob, SqlDatabase, SweepOptions, SweepResult } from "../core/types.ts";
 
 /**
  * The table's statements for one database. Parameters are strings and numbers only, so no driver has to guess a type:
@@ -26,6 +27,8 @@ export interface JobsSql {
    * without one is in `"default"`), the first open one of its key. Returns `job` (JSON text) and `attempts`.
    */
   claimDue: string;
+  /** Candidate selection and a guarded claim for slots that can also select a workflow run. */
+  sharedSweep: JobSweepSql;
   /** `(receipt, lease, id)`: claims the row a signal names, if it's due. Returns `job` and `attempts`. */
   claimOne: string;
   /** `(receipt, lease, order)`: claims the next row of a key, due or waiting only for its turn. Returns `job` and `attempts`. */
@@ -106,6 +109,7 @@ export interface DatabaseQueueOptions extends OutboxOptions {
 
 /** What `databaseQueue` and `outbox` return. You call it through the registry: `registry.jobs.sweep()`, `registry.jobs.retry(id)`. */
 export interface StoredJobs extends JobsAdapter {
+  workflows: NonNullable<JobsAdapter["workflows"]>;
   /** What's due (retries, delayed jobs, what a crash left behind), claimed one at a time. */
   sweep(runner: Runner, options?: SweepOptions): Promise<SweepResult>;
   /** Put a failed row back in line, with a fresh set of attempts. `false` when no failed row has that id. */
@@ -124,6 +128,10 @@ export interface StoredJobs extends JobsAdapter {
 function registryDatabase(name: string) {
   let database: SqlDatabase | undefined;
   let workers: AdapterSetup["workers"] = { takes: () => false, wake: () => {} };
+  const get = () => {
+    if (!database) throw new Error(`[logic-sdk] ${name} isn't connected: pass it to createRegistry.`);
+    return database;
+  };
   return {
     connect(setup: AdapterSetup) {
       const { sql } = setup;
@@ -134,15 +142,16 @@ function registryDatabase(name: string) {
     },
     /** The loops running jobs in this process (`work()`). */
     workers: () => workers,
-    get(): SqlDatabase {
-      if (!database) throw new Error(`[logic-sdk] ${name} isn't connected: pass it to createRegistry.`);
-      return database;
+    get,
+    query(text: string, params: unknown[]) {
+      const connection = get();
+      return connection.query(connection.db, text, params);
     },
   };
 }
 
 /** Both: rows in `logic_jobs`, claimed by receipt. Without `via` they run here; with it, the queue carries signals. */
-export function storedJobs(sql: JobsSql, options: DatabaseQueueOptions, via?: JobsAdapter): StoredJobs {
+export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, options: DatabaseQueueOptions, via?: JobsAdapter): StoredJobs {
   const name = via ? "outbox(queue)" : "databaseQueue()";
   // its jobs would be signalled to a `deliver` that has nothing to do
   if (via?.enqueue)
@@ -157,15 +166,9 @@ export function storedJobs(sql: JobsSql, options: DatabaseQueueOptions, via?: Jo
    */
   const leaves = (jobs: Job[]) => inWorker || jobs.filter((j) => !j.runAt).every((j) => database.workers().takes(j));
   /** Outside a mutation: on the database itself. */
-  const query = (text: string, params: unknown[]) => database.get().query(database.get().db, text, params);
-  const list = (ids: string[]) => JSON.stringify(ids);
+  const { query } = database;
 
-  // These three only land on rows still pending under this claim (each statement says so): a slow runner can't undo a
-  // newer runner's work. By receipt, not attempt number: `retry(id)` starts those again at 1.
   const failedRows = rowsOfFailed(sql, query);
-  const markFailed = (job: Job, claim: Claim, error: unknown) => query(sql.markFailed, [describe(error), job.id, claim.receipt]);
-  const backOff = (job: Job, claim: Claim, seconds: number, error: unknown) => query(sql.backOff, [seconds, describe(error), job.id, claim.receipt]);
-  const remove = (job: Job, claim: Claim) => query(sql.remove, [job.id, claim.receipt]);
 
   /**
    * While a job runs, its lease is extended, as Laravel Cloud does on SQS: a slow job stays its runner's, and a dead
@@ -194,25 +197,25 @@ export function storedJobs(sql: JobsSql, options: DatabaseQueueOptions, via?: Jo
    * Run one claimed job here and record how it went. The core decides: `failed` (its `fail` wrote the row), a throw
    * (tries left: back off, and behind an outbox signal the retry), or done and discarded (delete the row).
    */
-  async function run(job: Job, claim: Claim, runner: Runner): Promise<keyof SweepResult> {
+  async function run(job: StoredJob, claim: Claim, runner: Runner): Promise<keyof SweepResult> {
     const stopExtending = keepExtending(job, claim, runner);
     let outcome: JobOutcome;
     try {
       outcome = await runner
         .run(job, {
           attempt: claim.attempt,
-          fail: async (error) => {
-            await markFailed(job, claim, error);
+          async fail(error) {
+            await query(sql.markFailed, [describe(error), job.id, claim.receipt]);
           },
         })
         .finally(stopExtending);
     } catch (e) {
       const seconds = backoff(claim.attempt);
-      await backOff(job, claim, seconds, e);
+      await query(sql.backOff, [seconds, describe(e), job.id, claim.receipt]);
       if (via) await signal([{ ...job, runAt: new Date(Date.now() + seconds * 1000).toISOString() }], runner);
       return "retrying";
     }
-    if (outcome !== "failed") await remove(job, claim);
+    if (outcome !== "failed") await query(sql.remove, [job.id, claim.receipt]);
     return outcome;
   }
 
@@ -227,7 +230,7 @@ export function storedJobs(sql: JobsSql, options: DatabaseQueueOptions, via?: Jo
       const receipt = crypto.randomUUID();
       const [row] = await query(sql.claimNext, [receipt, lease, key]);
       if (!row) return;
-      const job: Job = JSON.parse(String(row.job));
+      const job = JSON.parse(String(row.job)) as StoredJob;
       await run(job, { receipt, attempt: Number(row.attempts) }, runner);
       if (via && Date.now() >= until) return signal([job], runner);
     }
@@ -238,11 +241,15 @@ export function storedJobs(sql: JobsSql, options: DatabaseQueueOptions, via?: Jo
    * truth, so a duplicate, a late one, or one whose row is gone or taken has nothing to do.
    */
   async function consume(job: Job, runner: Runner) {
+    if (job.kind === "workflow") {
+      await runner.run(job);
+      return;
+    }
     const key = keyOf(job);
     if (key) return runKey(key, runner);
     const receipt = crypto.randomUUID();
     const [row] = await query(sql.claimOne, [receipt, lease, job.id]);
-    if (row) await run(JSON.parse(String(row.job)), { receipt, attempt: Number(row.attempts) }, runner);
+    if (row) await run(JSON.parse(String(row.job)) as StoredJob, { receipt, attempt: Number(row.attempts) }, runner);
   }
 
   /** Can `via` hold a signal until `at`? */
@@ -278,7 +285,7 @@ export function storedJobs(sql: JobsSql, options: DatabaseQueueOptions, via?: Jo
   /** A cron's minute runs once: records the ticks no one recorded yet and returns their ids. Prunes old ones. */
   async function recordTicks(tx: unknown, ticks: Job[]): Promise<Set<unknown>> {
     if (!ticks.length) return new Set();
-    const first = await database.get().query(tx, sql.recordTicks, [list(ticks.map((j) => j.id))]);
+    const first = await database.get().query(tx, sql.recordTicks, [JSON.stringify(ticks.map((j) => j.id))]);
     await database.get().query(tx, sql.pruneTicks, []);
     return new Set(first.map((row) => row.id));
   }
@@ -292,6 +299,7 @@ export function storedJobs(sql: JobsSql, options: DatabaseQueueOptions, via?: Jo
 
   return {
     name,
+    workflows: { statements: workflowStatements, lease, backoff },
     retries: true, // a failed try backs off as a row
     holds: true, // rows wait until they're due, however long, so `via`'s limits on delays don't apply
     replaces: true, // a waiting row is replaced in place; behind an outbox too, since every job stays a row
@@ -299,7 +307,7 @@ export function storedJobs(sql: JobsSql, options: DatabaseQueueOptions, via?: Jo
     queues: true, // a row's queue is in its job: a sweep takes the ones it's asked for, in that order
     /** Takes the registry's database: it writes in the mutation's transaction. */
     sql: true,
-    connect: (setup) => database.connect(setup),
+    connect: database.connect,
     /**
      * Inside the mutation's transaction: one unclaimed row per job. Due now: a sweep leaves it `PICKUP` seconds to this
      * request, or none when the request runs nothing (workers take it, or a signal, which the sweep's grace covers). Delayed:
@@ -307,11 +315,11 @@ export function storedJobs(sql: JobsSql, options: DatabaseQueueOptions, via?: Jo
      */
     async enqueue(tx, jobs) {
       const firstTicks = await recordTicks(tx, jobs.filter((j) => j.kind === "cron"));
-      const kept = jobs.filter((j) => j.kind !== "cron" || firstTicks.has(j.id));
+      const kept = jobs.filter((j) => j.kind !== "workflow" && (j.kind !== "cron" || firstTicks.has(j.id)));
       const rows = (await Promise.all(kept.map(async (j) => ({ id: j.id, job: j, at: j.runAt ? Date.parse(j.runAt) : null, unique: (await storedUniqueKey(j)) ?? null, order: (j.kind === "delivery" && j.key) || null }))))
         // in key order, so two transactions with the same unique keys lock them in the same order and can't deadlock
         .sort((a, b) => byText(a.unique ?? "", b.unique ?? ""));
-      if (rows.length) await database.get().query(tx, sql.insert, [via || leaves(kept) ? 0 : PICKUP, JSON.stringify(rows)]);
+      if (rows.length) await database.get().query(tx, sql.insert, [via || leaves(jobs) ? 0 : PICKUP, JSON.stringify(rows)]);
     },
     /**
      * After commit, in this request. Behind an outbox: one signal per job, and one per key. Left to workers: wake this
@@ -336,6 +344,10 @@ export function storedJobs(sql: JobsSql, options: DatabaseQueueOptions, via?: Jo
         return;
       }
       for (const job of due) {
+        if (job.kind === "workflow") {
+          await runner.run(job);
+          continue;
+        }
         try {
           const claim = await claimNew(job);
           if (!claim) continue;
@@ -353,22 +365,30 @@ export function storedJobs(sql: JobsSql, options: DatabaseQueueOptions, via?: Jo
      */
     async sweep(runner, { limit = 100, queues } = {}) {
       const result: SweepResult = { done: 0, failed: 0, discarded: 0, retrying: 0 };
-      // in the order given: each claim takes the first queue with a job due, as a worker listing queues does
-      const order = queues?.length ? queues : [""];
-      for (let i = 0; i < limit; i++) {
-        const receipt = crypto.randomUUID();
-        let row: Record<string, unknown> | undefined;
-        for (const queue of order) {
-          [row] = await query(sql.claimDue, [receipt, lease, via ? PICKUP : 0, queue]);
-          if (row) break;
+      const grace = via ? PICKUP : 0;
+      const shared = runner.workflowSweep;
+      const select = shared && (!queues?.length || queues.includes("default"))
+        ? () => shared.claimNext({ statements: sql.sharedSweep, lease, grace }, queues)
+        : async (): Promise<SweepClaim | null> => {
+          const receipt = crypto.randomUUID();
+          for (const queue of queues?.length ? queues : [""]) {
+            const [row] = await query(sql.claimDue, [receipt, lease, grace, queue]);
+            if (row) return { kind: "job", job: JSON.parse(String(row.job)) as StoredJob, receipt, attempt: Number(row.attempts) };
+          }
+          return null;
+        };
+      for (let slot = 0; slot < limit; slot++) {
+        const selected = await select();
+        if (!selected) break;
+        if (selected.kind === "workflow") {
+          result[await shared!.run(selected.claim)]++;
+          continue;
         }
-        if (!row) break;
-        const job: Job = JSON.parse(String(row.job)); // claimDue returns it as JSON text, on every driver
-        const attempt = Number(row.attempts);
+        const { job, receipt, attempt } = selected;
         try {
           result[await run(job, { receipt, attempt }, runner)]++;
-        } catch (e) {
-          runner.report(e, job, attempt); // its bookkeeping failed (a lost connection): its lease brings it back
+        } catch (error) {
+          runner.report(error, job, attempt); // its lease brings it back
         }
       }
       return result;
@@ -401,7 +421,7 @@ async function listFailed(sql: JobsSql, query: Query, { source, scope, limit, cu
   return {
     rows: page.map((row): FailedRow => ({
       id: String(row.id),
-      job: JSON.parse(String(row.job)), // JSON text, on every driver
+      job: JSON.parse(String(row.job)) as StoredJob, // JSON text, on every driver
       error: String(row.last_error ?? ""),
       failedAt: new Date(/^\d+$/.test(String(row.failed_at)) ? Number(row.failed_at) : Date.parse(String(row.failed_at))).toISOString(), // SQLite: ms; Postgres: ISO text
     })),
@@ -415,19 +435,18 @@ async function listFailed(sql: JobsSql, query: Query, { source, scope, limit, cu
  */
 export function failedStore(sql: JobsSql): FailedJobs {
   const database = registryDatabase("failedJobs()");
-  const query = (text: string, params: unknown[]) => database.get().query(database.get().db, text, params);
   return {
     name: "failedJobs()",
     sql: true,
-    connect: (setup) => database.connect(setup),
-    ...rowsOfFailed(sql, query),
+    connect: database.connect,
+    ...rowsOfFailed(sql, database.query),
   };
 }
 
 /** Failed rows in the jobs table: kept, listed, taken back for a retry, forgotten. A waiting or running row is never touched. */
 function rowsOfFailed(sql: JobsSql, query: Query) {
   return {
-    async fail(job: Job, error: unknown) {
+    async fail(job: StoredJob, error: unknown) {
       await query(sql.fail, [job.id, JSON.stringify(job), describe(error)]);
     },
     /**
@@ -435,9 +454,9 @@ function rowsOfFailed(sql: JobsSql, query: Query) {
      * One row past the limit says there's another page.
      */
     failed: (q: FailedQuery) => listFailed(sql, query, q),
-    async take(id: string): Promise<Job | undefined> {
+    async take(id: string): Promise<StoredJob | undefined> {
       const [row] = await query(sql.take, [id]);
-      return row ? JSON.parse(String(row.job)) : undefined;
+      return row ? JSON.parse(String(row.job)) as StoredJob : undefined;
     },
     async forget(id: string) {
       return (await query(sql.forget, [id])).length > 0;

@@ -1,6 +1,7 @@
 import { serve } from "@hono/node-server";
 import { RPCHandler } from "@orpc/server/fetch";
 import { Hono } from "hono";
+import { work } from "logic-sdk/node";
 import { db } from "./db/client";
 import { makeRegistry } from "./registry";
 import { router } from "./rpc";
@@ -12,6 +13,9 @@ const registry = makeRegistry(db, {
   mailer: { send: async (m) => console.log("[mail]", m) }, // swap for Resend, Postmark...
   payments: memoryPayments(), // swap for Stripe
 });
+
+const stop = work(registry);
+process.on("SIGTERM", async () => { await stop(); process.exit(0); });
 
 // Demo auth: `x-user: ana:owner`. Put your real auth here (Better Auth, Clerk, a session cookie...).
 function scopeOf(req: Request): Scope {

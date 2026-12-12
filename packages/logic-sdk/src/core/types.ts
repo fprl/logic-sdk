@@ -2,6 +2,7 @@
 // definitions and hide the registry's internals.
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { AppError, ErrorKind } from "./errors.ts";
+import type { WorkflowCapability, WorkflowSweep } from "./workflows.ts";
 
 /* ────────────────────────────────────────────────────────────────────────────
  * Types
@@ -105,9 +106,9 @@ export type FnIn<F> = F extends Fn<Kind, infer I, unknown> ? I : never;
 /** What a function returns. */
 export type FnOut<F> = F extends Fn<Kind, unknown, infer O> ? O : never;
 /** What goes in: what callers pass to a function (`Input<typeof contacts.update>`), or what a schema parses. */
-export type Input<T> = T extends Fn ? FnIn<T> : In<T>;
+export type Input<T> = T extends Fn ? FnIn<T> : T extends WorkflowDef<infer I> ? I : In<T>;
 /** What comes out: what a function returns (`Output<typeof approvals.list>[number]`), or what a schema produces. */
-export type Output<T> = T extends Fn ? FnOut<T> : Out<T>;
+export type Output<T> = T extends Fn ? FnOut<T> : T extends WorkflowDef<unknown, infer O> ? O : Out<T>;
 
 /**
  * An expected failure a module defines with `error({...})`, raised with `throw ctx.error(def, details)`. Its code is
@@ -139,6 +140,11 @@ type FnIds<Mods> = {
     [N in keyof Mods[M] & string]: Mods[M][N] extends Fn<Kind, any, any, any, any, any, infer Id> ? IdOf<M, N, Id> : never;
   }[keyof Mods[M] & string];
 }[keyof Mods & string];
+type WorkflowIds<Mods> = {
+  [M in keyof Mods & string]: {
+    [N in keyof Mods[M] & string]: Mods[M][N] extends WorkflowDef<any, any, any, any, infer Id> ? IdOf<M, N, Id> : never;
+  }[keyof Mods[M] & string];
+}[keyof Mods & string];
 type Issues = { issues: { message: string; path?: PropertyKey[] }[] };
 /**
  * What a refused call gives back: every error the modules define (code `"<module>.<export or id>"`), and the library's
@@ -155,7 +161,9 @@ export interface ErrorsOf<Mods> {
       }[keyof Mods & string]
     | AppError<`${string extends keyof Mods ? string : FnIds<Mods> | (keyof Mods & string)}.forbidden`, undefined>
     | AppError<`${string extends keyof Mods ? string : FnIds<Mods>}.invalidInput`, Issues>
-    | AppError<`${string extends keyof Mods ? string : keyof Mods & string}.notFound`, undefined>;
+    | AppError<`${string extends keyof Mods ? string : keyof Mods & string}.notFound`, undefined>
+    | (string extends keyof Mods ? AppError<`${string}.differentInput`, undefined>
+        : WorkflowIds<Mods> extends never ? never : AppError<`${WorkflowIds<Mods>}.differentInput`, undefined>);
 }
 /** Every event a registry's modules export, as `emit` returns it and a row would store it: `{ name, payload }`, by name. Read as `EventsOf<Mods>["events"]`, like `ErrorsOf`, so editors print its members. */
 interface EventsOf<Mods> {
@@ -259,11 +267,20 @@ export interface CallJob {
   queue?: string;
 }
 
-/**
- * One unit of background work, what `registry.jobs` runs, sweeps and retries: a listener's share of an event, a cron's
- * run, or a call `ctx.schedule` asked for.
- */
-export type Job = Delivery | CronJob | CallJob;
+export type StoredJob = Delivery | CronJob | CallJob;
+/** A listener delivery, cron run, scheduled call, or workflow wake. */
+export type Job = StoredJob | WorkflowJob;
+
+/** A request to claim a workflow run. The run row controls when it is due. */
+export interface WorkflowJob {
+  kind: "workflow";
+  id: string;
+  workflow: string;
+  runId: string;
+  queue: "default";
+  attempts: number;
+  runAt?: never;
+}
 
 /** Work on a schedule, as `scope`: a handler, like a listener's, run when the clock says. Export it from a module. */
 export interface Cron<C extends Config = any> extends FromInit<C> {
@@ -387,6 +404,100 @@ export interface RaiseError {
   /** The caller is known but may not do this. Code: `"<module>.<function>.forbidden"`, or `"<module>.forbidden"` in an unnamed private function. */
   deny(): AppError;
 }
+type WorkflowWaits = Record<string, Schema<any, object>>;
+type NonPlainWait = readonly unknown[] | Function | Date | RegExp | Error | PromiseLike<unknown> |
+  ReadonlyMap<unknown, unknown> | ReadonlySet<unknown> | WeakMap<object, unknown> | WeakSet<object> |
+  ArrayBuffer | ArrayBufferView | URL | URLSearchParams;
+type CheckedWaits<W extends WorkflowWaits> = {
+  [K in keyof W]: Extract<Out<W[K]>, NonPlainWait> extends never ? W[K] : never;
+};
+type WaitName<W extends WorkflowWaits> = keyof W & string;
+type ResumeMessage<W extends WorkflowWaits> = {
+  [N in WaitName<W>]: { wait: N; value: In<W[N]> };
+}[WaitName<W>];
+
+export interface WorkflowDef<
+  I = unknown,
+  O = unknown,
+  W extends WorkflowWaits = WorkflowWaits,
+  C extends Config = any,
+  Id extends string | undefined = string | undefined,
+  IS extends Schema | undefined = Schema | undefined,
+> {
+  readonly [BRAND]: "workflow";
+  readonly kind: "workflow";
+  readonly id?: Id;
+  readonly input: IS;
+  readonly output?: Schema;
+  readonly waits?: W;
+  readonly handler: (ctx: never, input: never) => Promise<unknown>;
+  readonly [types]?: { input: I; output: O; init: (config: C) => void };
+}
+
+export type WorkflowDefiner<C extends Config> = <
+  IS extends Schema | undefined = undefined,
+  OS extends Schema | undefined = undefined,
+  W extends WorkflowWaits = {},
+  R = unknown,
+  const Id extends string | undefined = undefined,
+>(def: {
+  id?: Id;
+  input?: IS;
+  output?: OS;
+  waits?: W & CheckedWaits<W>;
+  handler: (ctx: WorkflowCtx<W>, input: IS extends Schema ? Out<IS> : undefined) => Promise<[OS] extends [Schema] ? In<OS> : R>;
+}) => WorkflowDef<IS extends Schema ? In<IS> : undefined, [OS] extends [Schema] ? Out<OS> : R, W, C, Id, IS>;
+
+type WorkflowArgs<I, Options> = undefined extends I ? [input?: I, options?: Options] : [input: I, options?: Options];
+
+type WorkflowRunOptions = {
+  step?: string;
+  attempts?: number;
+  unstableInput?: true;
+  scope?: never;
+  signal?: never;
+};
+
+export interface WorkflowCtx<W extends WorkflowWaits = WorkflowWaits> {
+  readonly workflow: { readonly runId: string; readonly name: string; readonly createdAt: string };
+  readonly error: RaiseError;
+  run: <F extends Fn>(fn: F, ...args: WorkflowArgs<FnIn<F>, WorkflowRunOptions>) => Promise<FnOut<F>>;
+  sleep(options: ({ delay: number; at?: never } | { at: Date; delay?: never }) & { step?: string }): Promise<void>;
+  wait<N extends WaitName<W>>(name: N, options?: { timeout?: undefined; step?: string }): Promise<Out<W[N]>>;
+  wait<N extends WaitName<W>>(name: N, options: { timeout?: number; step?: string }): Promise<Out<W[N]> | null>;
+}
+
+export type WorkflowRunStatus = "waiting" | "running" | "done" | "failed" | "cancelled";
+
+export interface WorkflowFailure {
+  reason: "threw" | "diverged" | "scope" | "unknownOutcome" | "limit" | "misuse";
+  message: string;
+  step?: string;
+  code?: string;
+}
+
+export type WorkflowRun<I = unknown, O = unknown> = {
+  runId: string;
+  name: string;
+  input: I;
+  createdAt: string;
+} & (
+  | { status: "waiting"; finishedAt: null; waitingFor: string | null; deadline: string | null }
+  | { status: "running"; finishedAt: null }
+  | { status: "done"; finishedAt: string; output: O }
+  | { status: "failed"; finishedAt: string; error: WorkflowFailure }
+  | { status: "cancelled"; finishedAt: string }
+);
+
+export interface Workflows {
+  get<I, O>(workflow: WorkflowDef<I, O>, runId: string): Promise<WorkflowRun<I, O> | null>;
+  retry(workflow: WorkflowDef, runId: string): Promise<boolean>;
+  cancel(workflow: WorkflowDef, runId: string): Promise<boolean>;
+  prune(options: { before: Date }): Promise<number>;
+}
+
+export type ResumeResult = "resumed" | "kept" | "finished" | "missing";
+
 interface BaseCtx<C extends Config, S> {
   scope: S;
   /** Your settings from `createRegistry({ config })`. Read-only; tests override parts of it. */
@@ -404,6 +515,9 @@ export interface QueryCtx<C extends Config, S = ScopeOf<C>> extends BaseCtx<C, S
 }
 export interface MutationCtx<C extends Config, S = ScopeOf<C>> extends BaseCtx<C, S> {
   db: TxOf<C>;
+  start<I>(workflow: WorkflowDef<I>, ...args: WorkflowArgs<NoInfer<I>, { runId?: string }>): Promise<{ runId: string; existing: boolean }>;
+  resume<W extends WorkflowWaits>(workflow: WorkflowDef<unknown, unknown, W>, runId: string, message: ResumeMessage<NoInfer<W>>): Promise<ResumeResult>;
+  cancel(workflow: WorkflowDef, runId: string): Promise<boolean>;
   /**
    * Call a query or mutation inside this same transaction, with its policy and validation:
    * `await ctx.run(availability.hold, { propertyId })`. If it fails, the whole transaction rolls back.
@@ -444,6 +558,8 @@ export interface ActionCtx<C extends Config, S = ScopeOf<C>> extends BaseCtx<C, 
   run: Run<Kind, ScopeOf<C>>;
   /** The caller's abort signal: pass it on, `fetch(url, { signal: ctx.signal })`. In a listener, aborted when its `timeout` runs out (else undefined: listeners outlive the request). */
   signal: AbortSignal | undefined;
+  /** Use this key for provider idempotency in an action step. Other action calls get `undefined`. */
+  stepId: string | undefined;
 }
 export interface ListenerCtx<C extends Config, O = unknown> extends ActionCtx<C> {
   event: ListenerEvent<O>;
@@ -569,11 +685,15 @@ export interface Runner {
   /** Every failure it meets is already reported to `onError`; a throw means "retry it". */
   run: RunJob;
   report(error: unknown, job: Job, attempt?: number): void;
+  /** Registry-bound selection and execution for shared jobs and workflow sweeps. */
+  workflowSweep?: WorkflowSweep;
 }
 
 export interface JobsAdapter {
   /** How it's set up, for messages: `"databaseQueue()"`. The core names capabilities, the adapter itself. */
   name?: string;
+  /** Lets this adapter store workflow runs in the registry's SQL database. Runs use this adapter's lease and retry settings. */
+  workflows?: WorkflowCapability;
   /**
    * It can run a job again after a failed try: a queue redelivers it, a table backs off. Without it (`inProcess()`),
    * `createRegistry` refuses `attempts` above 1 rather than ignore them, as it refuses a delay it can't hold.
@@ -617,7 +737,7 @@ export interface JobsAdapter {
    * jobs in the mutation's transaction), and refuse a setup it can't honour.
    */
   connect?(setup: AdapterSetup): void;
-  /** Inside the transaction, before commit. In-process: nothing. `databaseQueue` and `outbox`: insert one row per job with `tx`. */
+  /** Receives the complete batch before commit. Stored adapters insert ordinary jobs with `tx`. */
   enqueue?(tx: unknown, jobs: Job[]): Promise<void>;
   /** After commit: run them, or hand them to a queue. A throw is reported to `onError`. */
   deliver(jobs: Job[], runner: Runner): Promise<void>;
@@ -642,10 +762,14 @@ export interface JobsAdapter {
  * itself, like Laravel's `JobFailed` and Oban's exception telemetry.
  */
 export interface FailureInfo {
-  /** The listener, cron or scheduled function that failed, or the part of the registry (`"(jobs adapter)"`). */
+  /** The listener, cron, function or workflow that failed, or the part of the registry (`"(jobs adapter)"`). */
   source: string;
   /** The job that failed, or that the adapter couldn't take (`"(jobs adapter)"`). */
   job?: Job;
+  /** The name of the workflow that failed. */
+  workflow?: string;
+  /** The ID of the workflow run that failed. */
+  runId?: string;
   attempt?: number;
   /** `retry`: tries are left and the adapter may run it again. `failed` and `discarded`: it's over. */
   outcome?: "retry" | "failed" | "discarded";
@@ -690,11 +814,11 @@ export interface FailedJobs {
   /** At `createRegistry`, once: take the registry's database. */
   connect?(setup: AdapterSetup): void;
   /** Keep a job that failed for good. */
-  fail(job: Job, error: unknown): Promise<void>;
+  fail(job: StoredJob, error: unknown): Promise<void>;
   /** A page of failed jobs, newest first. */
   failed(query: FailedQuery): Promise<{ rows: FailedRow[]; cursor: string | null }>;
   /** Remove a failed job and return it, for `retry` to hand to the queue again. Undefined when there's none with that id. */
-  take(id: string): Promise<Job | undefined>;
+  take(id: string): Promise<StoredJob | undefined>;
   /** Delete a failed job. `false` when there's none with that id. */
   forget(id: string): Promise<boolean>;
 }
@@ -717,7 +841,7 @@ export interface FailedQuery {
 /** A failed job as an adapter keeps it. */
 export interface FailedRow {
   id: string;
-  job: Job;
+  job: StoredJob;
   error: string;
   /** ISO. */
   failedAt: string;
@@ -725,7 +849,7 @@ export interface FailedRow {
 /** A failed job, as `registry.jobs.failed` lists it: pass its `id` to `retry` or `forget`. */
 export interface FailedJob<Stored = Record<string, unknown>> {
   id: string;
-  kind: Job["kind"];
+  kind: StoredJob["kind"];
   /** The listener, cron or function that failed, as in `FailureInfo`. */
   source: string;
   /** What `jobs.scope.store` saved with it. Undefined for a cron run: it has none. */
@@ -734,7 +858,7 @@ export interface FailedJob<Stored = Record<string, unknown>> {
   error: string;
   /** ISO. */
   failedAt: string;
-  job: Job;
+  job: StoredJob;
 }
 export interface FailedOptions<Stored = Record<string, unknown>> {
   /** Only this listener's, cron's or function's: `"emails.send"`. */
@@ -850,7 +974,7 @@ export interface RegistryOptions<Mods extends Record<string, object>> {
  */
 export interface CallerLike<S extends object = object> {
   /** Run any function as this caller: `await caller.run(bookings.cancel, input, { signal: request.signal })`. */
-  run<F extends Fn>(fn: F, ...args: RunArgs<F, S>): Promise<FnOut<F>>;
+  run: <F extends Fn>(fn: F, ...args: RunArgs<F, S>) => Promise<FnOut<F>>;
 }
 
 /** A registry bound to who is calling: `const caller = registry.as(scope)`. */
@@ -880,14 +1004,10 @@ export interface Overrides {
   /** Merged over the registry's config, section by section. */
   config?: unknown;
   adapter?: JobsAdapter;
-  /** Where failed jobs go instead of `jobs.failed`; `null` keeps none (a test registry: failures throw). */
-  failed?: FailedJobs | null;
   now?: () => Date;
   stubs?: Map<Fn, (ctx: never, input: never) => Promise<unknown>>;
   record?: (envelope: Envelope) => void;
   onError?: (error: unknown, info: FailureInfo) => void;
-  /** Present and undefined turns the registry's off. */
-  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 export interface RegisteredEvent extends Registered {
@@ -902,6 +1022,9 @@ export interface RegisteredError extends Registered {
 }
 export interface RegisteredCron extends Registered {
   cron: Cron;
+}
+export interface RegisteredWorkflow extends Registered {
+  workflow: WorkflowDef;
 }
 
 /**
@@ -977,12 +1100,15 @@ export interface Registry<S extends object = object, Mods extends Record<string,
     readonly events: readonly RegisteredEvent[];
     readonly listeners: readonly RegisteredListener[];
     readonly crons: readonly RegisteredCron[];
+    readonly workflows: readonly RegisteredWorkflow[];
     readonly errors: readonly RegisteredError[];
   };
   /** `"bookings.confirm"` for a registered function or event. Throws for anything unregistered. */
   idOf(fnOrEvent: object): string;
   /** The background work your `jobs` adapter holds. */
   readonly jobs: Jobs;
+  /** Read, retry, cancel, or prune runs. */
+  readonly workflows: Workflows;
   /** @internal used by `logic-sdk/testing` */
   readonly [INTERNAL]: {
     options: RegistryOptions<Mods>;
@@ -996,6 +1122,7 @@ export interface Registry<S extends object = object, Mods extends Record<string,
     delivery(listener: RegisteredListener, payload: unknown, scope: S | undefined): Delivery;
     /** The cron runs due in a minute, for `t.jobs.tick`; with `only`, that cron's run, due or not (`t.jobs.perform`). */
     due(at: Date, only?: string): CronJob[];
+    dueWorkflows?(cutoff: number): Promise<readonly { workflow: string; runId: string; at: string | number; ms: number }[]>;
   };
 }
 

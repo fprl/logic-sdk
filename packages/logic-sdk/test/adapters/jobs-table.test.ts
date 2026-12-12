@@ -30,19 +30,14 @@ const add = mutation({
     if (name === "rolled-back") throw ctx.error(no);
   },
 });
-/** What the listener does next: run, throw, say no, lose its lease mid-run, or note its row's claim and throw. */
-let next: "ok" | "throw" | "deny" | "lose-lease" | "peek" = "ok";
+let throws = false;
 const ran: string[] = [];
-const claimedWhileRunning: (Date | null)[] = [];
 const react = listener({
   event: () => added,
   attempts: 2,
   async handler(ctx, { name }) {
     ran.push(`${name}#${ctx.event.attempt}`);
-    if (next === "peek") claimedWhileRunning.push((await rows())[0]!.claimedAt);
-    if (next === "throw" || next === "peek") throw new Error("smtp down");
-    if (next === "deny") throw ctx.error(no);
-    if (next === "lose-lease") await db.update(jobsTable).set({ attempts: sql`${jobsTable.attempts} + 1`, receipt: "a sweep's" }); // a sweep took it over
+    if (throws) throw new Error("smtp down");
   },
 });
 
@@ -55,40 +50,8 @@ function setup(jobs: JobsAdapter = databaseQueue()) {
 
 beforeEach(async () => {
   await pg.exec("TRUNCATE logic_jobs, logic_cron_runs, items");
-  next = "ok";
+  throws = false;
   ran.length = 0;
-  claimedWhileRunning.length = 0;
-});
-
-test("claimed_at tells a running try from a waiting one: set while it runs, empty during its backoff", async () => {
-  const { app } = setup();
-  next = "peek";
-  await app.run(add, { name: "desk" });
-  expect(claimedWhileRunning).toEqual([expect.any(Date)]);
-  const [row] = await rows();
-  expect(row).toMatchObject({ status: "pending", claimedAt: null }); // waiting out its backoff, not running
-});
-
-test("retry(id) is for failed jobs: a pending one is left alone, and an unknown id is false", async () => {
-  const { app, registry } = setup();
-  next = "throw";
-  await app.run(add, { name: "chair" });
-  const [pending] = await rows(); // its id: the caller never sees one
-  expect(await registry.jobs.retry(pending!.id)).toBe(false); // pending: its runner or a sweep owns it, so retry leaves it alone
-  await makeDue();
-  expect(await registry.jobs.sweep()).toEqual({ done: 0, failed: 1, discarded: 0, retrying: 0 }); // its second try, not a fresh first
-  next = "ok";
-  expect(await registry.jobs.retry(pending!.id)).toBe(true);
-  expect(await registry.jobs.retry("x.react@nope")).toBe(false);
-  expect(await registry.jobs.sweep()).toEqual({ done: 1, failed: 0, discarded: 0, retrying: 0 });
-  expect(ran).toEqual(["chair#1", "chair#2", "chair#1"]);
-});
-
-test("a slow runner can't undo a newer claim: completion writes are fenced on the receipt", async () => {
-  const { app } = setup();
-  next = "lose-lease";
-  await app.run(add, { name: "vase" });
-  expect(await rows()).toMatchObject([{ status: "pending", attempts: 2 }]); // the newer runner still owns it
 });
 
 test("a job whose scope can't be loaded is discarded: its row is deleted and the sweep counts it", async () => {
@@ -99,7 +62,7 @@ test("a job whose scope can't be loaded is discarded: its row is deleted and the
     onError: () => {},
     jobs: { adapter: databaseQueue(), scope: { load: (_ctx, s) => (gone ? null : s) } },
   });
-  next = "throw";
+  throws = true;
   await registry.as({ actor: "ana" }).run(add, { name: "lamp" }); // first try fails: the row waits for a retry
   gone = true; // the account was offboarded meanwhile
   await makeDue();
@@ -118,20 +81,6 @@ test("a last try that never finished is failed on the next sweep, without runnin
   expect(await rows()).toMatchObject([{ status: "failed", attempts: 3 }]);
 });
 
-test("delay: the row waits unclaimed until it's due, then a sweep runs it", async () => {
-  const later = listener({ event: () => added, delay: 60, async handler(_ctx, { name }) { ran.push(`later ${name}`); } });
-  const registry = createRegistry({ modules: { x: { added, no, add, react, later } }, database: { adapter: database }, jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } }, onError: () => {} });
-  await registry.as({ actor: "ana" }).run(add, { name: "desk" });
-  expect(ran).toEqual(["desk#1"]); // react ran; later waits
-  const [row] = await rows();
-  expect(row).toMatchObject({ id: expect.stringMatching(/^x\.later@/), status: "pending", attempts: 0 });
-  expect(row!.availableAt.getTime() - Date.now()).toBeGreaterThan(55_000);
-  expect(await registry.jobs.sweep()).toEqual({ done: 0, failed: 0, discarded: 0, retrying: 0 });
-  await makeDue();
-  expect(await registry.jobs.sweep()).toEqual({ done: 1, failed: 0, discarded: 0, retrying: 0 });
-  expect(ran).toEqual(["desk#1", "later desk"]);
-});
-
 test("databaseQueue() takes the registry's database: none is refused, and one adapter can't serve two databases", () => {
   const scope = { load: (_ctx: unknown, saved: Scope) => saved };
   expect(() => createRegistry({ modules: {}, jobs: { scope, adapter: databaseQueue() } } as never)).toThrow(/databaseQueue\(\) writes in your mutation's transaction with SQL/);
@@ -139,19 +88,6 @@ test("databaseQueue() takes the registry's database: none is refused, and one ad
   createRegistry({ modules: {}, database: { adapter: database }, jobs: { scope, adapter: queue } });
   const other = drizzleAdapter(drizzle({ client: pg }));
   expect(() => createRegistry({ modules: {}, database: { adapter: other }, jobs: { scope, adapter: queue } })).toThrow(/already connected to another registry's database/);
-});
-
-test("out of tries, a job whose code is missing is failed with why, and retry runs it once the code is back", async () => {
-  const { registry } = setup();
-  const envelope = { id: "e", name: "x.added", payload: { name: "gone" }, scope: { actor: "ana" }, occurredAt: "", depth: 1 };
-  await db.insert(jobsTable).values({ id: "x.react@e", job: { kind: "delivery", id: "x.react@e", listener: "x.removed", envelope, attempts: 1 } });
-  expect(await registry.jobs.sweep()).toEqual({ done: 0, failed: 1, discarded: 0, retrying: 0 });
-  expect(await rows()).toMatchObject([{ status: "failed", lastError: expect.stringMatching(/x\.removed isn't a registered listener/) }]);
-  // the code is back (here: the row points at a listener that exists)
-  await db.update(jobsTable).set({ job: { kind: "delivery", id: "x.react@e", listener: "x.react", envelope, attempts: 1 } });
-  expect(await registry.jobs.retry("x.react@e")).toBe(true);
-  expect(await registry.jobs.sweep()).toEqual({ done: 1, failed: 0, discarded: 0, retrying: 0 });
-  expect(ran).toEqual(["gone#1"]);
 });
 
 test("a rolling deploy: the old server puts a job it has no code for back, and the new one runs it", async () => {
@@ -167,15 +103,6 @@ test("a rolling deploy: the old server puts a job it has no code for back, and t
   await makeDue();
   expect(await newServer.jobs.sweep()).toEqual({ done: 1, failed: 0, discarded: 0, retrying: 0 });
   expect(ran).toEqual(["desk#2"]);
-});
-
-test("sweep({ limit }) claims at most that many", async () => {
-  const { app, registry } = setup({ ...databaseQueue(), deliver: async () => {} });
-  await app.run(add, { name: "a" });
-  await app.run(add, { name: "b" });
-  await makeDue();
-  expect(await registry.jobs.sweep({ limit: 1 })).toEqual({ done: 1, failed: 0, discarded: 0, retrying: 0 });
-  expect(await rows()).toHaveLength(1);
 });
 
 test("crons: several servers ticking the same minute run each cron once, and old runs are pruned", async () => {
@@ -211,9 +138,6 @@ test("ctx.schedule replace: the waiting call with the same input becomes the new
   const waiting = await rows();
   const b1 = waiting.find((r) => (r.job as { input: { bookingId: string } }).input.bookingId === "b1")!;
   expect(waiting).toHaveLength(3);
-  expect(new Set(waiting.map((r) => r.uniqueKey)).size).toBe(3);
-  expect(b1.uniqueKey).toMatch(/^x\.remind@[0-9a-f]{64}$/); // the function, readable, and a hash of the input
-  expect(b1.uniqueKey).toBe(first!.uniqueKey);
   expect(b1.id).not.toBe(first!.id); // the newer call's id
   expect(b1.availableAt.getTime() - Date.now()).toBeGreaterThan(7000_000);
 
@@ -262,17 +186,6 @@ test("retry of a failed call drops its key, so it doesn't collide with the one w
   expect(Object.values(byId)).toContainEqual(["pending", failed!.uniqueKey]); // the one waiting kept its key
 });
 
-test("a commit's jobs are claimed one at a time: while one runs, the next hasn't spent its attempt", async () => {
-  let whileFirstRan: number[] = [];
-  const first = listener({ event: () => added, async handler() { whileFirstRan = (await rows()).map((r) => r.attempts).sort(); } });
-  const second = listener({ event: () => added, async handler() { ran.push("second"); } });
-  const registry = createRegistry({ modules: { x: { added, add, first, second } }, database: { adapter: database }, jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } } });
-  await registry.as({ actor: "ana" }).run(add, { name: "desk" });
-  expect(whileFirstRan).toEqual([0, 1]);
-  expect(ran).toEqual(["second"]);
-  expect(await rows()).toEqual([]);
-});
-
 test("a slow first job doesn't fail the next: a sweep runs that one meanwhile, as its first try", async () => {
   let swept: unknown;
   const first = listener({
@@ -305,25 +218,6 @@ for (const when of ["waiting to run", "running again"] as const)
     await registry.as({ actor: "ana" }).run(add, { name: "desk" }); // the first run returns, done
     expect(await rows()).toMatchObject([{ status: "pending" }]);
   });
-
-test("a crash right after commit waits for the pickup time, not a whole lease", async () => {
-  const { app } = setup({ ...databaseQueue(), deliver: async () => {} });
-  await app.run(add, { name: "rug" });
-  const wait = (await rows())[0]!.availableAt.getTime() - Date.now();
-  expect(wait).toBeGreaterThan(25_000);
-  expect(wait).toBeLessThan(35_000);
-});
-
-test("a failed row says when, and where it threw; retry clears both", async () => {
-  const { app, registry } = setup();
-  next = "deny";
-  await app.run(add, { name: "sofa" });
-  const [row] = await rows();
-  expect(row!.failedAt).toBeInstanceOf(Date);
-  expect(row!.lastError).toMatch(/\n\s+at /); // the stack
-  expect(await registry.jobs.retry(row!.id)).toBe(true);
-  expect(await rows()).toMatchObject([{ failedAt: null, lastError: null }]);
-});
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 

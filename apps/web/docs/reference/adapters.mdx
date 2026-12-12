@@ -7,12 +7,12 @@ Database adapters supply transactions. Jobs adapters control delivery.
 
 {/* source: packages/logic-sdk/src/adapters/, packages/logic-sdk/src/core/in-process.ts */}
 
-| Adapter | Storage | Retries | Delay | `key` | `unique` and `replace` | Deduplicates ticks |
-|---|---|---|---|---|---|---|
-| `inProcess()` | Memory | No | No | Local | Same-commit `unique` | No |
-| `databaseQueue()` | Postgres or SQLite | Yes | Yes | Yes | Yes | Yes |
-| `cloudflareQueue()` | Queue after handoff | Redelivery | 24 hours | No | No | No |
-| `outbox(queue)` | Postgres or SQLite | Yes | Yes | Yes | Yes | Yes |
+| Adapter | Storage | Retries | Delay | `key` | `unique` and `replace` | Deduplicates ticks | Workflows |
+|---|---|---|---|---|---|---|---|
+| `inProcess()` | Memory | No | No | Local | Same-commit `unique` | No | No |
+| `databaseQueue()` | Postgres or SQLite | Yes | Yes | Yes | Yes | Yes | Yes |
+| `cloudflareQueue()` | Queue after handoff | Redelivery | 24 hours | No | No | No | No |
+| `outbox(queue)` | Postgres or SQLite | Yes | Yes | Yes | Yes | Yes | Yes |
 
 ## In-process
 
@@ -47,7 +47,7 @@ const registry = createRegistry({
 - **Drivers.** Use Drizzle 1.0 with interactive transactions. Examples include node-postgres, postgres.js, PGlite, Neon over WebSocket, and Hyperdrive.
 - **Types.** Use `DrizzleDb<typeof db>`. Helpers take `DrizzleReader<DrizzleTx<typeof db>>` or `DrizzleTx<typeof db>`, which omits `transaction`.
 - **Retries.** See [Transaction retries](/docs/concepts/transactions#lost-races-are-retried).
-- **Migrations.** Include `jobsTable` for jobs and `cronRunsTable` for crons. Share the jobs table only among instances with the same modules.
+- **Migrations.** Include `jobsTable` for jobs and `cronRunsTable` for crons. Share the jobs table only among workers with the same modules.
 
 ## Drizzle SQLite
 
@@ -68,7 +68,7 @@ const registry = createRegistry({
 - **Connections.** Create one adapter per process. The adapter keeps a reader and opens each transaction separately. Configure foreign keys in `open`.
 - **Writes.** The adapter uses WAL, `BEGIN IMMEDIATE`, and a five-second lock wait. Use a mutation or a separate connection for script writes.
 - **Rollback.** If `RAISE(ROLLBACK)` ends the transaction, further writes can commit outside it. Let the error escape.
-- **Types and tables.** Use `DrizzleDb<ReturnType<typeof open>>`. Import both tables from `logic-sdk/drizzle/sqlite`.
+- **Types and tables.** Use `DrizzleDb<ReturnType<typeof open>>`. Import the tables from `logic-sdk/drizzle/sqlite`.
 
 ## Other database adapters
 
@@ -118,7 +118,15 @@ const jobs = { adapter: outbox(cloudflareQueue(env.JOBS)), scope: { store, load 
 
 - **Tables.** Use the database queue migrations. The outbox keeps failed rows and rejects an additional failed store.
 - **Signals.** The outbox signals each job or each key per commit. The consumer signals continuation after a minute and reschedules retries within the queue's delay limit.
-- **Recovery.** Sweep regularly. The outbox and inline database queue leave a 30-second window for initial delivery before sweeps take over.
+- **Recovery.** Sweep regularly. Ordinary jobs get 30 seconds for initial delivery. Due runs can be claimed immediately.
+
+## Workflows
+
+Workflows require a SQL database with interactive transactions, `jobs.scope.load`, and a jobs adapter with the `workflows` capability. Both `databaseQueue()` and `outbox(queue)` declare it.
+
+- **Drizzle.** Add `workflowRunsTable`, `workflowStepsTable`, and `workflowInboxTable` to your migrations. Import them from `logic-sdk/drizzle/pg` or `logic-sdk/drizzle/sqlite`.
+- **SQL.** Apply `workflowsSchema` from `logic-sdk/postgres` or `logic-sdk/sqlite` in addition to `jobsSchema`.
+- **Cloudflare.** The registry refuses `cloudflareQueue()` alone when it has workflows. Use `outbox(cloudflareQueue(env.JOBS))`.
 
 ## Stored adapter options
 

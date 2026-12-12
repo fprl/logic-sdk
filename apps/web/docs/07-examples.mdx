@@ -5,12 +5,18 @@ description: Run the shop and bookings apps from the repository.
 
 The repository contains two apps that use Logic SDK and Postgres.
 
+Install the dependencies from the repository root. Build the SDK and CLI.
+
+```bash
+bun install
+bun run build
+```
+
 ## 1. Run the shop
 
 From the repository root, run these commands. Starting the database needs Docker.
 
 ```bash
-bun install
 cd examples/shop
 bun run db
 bun run db:migrate
@@ -45,11 +51,13 @@ The Hono server serves HTTP and oRPC at `http://localhost:3000`.
 
 - **Modules.** The app has `properties`, `availability`, `pricing`, `enquiries`, `bookings`, and `tasks`.
 - **Payments.** The checkout action refunds the charge if confirmation fails.
+- **Workflow.** `bookings.awaitPayment` sleeps for 12 hours before it requests a reminder. It waits up to 12 more hours before it releases unpaid dates.
 - **Events.** A listener emails guests in their locale after commit.
 - **Concurrent bookings.** An advisory lock and a Postgres exclusion constraint prevent overlapping holds.
-- **Tests.** `bun run test` uses PGlite. `bun run test:pg` uses Docker Postgres and tests concurrent confirmations.
+- **Tests.** `bun run test` uses PGlite. `bun run test:pg` uses Docker Postgres and tests concurrent requests.
 
 ## See also
 
+- [Workflows](/docs/concepts/workflows)
 - [Transactions](/docs/concepts/transactions)
 - [Frameworks](/docs/guides/frameworks)

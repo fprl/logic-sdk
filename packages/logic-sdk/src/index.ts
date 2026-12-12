@@ -34,6 +34,7 @@ export type {
   Frozen,
   Input,
   Job,
+  StoredJob,
   JobOutcome,
   JobsAdapter,
   JobScope,
@@ -71,8 +72,18 @@ export type {
   SqlDatabase,
   SweepOptions,
   SweepResult,
+  RegisteredWorkflow,
+  ResumeResult,
+  WorkflowCtx,
+  WorkflowDef,
+  WorkflowFailure,
+  WorkflowJob,
+  WorkflowRun,
+  Workflows,
+  WorkflowRunStatus,
 } from "./core/types.ts";
 export { AppError, isAppError, unauthenticated, type ErrorKind } from "./core/errors.ts";
 export { inProcess } from "./core/in-process.ts";
 export { defaultBackoff, storedUniqueKey } from "./core/jobs.ts";
 export { describeModules, init } from "./core/registry.ts";
+export type { WorkflowCapability, WorkflowsSql } from "./core/workflows.ts";

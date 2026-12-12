@@ -3,12 +3,12 @@ title: Node workers
 description: Run due jobs and tick crons in a long-running Node or Bun process.
 ---
 
-`work(registry)` polls the jobs table and ticks crons on the minute.
+`work(registry)` runs due jobs and workflow turns. It ticks crons on the minute.
 
 <Steps>
 <Step title="Set up the database queue">
 
-Add the jobs table to your migrations. Add the cron runs table if you define crons.
+Add the jobs table to your migrations. Add the cron runs table if you define crons. Add the [workflow tables](/docs/reference/adapters#workflows) if you define workflows.
 
 ```ts
 import { databaseQueue, drizzleAdapter } from "logic-sdk/drizzle/pg";
@@ -40,6 +40,7 @@ process.on("SIGTERM", async () => {
 - **Slots.** `concurrency` defaults to 1. Give the pool `concurrency + 1` connections for job work and lease renewal.
 - **Polling.** An idle slot waits `pollEvery` seconds, default 2. A local commit wakes it. When a sweep throws, the slot doubles the wait, up to 30 seconds, and calls the worker's `onError`.
 - **Queues.** List `queues` in priority order to dedicate a process to selected queues. Omit the list to run all queues.
+- **Workflows.** Keep a worker on the `"default"` queue. A start, resume, or retry can wake the worker. The sweep advances sleeps, wait deadlines, and retries. It also recovers lost wakes and expired leases.
 - **Ticks.** The worker starts them every minute. It reports and skips the next minute when ten ticks remain in progress.
 - **Shutdown.** `stop()` waits for running jobs and ticks. Its default timeout is 30 seconds.
 
@@ -58,3 +59,4 @@ With the default `runIn` and no local worker, the request runs due-now jobs or h
 - [Adapters](/docs/reference/adapters)
 - [Jobs](/docs/concepts/jobs)
 - [Crons](/docs/concepts/crons)
+- [Workflows](/docs/concepts/workflows)

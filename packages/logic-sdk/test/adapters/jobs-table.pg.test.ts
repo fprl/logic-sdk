@@ -9,7 +9,7 @@ import { init } from "../../src/index.ts";
 // PGlite runs one connection at a time, so only real Postgres can show two sweepers racing (CI sets DATABASE_URL).
 const url = process.env.DATABASE_URL ?? "";
 
-test.skipIf(!url)("sweepers on separate connections at once: every job runs exactly once", async () => {
+if (url) test("sweepers on separate connections at once: every job runs exactly once", async () => {
   // a schema of its own, so whatever database DATABASE_URL names keeps its own logic_jobs
   const schema = `logic_sdk_test_${crypto.randomUUID().replaceAll("-", "")}`;
   const admin = postgres(url, { max: 1, onnotice: () => {} });

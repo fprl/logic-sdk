@@ -1,0 +1,370 @@
+import type { StoredJob, WorkflowJob, WorkflowRunStatus } from "./types.ts";
+
+/**
+ * Dialect statements run through the registry's SQL handle. Journal JSON crosses the driver as text:
+ * SQL NULL is absence and the text "null" is JSON null. Time comparisons stay at database precision.
+ */
+export interface WorkflowsSql {
+  /** (cutoff): due runs in database order for the test clock, with exact at and the next whole millisecond. */
+  drainDue: string;
+  /** (workflow, runId, rawInput, scope, depth, now): return run_id only on insertion. */
+  insertRun: string;
+  /** (workflow, runId): public view columns, with JSON returned as encoded text. */
+  getRun: string;
+  /** (workflow, runId): lock the run and return its execution columns. */
+  lockRun: string;
+  /** (workflow, runId, receipt): lock only if running under this receipt. */
+  lockOwnedRun: string;
+  /** (cutoff): lock a candidate and return its identity and lossless available_at. */
+  lockDueRun: string;
+  /** (jobAvailableAt, runAvailableAt, jobCreatedAt, runCreatedAt): compare at stored database precision. */
+  compareDue: string;
+  /** (clockOverride): return a lossless timestamp sampled after locking. */
+  clock: string;
+  /** (now, availableAt, deadline): eligibility facts at database precision. */
+  clockFacts: string;
+  /** (now, seconds): derive a deadline or lease from that sample, returning null on overflow. */
+  addDelay: string;
+  /** (now, epochMilliseconds): an absolute sleep is due now if its requested time has passed. */
+  sleepAt: string;
+  /** (workflow, runId, receipt): owned input, scope, depth and creation time. */
+  loadReplay: string;
+  /** (workflow, runId): journal for replay. */
+  listSteps: string;
+  /** (workflow, runId): the unresolved action, if any, read under the run lock. */
+  inFlight: string;
+  /** (workflow, runId, step): current journal entry for reconciliation. */
+  getStep: string;
+  /** (receipt, now, leaseExpiry, workflow, runId): claim a selected and locked eligible run. */
+  claim: string;
+  /** (clockOverride, lease, workflow, runId, receipt): return whether the owned lease extended. */
+  extend: string;
+  /** Count entries under a run lock before admitting a new one. */
+  countSteps: string;
+  /** Insert if absent, with the current run fence (or a self-cancellation already authorized in this transaction). */
+  insertStep: string;
+  /** Guard on original kind, identity, status and attempts, including selective operator resets. Return the affected key. */
+  updateStep: string;
+  /** (availableAt, workflow, runId, receipt): publish a sleep and release ownership. */
+  parkSleep: string;
+  /** (wait, step, deadline, timed, workflow, runId, receipt): publish the open wait and release ownership. */
+  parkWait: string;
+  /** (availableAt, workflow, runId, waitStep): clear the answered wait and make its run due. */
+  settleWait: string;
+  /** (workflow, runId, receipt, output, clockOverride): finish the owned run and return run_id. */
+  complete: string;
+  /** (workflow, runId, receipt, failure, clockOverride): fail the owned run and return run_id. */
+  fail: string;
+  /** (failure, now, workflow, runId, receipt): fail after recording an outcome with the same clock sample. */
+  failAt: string;
+  /** (now, workflow, runId): reopen the failed run after any selected reset. */
+  retry: string;
+  /** (now, workflow, runId): cancel a locked waiting, running or failed run. */
+  cancel: string;
+  /** (workflow, runId, receipt, clockOverride): cancel the current mutation step's own run. */
+  cancelOwnRun: string;
+  /** (workflow, runId, wait, value): append at the next seq under the run lock. */
+  keep: string;
+  /** (workflow, runId, wait): find the lowest matching seq under the run lock. */
+  oldestInbox: string;
+  /** (workflow, runId, seq): delete exactly the selected inbox entry. */
+  deleteInboxValue: string;
+  /** (workflow, runId): delete all outstanding values in the cancellation or prune transaction. */
+  clearInbox: string;
+  /** (before): lock only eligible terminal runs. */
+  lockPrunable: string;
+  /** (workflow, runId): delete journal entries in the prune transaction. */
+  deleteSteps: string;
+  /** (workflow, runId, before): delete the locked terminal run after its dependents. */
+  prune: string;
+}
+
+export interface WorkflowCapability {
+  readonly statements: WorkflowsSql;
+  readonly lease: number;
+  readonly backoff: (attempt: number) => number;
+}
+
+/** The ordinary-job statements a registry uses for a shared slot. Each runs on the selection transaction. */
+export interface JobSweepSql {
+  /** `(grace, queue, cutoff)`: lock the oldest eligible job and return its id and lossless available and creation times. `''` means any queue. */
+  lockDue: string;
+  /** `(receipt, lease, grace, id)`: recheck the selected job and claim it, returning job JSON and attempts. */
+  claimLocked: string;
+}
+
+export interface WorkflowClaim {
+  workflow: string;
+  runId: string;
+  receipt: string;
+}
+
+export type SweepClaim =
+  | { kind: "job"; job: StoredJob; receipt: string; attempt: number }
+  | { kind: "workflow"; claim: WorkflowClaim };
+
+export interface WorkflowSweep {
+  /**
+   * Apply queue priority, compare the oldest eligible job and run at database precision, and commit just the
+   * winning claim. Use a deterministic tie-breaker and reselect on a lost candidate race. Null means no eligible
+   * item remains for this slot.
+   */
+  claimNext(
+    jobs: { statements: JobSweepSql; lease: number; grace: number },
+    queues?: readonly string[],
+  ): Promise<SweepClaim | null>;
+  /** Execute an already committed workflow claim and account for its outcome in this slot. */
+  run(claim: WorkflowClaim): Promise<"done" | "failed" | "retrying">;
+}
+
+export const workflowWake = (workflow: string, runId: string): WorkflowJob =>
+  ({ kind: "workflow", id: crypto.randomUUID(), workflow, runId, queue: "default", attempts: 1 });
+
+/* oxlint-disable unicorn/no-thenable -- Lifecycle branches store a decision in then. */
+type Branch<F, D> = { when: (facts: F) => boolean; then: D };
+type Cell<F, D> = readonly [...Branch<F, D>[], { otherwise: D }];
+type Table<F, D extends { [K in keyof F]: unknown }> = { [K in keyof F]: Cell<F[K], D[K]> };
+
+type RunFacts = {
+  claim: { scheduled: boolean; due: boolean; wait: "none" | "expired" | "open" };
+  cancel: undefined;
+  resume: { matchesWait: boolean; timed: boolean; beforeDeadline: boolean };
+};
+type RunDecision = {
+  claim: false | "claim" | "expireAndClaim" | "invalid";
+  cancel: boolean;
+  resume: "resume" | "keep" | "finished";
+};
+type RunCells = Table<RunFacts, RunDecision>;
+
+const no = [{ otherwise: false }] as const;
+const cancel = [{ otherwise: true }] as const;
+const start: Cell<{ equalInput: boolean }, "existing" | "differentInput"> = [
+  { when: ({ equalInput }) => equalInput, then: "existing" },
+  { otherwise: "differentInput" },
+];
+const WORKFLOW_LIFECYCLE: Record<WorkflowRunStatus, RunCells> = {
+  waiting: {
+    claim: [
+      { when: ({ scheduled }) => !scheduled, then: false },
+      { when: ({ due }) => !due, then: false },
+      { when: ({ wait }) => wait === "expired", then: "expireAndClaim" },
+      { when: ({ wait }) => wait === "none", then: "claim" },
+      { otherwise: "invalid" },
+    ],
+    cancel,
+    resume: [
+      { when: ({ matchesWait, timed, beforeDeadline }) => matchesWait && (!timed || beforeDeadline), then: "resume" },
+      { otherwise: "keep" },
+    ],
+  },
+  running: {
+    claim: [{ when: ({ due }) => !due, then: false }, { otherwise: "claim" }],
+    cancel,
+    resume: [{ otherwise: "keep" }],
+  },
+  done: {
+    claim: no, cancel: no, resume: [{ otherwise: "finished" }],
+  },
+  failed: {
+    claim: no,
+    cancel,
+    resume: [{ otherwise: "keep" }],
+  },
+  cancelled: {
+    claim: no, cancel: no, resume: [{ otherwise: "finished" }],
+  },
+};
+
+type Settlement = { misuse: boolean; unresolvedAction: boolean };
+type SettlementFailure = "failMisuse" | "failUnknownOutcome";
+type SettlementFacts = {
+  parkSleep: Settlement & { eligible: boolean };
+  parkWait: Settlement & { eligible: boolean; matchingInbox: boolean };
+  complete: Settlement & { validOutput: boolean };
+};
+type SettlementDecision = {
+  parkSleep: SettlementFailure | "parkSleep" | "rejected";
+  parkWait: SettlementFailure | "parkWait" | "consume" | "rejected";
+  complete: SettlementFailure | "complete" | "failOutput";
+};
+
+const beforeSettlement = [
+  { when: ({ misuse }: Settlement) => misuse, then: "failMisuse" },
+  { when: ({ unresolvedAction }: Settlement) => unresolvedAction, then: "failUnknownOutcome" },
+] as const;
+const runSettlement: Table<SettlementFacts, SettlementDecision> = {
+  parkSleep: [
+    ...beforeSettlement,
+    { when: ({ eligible }) => eligible, then: "parkSleep" },
+    { otherwise: "rejected" },
+  ],
+  parkWait: [
+    ...beforeSettlement,
+    { when: ({ eligible }) => !eligible, then: "rejected" },
+    { when: ({ matchingInbox }) => matchingInbox, then: "consume" },
+    { otherwise: "parkWait" },
+  ],
+  complete: [
+    ...beforeSettlement,
+    { when: ({ validOutput }) => !validOutput, then: "failOutput" },
+    { otherwise: "complete" },
+  ],
+};
+
+export function decideSettlement<K extends keyof SettlementFacts>(operation: K, facts: SettlementFacts[K]) {
+  return decide<SettlementFacts[K], SettlementDecision[K]>(runSettlement[operation], facts);
+}
+
+export type StepKind = "query" | "mutation" | "action" | "sleep" | "wait";
+export type StepStatus = "open" | "in_flight" | "retry" | "done" | "error";
+type StepSource = StepStatus | "absent";
+type Replay = { matches: boolean; blockedByUnresolved: boolean; hasRoom: boolean };
+type Reservation = { matches: boolean; hasBudget: boolean; inherited: boolean; hasRoom: boolean };
+type Outcome = { expected: boolean };
+type StepFacts = {
+  registerTimer: { hasRoom: boolean };
+  reserveAction: Reservation;
+  success: Outcome;
+  terminalError: Outcome;
+  backoff: Outcome;
+  replay: Replay;
+  operatorReset: { selected: boolean };
+};
+type StepDecision = {
+  registerTimer: "registerSleep" | "registerWait" | "limit";
+  reserveAction: "admit" | "readmit" | "recoverReservation" | "limit";
+  success: "recordSuccess" | "settleActionSuccess";
+  terminalError: "recordError" | "settleActionError";
+  backoff: "recordRetry" | "settleActionRetry";
+  replay: "dispatch" | "reserve" | "recover" | "return" | "throw" | "register" | "diverged" | "unknownOutcome" | "limit";
+  operatorReset: "keep" | "resetError" | "resetUnresolved";
+};
+type StepCells = Table<StepFacts, { [K in keyof StepDecision]: StepDecision[K] | "invalid" | "rejected" }>;
+
+const reject = [{ otherwise: "rejected" }] as const;
+const keep = [{ otherwise: "keep" }] as const;
+const invalid = [{ otherwise: "invalid" }] as const;
+const noWrites = { registerTimer: reject, reserveAction: reject, success: reject, terminalError: reject, backoff: reject };
+const invalidEntry = {
+  registerTimer: invalid, reserveAction: invalid, success: invalid, terminalError: invalid, backoff: invalid,
+  replay: invalid, operatorReset: invalid,
+};
+const replayNew = [
+  { when: ({ blockedByUnresolved }: Replay) => blockedByUnresolved, then: "unknownOutcome" },
+  { when: ({ matches }: Replay) => !matches, then: "diverged" },
+] as const;
+const replayAbsent = [...replayNew, { when: ({ hasRoom }: Replay) => !hasRoom, then: "limit" }] as const;
+const replaySettled = { when: ({ matches }: Replay) => !matches, then: "diverged" } as const;
+const expectedWrite = ({ expected }: Outcome) => expected;
+const canReserve = ({ matches, hasBudget }: Reservation) => matches && hasBudget;
+
+const functionEntry: StepCells = {
+  ...noWrites,
+  success: [{ when: expectedWrite, then: "recordSuccess" }, { otherwise: "rejected" }],
+  terminalError: [{ when: expectedWrite, then: "recordError" }, { otherwise: "rejected" }],
+  backoff: [{ when: expectedWrite, then: "recordRetry" }, { otherwise: "rejected" }],
+  replay: [...replayNew, { otherwise: "dispatch" }],
+  operatorReset: keep,
+};
+const terminalError: StepCells = {
+  ...noWrites,
+  replay: [replaySettled, { otherwise: "throw" }],
+  operatorReset: [{ when: ({ selected }) => selected, then: "resetError" }, { otherwise: "keep" }],
+};
+const done: StepCells = { ...noWrites, replay: [replaySettled, { otherwise: "return" }], operatorReset: keep };
+const functionSteps = {
+  absent: { ...functionEntry, replay: [...replayAbsent, { otherwise: "dispatch" }] },
+  open: invalidEntry,
+  in_flight: invalidEntry,
+  retry: functionEntry,
+  error: terminalError,
+  done,
+} satisfies Record<StepSource, StepCells>;
+
+const WORKFLOW_STEP_LIFECYCLE: Record<StepKind, Record<StepSource, StepCells>> = {
+  query: functionSteps,
+  mutation: functionSteps,
+  action: {
+    absent: {
+      ...noWrites,
+      reserveAction: [
+        { when: ({ hasRoom }) => !hasRoom, then: "limit" },
+        { when: canReserve, then: "admit" },
+        { otherwise: "rejected" },
+      ],
+      replay: [...replayAbsent, { otherwise: "reserve" }],
+      operatorReset: keep,
+    },
+    open: invalidEntry,
+    in_flight: {
+      ...noWrites,
+      reserveAction: [
+        { when: (facts) => facts.inherited && canReserve(facts), then: "recoverReservation" },
+        { otherwise: "rejected" },
+      ],
+      success: [{ when: expectedWrite, then: "settleActionSuccess" }, { otherwise: "rejected" }],
+      terminalError: [{ when: expectedWrite, then: "settleActionError" }, { otherwise: "rejected" }],
+      backoff: [{ when: expectedWrite, then: "settleActionRetry" }, { otherwise: "rejected" }],
+      replay: [
+        { when: ({ matches }) => !matches, then: "unknownOutcome" },
+        { otherwise: "recover" },
+      ],
+      operatorReset: [{ when: ({ selected }) => selected, then: "resetUnresolved" }, { otherwise: "keep" }],
+    },
+    retry: {
+      ...noWrites,
+      reserveAction: [{ when: canReserve, then: "readmit" }, { otherwise: "rejected" }],
+      replay: [...replayNew, { otherwise: "reserve" }],
+      operatorReset: keep,
+    },
+    error: terminalError,
+    done,
+  },
+  sleep: {
+    absent: {
+      ...noWrites,
+      registerTimer: [{ when: ({ hasRoom }) => hasRoom, then: "registerSleep" }, { otherwise: "limit" }],
+      replay: [...replayAbsent, { otherwise: "register" }],
+      operatorReset: keep,
+    },
+    open: invalidEntry, in_flight: invalidEntry, retry: invalidEntry, error: invalidEntry, done,
+  },
+  wait: {
+    absent: {
+      ...noWrites,
+      registerTimer: [{ when: ({ hasRoom }) => hasRoom, then: "registerWait" }, { otherwise: "limit" }],
+      replay: [...replayAbsent, { otherwise: "register" }],
+      operatorReset: keep,
+    },
+    open: {
+      ...noWrites,
+      replay: invalid,
+      operatorReset: keep,
+    },
+    in_flight: invalidEntry, retry: invalidEntry, error: invalidEntry, done,
+  },
+};
+
+function decide<F, D>(cell: Cell<F, D>, facts: F): D {
+  for (const branch of cell) {
+    if ("when" in branch && branch.when(facts)) return branch.then;
+  }
+  return (cell.at(-1) as { otherwise: D }).otherwise;
+}
+
+export function decideStart(equalInput: boolean) {
+  return decide(start, { equalInput });
+}
+
+export function decideRun<K extends keyof RunFacts>(source: WorkflowRunStatus, operation: K, facts: RunFacts[K]) {
+  const decision = decide<RunFacts[K], RunDecision[K]>(WORKFLOW_LIFECYCLE[source][operation], facts);
+  if (decision === "invalid") throw new Error(`[logic-sdk] invalid workflow run state for ${operation}: ${source}`);
+  return decision;
+}
+
+export function decideStep<K extends keyof StepFacts>(kind: StepKind, source: StepSource, operation: K, facts: StepFacts[K]) {
+  const decision = decide<StepFacts[K], StepDecision[K] | "invalid" | "rejected">(WORKFLOW_STEP_LIFECYCLE[kind][source][operation], facts);
+  if (decision === "invalid") throw new Error(`[logic-sdk] invalid workflow journal state: ${kind}/${source}`);
+  return decision;
+}

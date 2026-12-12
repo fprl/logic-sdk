@@ -33,17 +33,8 @@ function fake(options: { tickTakes?: number; jobs?: number } = {}) {
   return { registry, ticked, claims: () => claims };
 }
 
-test("ticks on every minute, on the minute", () => {
+test("ticks run on the minute even while an earlier tick is still running", () => {
   jest.useFakeTimers({ now: new Date("2026-11-23T09:00:20Z") });
-  const { registry, ticked } = fake();
-  const stop = work(registry);
-  jest.advanceTimersByTime(3 * 60_000);
-  expect(ticked).toEqual(["09:01", "09:02", "09:03"]);
-  void stop();
-});
-
-test("a slow tick never holds back the next", () => {
-  jest.useFakeTimers({ now: new Date("2026-11-23T09:00:00Z") });
   const { registry, ticked } = fake({ tickTakes: 5 * 60_000 });
   const stop = work(registry);
   jest.advanceTimersByTime(4 * 60_000);
@@ -90,16 +81,25 @@ test("while claims throw (the database is down), each is reported and the slot w
       },
     },
   };
-  const stop = work(registry, { pollEvery: 2, onError: (e) => errors.push(e) });
-  for (let i = 0; i < 6; i++) {
+  const quiet = console.error;
+  console.error = () => {};
+  const stop = work(registry, { pollEvery: 2, onError: (error) => {
+    errors.push(error);
+    throw new Error("pager down");
+  } });
+  try {
+    for (let i = 0; i < 6; i++) {
+      await flush();
+      jest.advanceTimersByTime(30_000);
+    }
     await flush();
-    jest.advanceTimersByTime(30_000);
+    const waits = at.slice(1).map((t, i) => (t - at[i]!) / 1000);
+    expect(waits.slice(0, 5)).toEqual([4, 8, 16, 30, 30]);
+    expect(errors).toHaveLength(at.length);
+  } finally {
+    console.error = quiet;
+    await stop();
   }
-  await flush();
-  const waits = at.slice(1).map((t, i) => (t - at[i]!) / 1000);
-  expect(waits.slice(0, 5)).toEqual([4, 8, 16, 30, 30]);
-  expect(errors).toHaveLength(at.length);
-  await stop();
 });
 
 test("stop() takes no new jobs, and resolves once the running ones finish", async () => {
@@ -128,6 +128,43 @@ test("stop() takes no new jobs, and resolves once the running ones finish", asyn
   expect([stopped, claims]).toEqual([true, 2]);
 });
 
+test("a wake during an empty sweep skips the poll delay", async () => {
+  jest.useFakeTimers();
+  const first = Promise.withResolvers<typeof none>();
+  let wake!: (count: number) => void;
+  let claims = 0;
+  const stop = work({ jobs: {
+    attach(worker) {
+      wake = worker.wake;
+      return () => {};
+    },
+    tick: async () => [],
+    async sweep() {
+      return ++claims === 1 ? first.promise : none;
+    },
+  } }, { pollEvery: 60 });
+  try {
+    wake(1);
+    first.resolve(none);
+    await flush();
+    expect(claims).toBe(2);
+  } finally {
+    await stop();
+  }
+});
+
+test("stop() finishes when an in-flight sweep returns no work", async () => {
+  jest.useFakeTimers();
+  const sweeping = Promise.withResolvers<typeof none>();
+  const stop = work({ jobs: { attach: () => () => {}, tick: async () => [], sweep: () => sweeping.promise } }, { pollEvery: 60 });
+  let stopped = false;
+  const stopping = stop().then(() => { stopped = true; });
+  sweeping.resolve(none);
+  await flush();
+  expect(stopped).toBe(true);
+  await stopping;
+});
+
 test("stop() gives up on stuck work after its timeout, so a shutdown can't hang", async () => {
   jest.useFakeTimers({ now: new Date("2026-11-23T09:00:00Z") });
   const registry = { jobs: { attach: () => () => {}, tick: async () => [], sweep: () => new Promise<typeof none>(() => {}) } }; // a job that never returns
@@ -140,31 +177,6 @@ test("stop() gives up on stuck work after its timeout, so a shutdown can't hang"
   jest.advanceTimersByTime(1);
   await stopping;
   expect(stopped).toBe(true);
-});
-
-test("an onError that throws doesn't stop the loops", async () => {
-  jest.useFakeTimers({ now: new Date("2026-11-23T09:00:00Z") });
-  let claims = 0;
-  const registry = {
-    jobs: {
-      attach: () => () => {},
-      tick: async () => [],
-      sweep: async () => {
-        claims++;
-        throw new Error("db down");
-      },
-    },
-  };
-  const quiet = console.error;
-  console.error = () => {};
-  const stop = work(registry, { pollEvery: 1, onError: () => { throw new Error("pager down"); } });
-  for (let i = 0; i < 3; i++) {
-    await flush();
-    jest.advanceTimersByTime(30_000);
-  }
-  console.error = quiet;
-  expect(claims).toBeGreaterThanOrEqual(3);
-  await stop();
 });
 
 test("ticks stuck on an unreachable database don't pile up: past ten, a minute is skipped and reported", () => {

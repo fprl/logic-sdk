@@ -1,3 +1,4 @@
+import type { WorkflowClaim, WorkflowSweep } from "./workflows.ts";
 import { AppError, CaughtNestedFailure, describeIssues, StalePayload } from "./errors.ts";
 import { isDue, parseSchedule } from "./schedule.ts";
 import type {
@@ -27,17 +28,48 @@ import type {
   RunJobOptions,
   Runner,
   ScopeMatch,
+  WorkflowJob,
+  WorkflowFailure,
 } from "./types.ts";
 
 export const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
 
 /**
+ * Plain data, what survives JSON: plain objects, arrays, strings, finite numbers, booleans, null (undefined is dropped).
+ * Anything else (a Date, a Map, a class instance, a function, a cycle) is rejected with its path.
+ */
+export function assertPlain(value: unknown, what: string, hint: string, allowUndefined = true): void {
+  const seen = new Set<object>();
+  const check = (v: unknown, path: string): void => {
+    const fail = (found: string): never => {
+      throw new Error(`[logic-sdk] ${what} isn't plain data${path ? ` at ${path}` : ""}: ${found}. ${hint}.`);
+    };
+    if (v === null || typeof v === "string" || typeof v === "boolean") return;
+    if (v === undefined && allowUndefined) return;
+    if (typeof v === "number") {
+      if (!Number.isFinite(v)) fail(String(v));
+      return;
+    }
+    if (typeof v !== "object") return fail(`a ${typeof v}`);
+    if (seen.has(v)) fail("a circular reference");
+    seen.add(v);
+    if (Array.isArray(v)) v.forEach((item, i) => check(item, `${path}[${i}]`));
+    else {
+      if (!isPlainObject(v)) fail(`a ${v.constructor?.name ?? "class instance"}`);
+      for (const [k, item] of Object.entries(v)) check(item, path ? `${path}.${k}` : k);
+    }
+    seen.delete(v);
+  };
+  check(value, "");
+}
+
+/**
  * JSON with object keys sorted, so `{ a, b }` and `{ b, a }` are one input, like TanStack Query's `hashKey`. Undefined
  * properties drop out, as in JSON; array order counts. The input as passed, before its schema runs (defaults aren't
  * applied), so a schema change doesn't move what's waiting.
  */
-const canonical = (value: unknown): string =>
+export const canonical = (value: unknown): string =>
   JSON.stringify(value, (_, v) => (isPlainObject(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v)) ?? "";
 
 /**
@@ -128,7 +160,7 @@ export const deliveryOf = (l: RegisteredListener, e: Envelope): Delivery => ({
  * Undefined when it declares none (its jobs run as the scope that emitted). A throw is a bug in the app: it fails the
  * mutation, naming the listener, as `key` does.
  */
-export function declaredScopeOf(l: RegisteredListener, event: string, payload: unknown, stored: (scope: object, what: string) => object): object | undefined {
+function declaredScopeOf(l: RegisteredListener, event: string, payload: unknown, stored: (scope: object, what: string) => object): object | undefined {
   const of = l.listener.scope;
   if (!of) return undefined;
   let scope: object;
@@ -162,7 +194,7 @@ async function stopAfter<T>(work: Promise<T>, seconds: number, stop: AbortContro
 }
 
 /** What running jobs needs from the registry: its definitions, and how it runs a function or a listener's handler. */
-export interface JobsDeps {
+interface JobsDeps {
   listeners: readonly RegisteredListener[];
   crons: readonly RegisteredCron[];
   functions: readonly RegisteredFn[];
@@ -174,6 +206,8 @@ export interface JobsDeps {
   storedScope(scope: object, what: string): object;
   /** `jobs.failed`: where failed jobs are kept when the adapter keeps none. */
   failedStore: FailedJobs | undefined;
+  claimNext?: WorkflowSweep["claimNext"];
+  runWorkflow(job: WorkflowJob | WorkflowClaim, queued?: Job[]): Promise<WorkflowFailure | "retrying" | undefined>;
   maxEventDepth: number;
   /** `jobs.queues`: the queues besides `"default"`. */
   queues: readonly string[];
@@ -316,16 +350,11 @@ export function makeJobs(deps: JobsDeps) {
     return [...deliveries, ...calls.filter(fits)];
   }
 
-  /** An adapter that couldn't take a commit's jobs: each one may be lost, so each is reported. */
-  const reportEach = (error: unknown, jobs: Job[]) => {
-    for (const job of jobs) report(error, { source: "(jobs adapter)", job });
-  };
-
   /** What `onError` hears about a job. */
   const infoOf = (job: Job, attempt?: number): FailureInfo =>
     job.kind === "delivery"
       ? { source: job.listener, job, attempt }
-      : { source: job.kind === "cron" ? job.cron : job.fn, job, attempt };
+      : { source: job.kind === "cron" ? job.cron : job.kind === "workflow" ? job.workflow : job.fn, job, attempt };
 
   /** Who a stored job runs as: `jobs.scope.load` rebuilds it; null means discard it (reported). */
   async function scopeOf(job: Job, stored: object, attempt: number): Promise<object | null> {
@@ -336,12 +365,35 @@ export function makeJobs(deps: JobsDeps) {
     return loaded;
   }
 
+  async function workflowOutcome(job: WorkflowJob | WorkflowClaim, queued?: Job[]): Promise<"done" | "failed" | "retrying"> {
+    const { workflow, runId } = job;
+    const info = { ...("receipt" in job ? { source: workflow } : infoOf(job)), workflow, runId };
+    try {
+      const failure = await deps.runWorkflow(job, queued);
+      if (failure === "retrying") {
+        report(new Error(`[logic-sdk] ${workflow} isn't a registered workflow (renamed, removed or not deployed here yet?), so run ${runId} can't run.`), { ...info, outcome: "retry" });
+        return "retrying";
+      }
+      if (failure) {
+        report(new Error(failure.message), { ...info, outcome: "failed" });
+        return "failed";
+      }
+    } catch (error) {
+      report(error, info);
+    }
+    return "done";
+  }
+
   /**
    * Run one job: a listener's share of an event, a cron's run, or a scheduled call. Reports every failure; throws only when a retry might
    * help and there are tries left. `fail` keeps a job that failed for good. The jobs it queues land in `queued`, for
    * `deliver` to run once this one is settled; without it (`registry.jobs.run`, in a consumer) they're delivered at once.
    */
   async function runJob(job: Job, { attempt = 1, fail }: RunJobOptions = {}, queued?: Job[]): Promise<JobOutcome> {
+    if (job.kind === "workflow") {
+      await workflowOutcome(job, queued);
+      return "done";
+    }
     const info = infoOf(job, attempt);
     // read before narrowing: a job queued by another version can have a kind this one doesn't know
     const { id, kind }: { id: string; kind: string } = job;
@@ -454,8 +506,17 @@ export function makeJobs(deps: JobsDeps) {
   /** A runner whose jobs' own jobs are collected in `queued`. */
   const runnerInto = (queued: Job[]): Runner => ({
     // a job the adapter runs here and doesn't record itself (inProcess) is kept by the store, if there's one
-    run: (job, options) => runJob(job, { ...options, fail: options?.fail ?? (failedStore && ((error) => failedStore.fail(job, error))) }, queued),
+    run: async (job, options) => {
+      if (job.kind === "workflow") return runJob(job, options, queued);
+      return runJob(job, { ...options, fail: options?.fail ?? (failedStore && ((error) => failedStore.fail(job, error))) }, queued);
+    },
     report: (e, job, attempt) => report(e, infoOf(job, attempt)),
+    ...(deps.claimNext && {
+      workflowSweep: {
+        claimNext: deps.claimNext,
+        run: (claim) => workflowOutcome(claim, queued),
+      },
+    }),
   });
 
   /**
@@ -466,7 +527,9 @@ export function makeJobs(deps: JobsDeps) {
     while (jobs.length) {
       const batch = jobs;
       jobs = [];
-      await jobsAdapter.deliver(batch, runnerInto(jobs)).catch((e) => reportEach(e, batch));
+      await jobsAdapter.deliver(batch, runnerInto(jobs)).catch((error) => {
+        for (const job of batch) report(error, { source: "(jobs adapter)", job });
+      });
     }
   }
 
@@ -494,6 +557,7 @@ export function makeJobs(deps: JobsDeps) {
         await deliver(queued);
         return "done";
       }
+      if (job.kind === "workflow") return runJob(job, options);
       return runJob(job, { attempt: options?.attempt, fail: failedStore && ((error) => failedStore.fail(job, error)) });
     },
     async tick(at = now()) {

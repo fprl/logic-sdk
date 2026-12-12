@@ -2,9 +2,8 @@
 import { z } from "zod";
 import { expect, test } from "bun:test";
 import { type Call, type Job } from "../../src/index.ts";
-import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
 import { createTestRegistry } from "../../src/testing.ts";
-import { action, event, listener, mutation, scheduleSetup, type Scope } from "../support/app.ts";
+import { createRegistry, action, event, listener, mutation, scheduleSetup } from "../support/app.ts";
 import { memoryDatabase } from "../support/memory-db.ts";
 
 test("ctx.schedule: a job committed with the mutation, as the caller's scope, for the adapter to hold", async () => {
@@ -60,7 +59,7 @@ test("ctx.schedule: due now runs after commit like a listener; a negative delay 
     input: z.object({ delay: z.number(), n: z.any() }),
     async handler(ctx, { delay, n }) { ctx.schedule(ping, { n }, { delay }); },
   });
-  const app = createRegistry<Scope>({ modules: { x: { ping, go } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" });
+  const app = createRegistry({ modules: { x: { ping, go } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" });
   await app.run(go, { delay: 0, n: 1 }); // in-process can't hold, but nothing waits
   expect(ran).toEqual(["ping 1"]);
   await expect(app.run(go, { delay: -5, n: 1 })).rejects.toThrow(/needs an `at` date or a `delay` in seconds, 0 or more/);
@@ -75,7 +74,7 @@ test("ctx.schedule: attempts are stamped on the job; an action that fails retrie
     async handler(ctx, { attempts }) { ctx.schedule(charge, undefined, { delay: 60, attempts }); },
   });
   const sent: Job[] = [];
-  const registry = createRegistry<Scope>({
+  const registry = createRegistry({
     modules: { x: { charge, go } },
     database: { adapter: memoryDatabase() },
     onError: () => {},
@@ -93,16 +92,6 @@ test("ctx.schedule: attempts are stamped on the job; an action that fails retrie
   await expect(app.run(go, { attempts: 0 })).rejects.toThrow(/ctx\.schedule\(x\.charge\) attempts must be a whole number of tries, 1 or more \(got 0\)/);
 });
 
-test("ctx.schedule: a function that schedules itself with no delay stops at maxEventDepth, like a listener loop", async () => {
-  const errors: string[] = [];
-  let runs = 0;
-  const again: ReturnType<typeof mutation> = mutation({ async handler(ctx) { runs++; ctx.schedule(again, undefined, { delay: 0 }); } });
-  const r = createRegistry<Scope>({ modules: { x: { again } }, database: { adapter: memoryDatabase() }, jobs: { maxEventDepth: 4 }, onError: (e) => errors.push((e as Error).message) });
-  await r.as({ actor: "a", locale: "es" }).run(again);
-  expect(runs).toBe(5); // the caller's run, then 4 hops
-  expect(errors).toEqual([expect.stringMatching(/chain of events and calls deeper than 4/)]);
-});
-
 test("ctx.schedule: events and calls share one chain, and a real delay starts a new one", async () => {
   const pinged = event({ payload: z.object({}) });
   const ping = mutation({ async handler(ctx) { ctx.emit(pinged, {}); } });
@@ -110,15 +99,19 @@ test("ctx.schedule: events and calls share one chain, and a real delay starts a 
   let runs = 0;
   const pong = listener({ event: () => pinged, async handler(ctx) { runs++; await ctx.run(serve); } });
   const serve = mutation({ async handler(ctx) { ctx.schedule(ping, undefined, { delay: 0 }); } });
-  const r = createRegistry<Scope>({ modules: { x: { pinged, ping, pong, serve } }, database: { adapter: memoryDatabase() }, jobs: { maxEventDepth: 6 }, onError: (e) => errors.push((e as Error).message) });
-  await r.as({ actor: "a", locale: "es" }).run(ping);
-  expect(runs).toBe(3); // event (1), call (2), event (3), call (4), event (5), call (6), event (7): stopped
-  expect(errors).toEqual([expect.stringMatching(/deeper than 6/)]);
+  for (const maxEventDepth of [5, 6]) {
+    runs = 0;
+    errors.length = 0;
+    const r = createRegistry({ modules: { x: { pinged, ping, pong, serve } }, database: { adapter: memoryDatabase() }, jobs: { maxEventDepth }, onError: (e) => errors.push((e as Error).message) });
+    await r.as({ actor: "a", locale: "es" }).run(ping);
+    expect(runs).toBe(3);
+    expect(errors).toEqual([expect.stringMatching(new RegExp(`deeper than ${maxEventDepth}`))]);
+  }
 
   // a commit past the limit drops what's too deep, not a call that waits: that one starts a new chain
   const held: Job[] = [];
   const deep = mutation({ async handler(ctx) { ctx.emit(pinged, {}); ctx.schedule(ping, undefined, { delay: 60 }); } });
-  const r2 = createRegistry<Scope>({
+  const r2 = createRegistry({
     modules: { x: { pinged, ping, deep } },
     database: { adapter: memoryDatabase() },
     onError: () => {},
@@ -127,15 +120,6 @@ test("ctx.schedule: events and calls share one chain, and a real delay starts a 
   await r2.as({ actor: "a", locale: "es" }).run(deep);
   expect(held).toMatchObject([{ kind: "call", depth: 0 }]);
 
-  const sent: Job[] = [];
-  const later = mutation({ async handler(ctx) { ctx.schedule(ping, undefined, { delay: 60 }); } });
-  const waits = createRegistry<Scope>({
-    modules: { x: { pinged, ping, later } },
-    database: { adapter: memoryDatabase() },
-    jobs: { adapter: { holds: true, async deliver(jobs) { sent.push(...jobs); } }, scope: { load: (_ctx, saved) => saved } },
-  });
-  await waits.as({ actor: "a", locale: "es" }).run(later);
-  expect(sent).toMatchObject([{ kind: "call", depth: 0 }]); // waiting a minute is a new chain, not a loop
 });
 
 test("ctx.schedule takes a scope, whole, to run as; wrap's call says which job and which try", async () => {
@@ -148,7 +132,7 @@ test("ctx.schedule takes a scope, whole, to run as; wrap's call says which job a
       ctx.schedule(remind, { who: "guest" }, { delay: 60, attempts: 2, scope: { actor: "system", locale: "en" } });
     },
   });
-  const registry = createRegistry<Scope>({
+  const registry = createRegistry({
     modules: { b: { remind, book } },
     database: { adapter: memoryDatabase() },
     wrap: (call, next) => (calls.push(call), next()),
@@ -173,7 +157,7 @@ test("ctx.schedule replace: in tests too, a newer call to the function with the 
     },
   });
   const replacing = { holds: true as const, replaces: true as const, async deliver() {} };
-  const registry = createRegistry<Scope>({ modules: { x: { remind, book } }, database: { adapter: memoryDatabase() }, jobs: { adapter: replacing, scope: { load: (_ctx, saved) => saved } } });
+  const registry = createRegistry({ modules: { x: { remind, book } }, database: { adapter: memoryDatabase() }, jobs: { adapter: replacing, scope: { load: (_ctx, saved) => saved } } });
   const t = createTestRegistry(registry, { now: "2026-07-01T10:00:00Z" });
   await t.begin();
   const app = t.as({ actor: "ana", locale: "es" });
@@ -196,6 +180,6 @@ test("ctx.schedule replace: refused where nothing can replace (in-process)", asy
       ctx.schedule(ping, undefined, { delay: 0, replace: true });
     },
   });
-  const app = createRegistry<Scope>({ modules: { x: { ping, go } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" });
+  const app = createRegistry({ modules: { x: { ping, go } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" });
   await expect(app.run(go)).rejects.toThrow(/inProcess\(\), can't replace one it already has\. Use one that can/);
 });

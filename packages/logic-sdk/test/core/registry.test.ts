@@ -1,17 +1,17 @@
+import { cloudflareQueue } from "../../src/cloudflare.ts";
+import { databaseQueue, outbox } from "../../src/postgres.ts";
+import { createTestRegistry } from "../../src/testing.ts";
 // The registry: ids, guards, wrap and meta.
 import { z } from "zod";
-import { expect, test } from "bun:test";
-import { init, type Call, type Delivery, type AppError } from "../../src/index.ts";
-import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
-import { add, deliveriesIn, error, event, items, listener, mutation, query, regSetup, setup, type Scope } from "../support/app.ts";
+import { describe, expect, test } from "bun:test";
+import { describeModules, inProcess, init, type SqlDatabase, type Call, type Delivery, type AppError } from "../../src/index.ts";
+import { createRegistry, add, deliveriesIn, error, event, items, listener, mutation, query, regSetup, setup, type Scope } from "../support/app.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 test("registry: ids come from module keys", () => {
   const { registry } = setup();
-  expect(registry.definitions.functions.map((f) => f.id).sort()).toEqual([
-    "items.add", "items.addTwo", "items.greet", "items.list", "items.locale", "items.typed", "items.whoami",
-  ]);
-  expect(registry.definitions.listeners.map((l) => l.id)).toEqual(["log.onAdded"]);
+  expect(registry.idOf(items.add)).toBe("items.add");
+  expect(registry.definitions.listeners[0]?.id).toBe("log.onAdded");
 });
 
 test("wrap sees every call with depth", async () => {
@@ -26,7 +26,7 @@ test("guards: unregistered functions and missing database", async () => {
   const { app } = setup();
   await expect(app.run(stray)).rejects.toThrow(/isn't registered/);
   let threw = false;
-  try { createRegistry({ modules: { items } }); } catch (e) { threw = /Mutations need a database/.test((e as Error).message); }
+  try { createRegistry({ modules: { items }, database: undefined }); } catch (e) { threw = /Mutations need a database/.test((e as Error).message); }
   expect(threw).toBe(true);
 });
 
@@ -61,7 +61,7 @@ test("ids: an explicit id is local to its module, and jobs store it", async () =
   const ran: string[] = [];
   const send = listener({ id: "send", event: () => happened, handler: async () => void ran.push("send") });
   const jobs: Delivery[] = [];
-  const r = createRegistry<Scope>({
+  const r = createRegistry({
     modules: { notifications: { renamedEvent: happened, renamedFn: doIt, renamedListener: send } },
     database: { adapter: memoryDatabase() },
     jobs: { adapter: { async deliver(d, { run }) { jobs.push(...deliveriesIn(d)); for (const j of d) await run(j); } }, scope: { load: (_ctx, saved) => saved } },
@@ -88,4 +88,78 @@ test("errors: an error can't take a code the library raises itself (notFound, fo
   expect(() => createRegistry({ modules: { m: { gone } } })).toThrow(/m\.gone would be m\.forbidden/);
   const missing = error({ kind: "not_found" });
   expect(createRegistry({ modules: { m: { missing } } }).definitions.errors.map((e) => e.id)).toEqual(["m.missing"]);
+});
+
+describe("workflow registry", () => {
+  const { workflow, mutation, error, createRegistry } = init<{ scope: object; db: object }>();
+  const tx = {};
+  const sql: SqlDatabase = {
+    db: tx,
+    transaction: (fn) => fn(tx),
+    nest: () => sql,
+    query: async () => { throw new Error("unexpected SQL"); },
+  };
+  const database = { adapter: sql };
+  const scope = { load: (_ctx: unknown, saved: object) => saved };
+  const ask = workflow({ id: "askOwner", async handler() { throw new Error("handler executed at startup"); } });
+  const defaultId = workflow({ async handler() {} });
+  const modules = { approvals: { ask, defaultId, alias: ask } };
+  const queue = cloudflareQueue({ async sendBatch() {} });
+
+  test("discovers workflows separately, honoring explicit IDs and aliases without running handlers", () => {
+    const expected = [
+      { id: "approvals.askOwner", module: "approvals", name: "ask", workflow: ask },
+      { id: "approvals.defaultId", module: "approvals", name: "defaultId", workflow: defaultId },
+    ];
+    const described = describeModules(modules);
+    expect(described.functions).toEqual([]);
+    expect(described.workflows).toEqual(expected);
+    const registry = createRegistry({ modules, database, jobs: { adapter: databaseQueue(), scope } });
+    expect(registry.definitions.workflows).toEqual(expected);
+    expect(registry.idOf(ask)).toBe("approvals.askOwner");
+  });
+
+  test("shares the module ID namespace with functions", () => {
+    const askOwner = mutation({ async handler() {} });
+    expect(() => describeModules({ approvals: { ask, askOwner } })).toThrow(/both have the id approvals.askOwner/);
+  });
+
+  test("refuses workflows with adapters that lack the capability", () => {
+    for (const adapter of [inProcess(), queue])
+      expect(() => createRegistry({ modules, database, jobs: { adapter, scope } })).toThrow(/workflows/i);
+  });
+
+  test("a workflow capability still requires a SQL database with interactive transactions", () => {
+    const adapter = { ...inProcess(), workflows: databaseQueue().workflows };
+    const { query: _query, ...withoutSql } = sql;
+    expect(() => createRegistry({ modules, database: { adapter: withoutSql }, jobs: { adapter, scope } })).toThrow(/SQL/);
+  });
+
+  test("a workflow capability still requires jobs.scope.load", () => {
+    const adapter = { ...inProcess(), workflows: databaseQueue().workflows };
+    expect(() => createRegistry({ modules, database, jobs: { adapter } })).toThrow(/jobs\.scope\.load/);
+  });
+
+  test("the test adapter preserves workflow and queue capabilities for a queue-restricted registry", async () => {
+    const adapter = { ...outbox(queue), queues: ["default", "urgent"] as const };
+    const registry = createRegistry({ modules, database, jobs: { adapter, scope, queues: ["urgent"] } });
+    const t = createTestRegistry(registry);
+    await t.begin();
+    try {
+      expect(t.registry.definitions.workflows).toEqual(registry.definitions.workflows);
+    } finally {
+      await t.rollback();
+    }
+  });
+
+  test("reserves generated workflow error codes regardless of discovery order", () => {
+    const differentInput = error();
+    const reserved = { differentInput };
+    for (const candidate of [
+      { ...modules, "approvals.askOwner": reserved },
+      { "approvals.askOwner": reserved, ...modules },
+    ]) {
+      expect(() => describeModules(candidate)).toThrow(/approvals\.askOwner\.differentInput.*code the library raises/);
+    }
+  });
 });

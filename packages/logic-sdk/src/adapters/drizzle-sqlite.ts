@@ -1,6 +1,7 @@
 import { sql, type SQL } from "drizzle-orm";
-import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
-import type { Job, ReadWrite, SqlDatabase } from "../core/types.ts";
+import { index, integer, sqliteTable, primaryKey, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import type { StoredJob, ReadWrite, SqlDatabase, WorkflowFailure, WorkflowRunStatus } from "../core/types.ts";
+import type { StepKind, StepStatus } from "../core/workflows.ts";
 import { causes } from "../core/errors.ts";
 
 /** A Drizzle database on a synchronous SQLite driver: node:sqlite, bun:sqlite, better-sqlite3. */
@@ -199,7 +200,7 @@ export const jobsTable = sqliteTable(
   {
     /** The job id: `<listener id>@<event id>`, `<cron id>@<minute>`, or `<function id>@<uuid>`. */
     id: text("id").primaryKey(),
-    job: text("job", { mode: "json" }).$type<Job>().notNull(),
+    job: text("job", { mode: "json" }).$type<StoredJob>().notNull(),
     /** `failed`: out of attempts, or a rule said no. Retrying is your call (`registry.jobs.retry(id)`). */
     status: text("status").$type<"pending" | "failed">().notNull().default("pending"),
     /** Incremented when a runner claims it, so a crash still uses an attempt. */
@@ -239,3 +240,56 @@ export const cronRunsTable = sqliteTable("logic_cron_runs", {
   id: text("id").primaryKey(),
   ranAt: integer("ran_at", { mode: "timestamp_ms" }).notNull().default(now),
 }, (t) => [index("logic_cron_runs_ran_at").on(t.ranAt)]);
+
+const workflowTime = (name: string) => integer(name, { mode: "timestamp_ms" });
+const workflowJson = (name: string) => text(name, { mode: "json" });
+
+export const workflowRunsTable = sqliteTable("logic_workflow_runs", {
+  workflow: text("workflow").notNull(),
+  runId: text("run_id").notNull(),
+  status: text("status").$type<WorkflowRunStatus>().notNull(),
+  input: workflowJson("input").$type<unknown>(),
+  output: workflowJson("output").$type<unknown>(),
+  error: workflowJson("error").$type<WorkflowFailure>(),
+  scope: workflowJson("scope").$type<object>().notNull(),
+  depth: integer("depth").notNull(),
+  waitingFor: text("waiting_for"),
+  waitStep: text("wait_step"),
+  deadline: workflowTime("deadline"),
+  availableAt: workflowTime("available_at"),
+  receipt: text("receipt"),
+  claimedAt: workflowTime("claimed_at"),
+  createdAt: workflowTime("created_at").notNull(),
+  finishedAt: workflowTime("finished_at"),
+}, (t) => [
+  primaryKey({ columns: [t.workflow, t.runId] }),
+  index("logic_workflow_runs_due").on(t.availableAt, t.createdAt, t.workflow, t.runId)
+    .where(sql`status IN ('waiting', 'running') AND available_at IS NOT NULL`),
+]);
+
+export const workflowStepsTable = sqliteTable("logic_workflow_steps", {
+  workflow: text("workflow").notNull(),
+  runId: text("run_id").notNull(),
+  step: text("step").notNull(),
+  kind: text("kind").$type<StepKind>().notNull(),
+  fn: text("fn"),
+  wait: text("wait"),
+  inputHash: text("input_hash"),
+  status: text("status").$type<StepStatus>().notNull(),
+  attempts: integer("attempts").notNull(),
+  maxAttempts: integer("max_attempts").notNull(),
+  result: workflowJson("result").$type<unknown>(),
+  error: workflowJson("error").$type<unknown>(),
+  stepId: text("step_id"),
+  reservationReceipt: text("reservation_receipt"),
+  createdAt: workflowTime("created_at").notNull(),
+  finishedAt: workflowTime("finished_at"),
+}, (t) => [primaryKey({ columns: [t.workflow, t.runId, t.step] })]);
+
+export const workflowInboxTable = sqliteTable("logic_workflow_inbox", {
+  workflow: text("workflow").notNull(),
+  runId: text("run_id").notNull(),
+  seq: integer("seq").notNull(),
+  wait: text("wait").notNull(),
+  value: workflowJson("value").$type<object>().notNull(),
+}, (t) => [primaryKey({ columns: [t.workflow, t.runId, t.seq] })]);

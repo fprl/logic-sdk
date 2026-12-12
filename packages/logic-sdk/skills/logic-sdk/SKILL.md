@@ -86,6 +86,29 @@ export const cancel = mutation({
 18. **Work for later is `ctx.schedule(fn, input, { at } | { delay })`,** from a mutation only, so it commits with it (actions and listeners run a mutation that schedules). It returns nothing, and there's no cancel: your row is the truth. Cancelling a booking writes `status: "cancelled"`, and the function checks its reason when it runs, in the same transaction as its effect (`update ... where status = 'confirmed' and reminder_sent_at is null returning id`; nothing returned, so `return`). Like a cron's, it can run twice, mutations included, so make it idempotent (a unique key and `onConflictDoNothing()`). One try by default: add `attempts: 3` for an action that calls an API. When what it's for can change (a booking's dates), pass `replace: true`: a newer call to the same function with the same input replaces the waiting one, so it doesn't run twice. Keep the input to ids (`{ bookingId }`), so it names one thing. To run it as someone else, pass the whole scope: `{ at, scope: { kind: "system", job: "tasks.wake", actor: null, accountId } }`. It needs `jobs: { adapter: databaseQueue(), scope: { store, load } }` or an `outbox` (rule 16); tests read `t.jobs.scheduled` and run it with `t.jobs.drain({ until })`.
 19. **Failed jobs and run-now are for operators,** outside functions, in scripts and staff routes you guard with your own policy: `registry.jobs.failed({ source: "emails.send", scope: { accountId }, cursor })` (newest first; `scope` matches what `store` saved), then `retry(id)` or `forget(id)` each (`cloudflareQueue` alone keeps them in `jobs: { failed: failedJobs() }`); `registry.jobs.invoke(orders.sendDigest)` runs a cron now (`{ at }` for a missed minute). A user never retries a job: what they want again is a mutation that checks your row and emits again.
 
+## Workflows
+
+Use a workflow for ordered steps that must continue after a pause or restart. Use a listener for an independent response to an event. Use a cron for work on a schedule.
+
+1. Export `workflow({ input, waits, async handler(ctx, input) { ... } })` from the module.
+2. Export each query, mutation, or action that the workflow calls.
+3. Add the workflow tables from `logic-sdk/drizzle/pg` or `logic-sdk/drizzle/sqlite`.
+4. Use `databaseQueue()` or `outbox(cloudflareQueue(env.JOBS))` with `jobs.scope.load`.
+
+In a mutation, start with `ctx.start(awaitPayment, input, { runId })`. Use the same ID and input to reuse a run. Resume with `ctx.resume(awaitPayment, runId, { wait: "paid", value: { chargeId } })`. Cancel with `ctx.cancel(awaitPayment, runId)`. Guard each call with the app's policy and record rules.
+
+Each turn starts the handler from the first line. Replay uses recorded results and errors. Await each step before the next one.
+
+- **Live reads between steps.** Use a query step for data that can change. Use a step for time and random values.
+- **Effects outside steps.** Use `ctx.run(fn, input)` for work with effects. The SDK commits mutation writes and their journal entry in one transaction.
+- **Provider calls in mutations.** Use an action step. Give the provider the action's `ctx.stepId` as its idempotency key.
+
+Use `ctx.sleep({ delay: 60 })` to sleep for seconds. Use `ctx.sleep({ at })` for a date. Declare a schema for each wait in `waits`. Use `ctx.wait("paid", { timeout: 3600 })` to allow one hour. Check for `null` after a timed wait. An untimed wait returns the parsed value.
+
+Read the run with `registry.workflows.get(awaitPayment, runId)`. Guard operator calls with an app policy. Use `registry.workflows.retry(awaitPayment, runId)` only after you fix the cause of failure. Use `registry.workflows.cancel(awaitPayment, runId)` to end a run. Use `registry.workflows.prune({ before })` to remove old done and cancelled runs.
+
+Keep a worker on the `"default"` queue. Use `work(registry)` on Node or Bun. Use a Cron Trigger with `handleScheduled` on Workers. The sweep advances sleeps, wait deadlines, and retries. It also recovers lost wakes and expired leases.
+
 ## Tests
 
 ```ts
@@ -112,6 +135,7 @@ test("cancel frees the dates", async () => {
 - Use the real database. Don't mock modules. If you must simulate a failure elsewhere: `t.stub(availability.hold, async () => { throw … })`.
 - Services are the test's own, never the registry's: pass the ones it uses (`{ ...testServices, llm: () => model }` for a shared set). A service you didn't pass throws when touched, naming it.
 - A failing listener makes `run` throw in tests. `createTestRegistry(registry, { jobs: "manual" })` keeps jobs in `t.jobs.queued` to test one module alone; `t.jobs.drain()` runs them, `t.jobs.perform(listener, payload, { scope })` runs one (no `{ scope }` for a listener that declares its own).
+- Use `t.jobs.drain({ until })` to advance a workflow. Inspect the run with `t.registry.workflows.get(awaitPayment, runId)`. Use `t.stub(fn, impl)` to replace a step.
 - Test the deny path: another account's id is `not_found`, a caller who fails `authorize` or `can*` is `forbidden`.
 
 ## Done means

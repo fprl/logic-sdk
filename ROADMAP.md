@@ -117,9 +117,11 @@ What the 2026-11-26 audit against the layers (AGENTS.md, DESIGN.md) found, with 
    - **TanStack Intent-compatible:** add the `tanstack-intent` keyword and `metadata.library_version` (kept current by the release), so `intent install` and `npx skills experimental_sync` find it. About 560 npm packages carry the keyword, tRPC and trigger.dev among them; Prisma ships `skills/` in its tarball the same way, without it.
    - **A managed block in the app's AGENTS.md,** written by `logic-sdk init` (or `logic-sdk agents`), Next.js style (`next dev` writes `<!-- BEGIN:nextjs-agent-rules -->`): the rules in short, plus a pointer to `node_modules/logic-sdk/skills/logic-sdk/`. Vercel's evals (Jan 2026) scored an always-on AGENTS.md index at 100% against 53 to 79% for skills alone, which were never invoked in 56% of runs, so the rules stay always-on and the skill holds the depth.
 6. **CLI later:** `init` (logic.ts, registry.ts, lint config, the AGENTS.md block), `add module`.
+7. **Workflows (done).** Postgres and SQLite store durable steps, sleeps, and waits. The run row controls when a worker can claim it. See [Workflows](DESIGN.md#workflows-2026-12-11).
 
 ## Later
 
+- **Workflows, on a real need:** parallel steps, child workflows as a primitive, closure steps, continue-as-new, a remote executor (Cloudflare Workflows or Vercel), signed URLs, a partition column, wait-targeted resume, versions, `idempotency()`, an operator `list`, and a memory store.
 - **Inngest** as a jobs adapter: one Inngest function per listener, from `registry.definitions`. Not now (the owner, 2026-11-26).
 - **Scheduled calls: done.** `ctx.schedule(fn, input, { at } | { delay })` from mutations, through the jobs adapter, `replace: true` by function and input. No `cancel(id)`: the row is the truth (DESIGN.md, "Operators"). Later: the CLI showing who schedules whom.
 - **Operators: done.** `registry.jobs.failed()`, `forget(id)` and `invoke(cron)` next to `retry(id)`.

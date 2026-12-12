@@ -8,7 +8,7 @@ description: Run jobs with Cloudflare Queues and recover missed work with a Cron
 <Steps>
 <Step title="Keep jobs in the transaction">
 
-Migrate the jobs and cron runs tables. Use interactive Postgres transactions, for example through Hyperdrive. Build the registry per invocation.
+Migrate the jobs and cron runs tables. Add the [workflow tables](/docs/reference/adapters#workflows) if you define workflows. Use interactive Postgres transactions, for example through Hyperdrive. Build the registry per invocation.
 
 ```ts
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -54,7 +54,7 @@ In `app.fetch`, build the registry per request with `makeRegistry(env, ctx)` too
 
 `handleQueue` acknowledges completed messages and signals for missing rows. On a throw, exponential backoff overrides `retry_delay`.
 
-`handleScheduled` ticks at `controller.scheduledTime`, then sweeps. The outbox sweep takes rows at least 30 seconds past due.
+`handleScheduled` ticks at `controller.scheduledTime`, then sweeps. Ordinary outbox jobs are eligible 30 seconds after they are due. A workflow wake asks the queue consumer to claim the run. Due runs can also be claimed in the sweep. Keep a Cron Trigger to advance sleeps, wait deadlines, and retries. The sweep also recovers lost wakes and expired leases.
 
 </Step>
 <Step title="Configure Wrangler and check delivery">
@@ -93,3 +93,4 @@ Set `databaseQueue()` and keep `handleScheduled`. HTTP `waitUntil` gets 30 secon
 - [Adapters](/docs/reference/adapters)
 - [Crons](/docs/concepts/crons)
 - [Jobs](/docs/concepts/jobs)
+- [Workflows](/docs/concepts/workflows)

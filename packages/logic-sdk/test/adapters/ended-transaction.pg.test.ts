@@ -9,7 +9,7 @@ import { init } from "../../src/index.ts";
 
 const url = process.env.DATABASE_URL ?? "";
 
-test.skipIf(!url)("node-postgres: a late write from a finished mutation can't land in the next request's transaction", async () => {
+if (url) test("node-postgres: a late write from a finished mutation can't land in the next request's transaction", async () => {
   const pool = new pg.Pool({ connectionString: url, max: 1 }); // one connection: the next request gets the same one
   const db = drizzle({ client: pool });
   await db.execute(sql`drop table if exists ended_pg`);

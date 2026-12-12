@@ -9,7 +9,7 @@ import { init } from "../../src/index.ts";
 // PGlite runs one transaction at a time, so only real Postgres can deadlock (CI sets DATABASE_URL).
 const url = process.env.DATABASE_URL ?? "";
 
-test.skipIf(!url)("two mutations deadlock: the default runs the loser again, one try fails it", async () => {
+if (url) test("two mutations deadlock: the default runs the loser again, one try fails it", async () => {
   const client = postgres(url, { max: 4, onnotice: () => {} });
   const db = drizzle({ client });
   await db.execute(sql`create schema if not exists logic_deadlock`);

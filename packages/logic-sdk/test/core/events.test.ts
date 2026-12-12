@@ -2,9 +2,8 @@
 import { z } from "zod";
 import { expect, test } from "bun:test";
 import { type Envelope, type Job, type JobsAdapter } from "../../src/index.ts";
-import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
 import { createTestRegistry } from "../../src/testing.ts";
-import { add, deliveriesIn, event, items, listener, log, mutation, reg, regSetup, setup, stampedSeen, type Scope } from "../support/app.ts";
+import { createRegistry, add, deliveriesIn, event, items, listener, log, mutation, reg, regSetup, setup, stampedSeen, type Scope } from "../support/app.ts";
 import { memoryDatabase } from "../support/memory-db.ts";
 
 const unhandled: unknown[] = [];
@@ -12,13 +11,6 @@ const g = globalThis as any;
 if (g.process?.on) g.process.on("unhandledRejection", (e: unknown) => unhandled.push(e));
 else g.addEventListener?.("unhandledrejection", (ev: any) => { ev.preventDefault?.(); unhandled.push(ev.reason); });
 const tick = () => new Promise((r) => setTimeout(r, 20));
-
-test("mutation commits, then listeners run with the emitter's scope", async () => {
-  const { app, services, db } = setup();
-  expect(await app.run(items.add, { name: "x" })).toEqual({ name: "x" });
-  expect(db.store.rows.items).toEqual([{ name: "x" }]);
-  expect(services.log).toEqual(["added x (items.added, es)"]);
-});
 
 test("listener failure never fails the caller; goes to onError", async () => {
   const errors: string[] = [];
@@ -30,10 +22,23 @@ test("listener failure never fails the caller; goes to onError", async () => {
 
 test("waitUntil, set once on the registry: run returns after commit, listeners finish later", async () => {
   const later: Promise<unknown>[] = [];
-  const { app, services } = setup({ waitUntil: (p) => void later.push(p) });
-  await app.run(items.add, { name: "w" });
-  expect(later.length).toEqual(1);
-  await Promise.all(later);
+  const deliver = Promise.withResolvers<void>();
+  const { app, services, db } = setup({
+    waitUntil: (p) => void later.push(p),
+    wrap: async ({ kind }, next) => {
+      if (kind === "listener") await deliver.promise;
+      return next();
+    },
+  });
+  try {
+    expect(await app.run(items.add, { name: "w" })).toEqual({ name: "w" });
+    expect(db.store.rows.items).toEqual([{ name: "w" }]);
+    expect(services.log).toEqual([]);
+    expect(later).toHaveLength(1);
+  } finally {
+    deliver.resolve();
+    await Promise.all(later);
+  }
   expect(services.log).toEqual(["added w (items.added, es)"]);
 });
 
@@ -45,7 +50,7 @@ test("run options: events emitted by the callee carry its scope; the caller's ow
     },
   });
   const seen: Envelope[] = [];
-  const r = createRegistry<Scope>({
+  const r = createRegistry({
     modules: { items, log, x: { emits } },
     database: { adapter: memoryDatabase() },
     services: { log: [] },
@@ -91,7 +96,7 @@ test("emit takes plain JSON only, so what works in-process works through a queue
   const at = event({ payload: z.object({ at: z.any() }) });
   const emitDate = mutation({ handler: async (ctx) => ctx.emit(at, { at: new Date() }) });
   const emitString = mutation({ handler: async (ctx) => ctx.emit(at, { at: "2026-07-01T00:00:00Z" }) });
-  const r = createRegistry<Scope>({ modules: { x: { at, emitDate, emitString } }, database: { adapter: memoryDatabase() } });
+  const r = createRegistry({ modules: { x: { at, emitDate, emitString } }, database: { adapter: memoryDatabase() } });
   await expect(r.as({ actor: "a", locale: "es" }).run(emitDate)).rejects.toThrow(/x\.at payload isn't plain data at at: a Date/);
   await expect(r.as({ actor: "a", locale: "es", when: new Date() } as Scope).run(emitString)).rejects.toThrow(/scope emitting x\.at isn't plain data at when: a Date/);
   await r.as({ actor: "a", locale: "es" }).run(emitString);
@@ -100,19 +105,9 @@ test("emit takes plain JSON only, so what works in-process works through a queue
   const emitLoop = mutation({ handler: async (ctx) => ctx.emit(at, { at: loop }) });
   const shared = { a: 1 };
   const emitShared = mutation({ handler: async (ctx) => ctx.emit(at, { at: [shared, shared] }) }); // shared isn't circular
-  const r2 = createRegistry<Scope>({ modules: { x: { at, emitLoop, emitShared } }, database: { adapter: memoryDatabase() } });
+  const r2 = createRegistry({ modules: { x: { at, emitLoop, emitShared } }, database: { adapter: memoryDatabase() } });
   await expect(r2.as({ actor: "a", locale: "es" }).run(emitLoop)).rejects.toThrow(/at at\.self: a circular reference/);
   await r2.as({ actor: "a", locale: "es" }).run(emitShared);
-});
-
-test("listeners see the event without a scope: ctx.scope is the one they run as", async () => {
-  const happened = event({ payload: z.object({}) });
-  const doIt = mutation({ handler: async (ctx) => ctx.emit(happened, {}) });
-  let seen: object | undefined;
-  const look = listener({ event: () => happened, async handler(ctx) { seen = ctx.event; } });
-  await createRegistry<Scope>({ modules: { x: { happened, doIt, look } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" }).run(doIt);
-  expect(seen).toMatchObject({ id: expect.any(String), name: "x.happened", payload: {}, attempt: 1 });
-  expect(seen).not.toHaveProperty("scope");
 });
 
 test("listener loops stop at maxEventDepth (default 8 hops) and are reported once, not thrown", async () => {
@@ -123,24 +118,11 @@ test("listener loops stop at maxEventDepth (default 8 hops) and are reported onc
   for (const [maxEventDepth, expected] of [[undefined, 8], [5, 5]] as const) {
     hops.length = 0;
     const errors: string[] = [];
-    const d = createRegistry<Scope>({ modules: { l: { ping, bump, loop } }, database: { adapter: memoryDatabase() }, jobs: { maxEventDepth }, onError: (e, { source }) => errors.push(`${source}: ${(e as Error).message}`) });
+    const d = createRegistry({ modules: { l: { ping, bump, loop } }, database: { adapter: memoryDatabase() }, jobs: { maxEventDepth }, onError: (e, { source }) => errors.push(`${source}: ${(e as Error).message}`) });
     await d.as({ actor: "a", locale: "es" }).run(bump, { n: 0 });
     expect(hops.length).toEqual(expected);
     expect(errors).toEqual([expect.stringMatching(new RegExp(`^l\\.ping: .*deeper than ${expected}`))]);
   }
-});
-
-test("emit snapshots the payload: mutating it afterwards changes nothing", async () => {
-  const got: string[] = [];
-  const happened = event({ payload: z.object({ name: z.string() }) });
-  const doIt = mutation({ input: z.object({}), async handler({ emit }) {
-    const payload = { name: "before" };
-    emit(happened, payload);
-    payload.name = "after";
-  } });
-  const listen = listener({ event: () => happened, handler: async (_, { name }) => { got.push(name); } });
-  await createRegistry<Scope>({ modules: { x: { happened, doIt, listen } }, database: { adapter: memoryDatabase() } }).as({ actor: "a", locale: "es" }).run(doIt, {});
-  expect(got).toEqual(["before"]);
 });
 
 test("emit returns the event it queued: the id, name and time its listeners see, and t.events has", async () => {
@@ -149,7 +131,9 @@ test("emit returns the event it queued: the id, name and time its listeners see,
   const comment = mutation({
     input: z.object({ taskId: z.string() }),
     async handler(ctx, { taskId }) {
-      const queued = ctx.emit(commented, { taskId, n: 1 });
+      const payload = { taskId, n: 1 };
+      const queued = ctx.emit(commented, payload);
+      payload.taskId = "changed original";
       seen.push(queued);
       expect(Object.isFrozen(queued)).toBe(true);
       (queued.payload as { taskId: string }).taskId = "changed"; // a copy: what's delivered stays as emitted
@@ -157,13 +141,14 @@ test("emit returns the event it queued: the id, name and time its listeners see,
     },
   });
   const notify = listener({ event: () => commented, async handler(ctx) { seen.push(ctx.event); } });
-  const registry = createRegistry<Scope>({ modules: { tasks: { commented, comment, notify } }, database: { adapter: memoryDatabase() } });
+  const registry = createRegistry({ modules: { tasks: { commented, comment, notify } }, database: { adapter: memoryDatabase() } });
   const t = createTestRegistry(registry);
   await t.begin();
   const id = await t.as({ actor: "ana", locale: "es" }).run(comment, { taskId: "t1" });
   const [queued, delivered] = seen as [{ id: string; name: string; occurredAt: string }, { id: string; name: string; occurredAt: string; payload: unknown }];
   expect(queued).toMatchObject({ id, name: "tasks.commented", payload: { taskId: "changed", n: 1 } });
-  expect(delivered).toMatchObject({ id, name: "tasks.commented", occurredAt: queued.occurredAt, payload: { taskId: "t1", n: 1 } });
+  expect(delivered).toMatchObject({ id, name: "tasks.commented", occurredAt: queued.occurredAt, payload: { taskId: "t1", n: 1 }, attempt: 1 });
+  expect(delivered).not.toHaveProperty("scope");
   expect(t.events.map((e) => e.id)).toEqual([id]);
   await t.rollback();
 });
@@ -195,7 +180,7 @@ test("listener `when`: false, and the event gets no job for it; it sees the pars
   // a custom adapter sees exactly the jobs made: none for fraud on a small order
   const enqueued: Job[] = [];
   const adapter: JobsAdapter = { async enqueue(_tx, jobs) { enqueued.push(...jobs); }, async deliver() {} };
-  const queued = createRegistry<Scope>({ modules, database: { adapter: memoryDatabase() }, services: { log: [] }, jobs: { adapter, scope: { load: (_ctx, s) => s } } });
+  const queued = createRegistry({ modules, database: { adapter: memoryDatabase() }, services: { log: [] }, jobs: { adapter, scope: { load: (_ctx, s) => s } } });
   await queued.as(scope).run(place, { total: 100 });
   await queued.as(scope).run(place, { total: 9000 });
   expect(deliveriesIn(enqueued).map((d) => `${d.listener} ${(d.envelope.payload as { total: number }).total}`)).toEqual(["o.always 100", "o.fraud 9000", "o.always 9000"]);
@@ -203,7 +188,7 @@ test("listener `when`: false, and the event gets no job for it; it sees the pars
 
   // inProcess: it doesn't run; a throw fails the mutation and rolls it back
   const database = memoryDatabase();
-  const app = createRegistry<Scope>({ modules, database: { adapter: database }, services: { log: [] } }).as(scope);
+  const app = createRegistry({ modules, database: { adapter: database }, services: { log: [] } }).as(scope);
   await app.run(place, { total: 100 });
   await app.run(place, { total: 9000 });
   expect(ran).toEqual([9000]);
@@ -211,7 +196,7 @@ test("listener `when`: false, and the event gets no job for it; it sees the pars
   expect(database.store.rows.orders).toEqual([{ total: 100 }, { total: 9000 }]);
 
   // the test registry: no queued job for it; perform, which names the listener, skips `when`
-  const t = createTestRegistry(createRegistry<Scope>({ modules, database: { adapter: memoryDatabase() }, services: { log: [] } }), { jobs: "manual" });
+  const t = createTestRegistry(createRegistry({ modules, database: { adapter: memoryDatabase() }, services: { log: [] } }), { jobs: "manual" });
   await t.begin();
   await t.as(scope).run(place, { total: 100 });
   expect(t.jobs.queued.map((d) => d.listener)).toEqual(["o.always"]);

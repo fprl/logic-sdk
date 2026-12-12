@@ -2,9 +2,8 @@
 import { z } from "zod";
 import { expect, test } from "bun:test";
 import { init } from "../../src/index.ts";
-import { createRegistry } from "../../src/core/registry.ts"; // untyped, for the library's own tests
 import { createTestRegistry } from "../../src/testing.ts";
-import { action, add, cron, cronSetup, inline, items, log, mutation, scheduleSetup, setup, system, type Scope } from "../support/app.ts";
+import { createRegistry, action, cron, cronSetup, inline, items, log, mutation, scheduleSetup, setup, system, type Scope } from "../support/app.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 test("testing: rollback per test, stubs, recorded events, frozen time", async () => {
@@ -32,21 +31,6 @@ test("testing: a failing mutation inside a test rolls back only itself", async (
   await t.rollback();
 });
 
-test("testing: manual jobs wait in queued until drained", async () => {
-  const { registry } = setup();
-  const services = { log: [] as string[] };
-  const t = createTestRegistry(registry, { jobs: "manual", services });
-  await t.begin();
-  await t.as({ actor: "a", locale: "es" }).run(items.add, { name: "iso" });
-  expect(services.log).toEqual([]);
-  expect(t.events.length).toEqual(1);
-  expect(t.jobs.queued.map((j) => j.listener)).toEqual(["log.onAdded"]);
-  await t.jobs.drain();
-  expect(services.log).toEqual(["added iso (items.added, es)"]);
-  expect(t.jobs.queued).toEqual([]);
-  await t.rollback();
-});
-
 test("testing: a failing listener makes run throw, so a test can't pass over it", async () => {
   const { registry, services } = setup();
   const t = createTestRegistry(registry, { services });
@@ -59,11 +43,13 @@ test("testing: a failing listener makes run throw, so a test can't pass over it"
   await t.rollback();
 });
 
-test("testing: a listener failure from a call through t.registry fails the test at rollback", async () => {
+test("testing: an unrelated rejected call does not clear a prior inline failure", async () => {
   const { registry } = setup();
   const t = createTestRegistry(registry);
+  const scope = { actor: "a", locale: "es" };
   await t.begin();
-  await t.registry.as({ actor: "a", locale: "es" }).run(items.add, { name: "listener-fails" }); // an adapter's call: not thrown here
+  await t.registry.as(scope).run(items.add, { name: "listener-fails" });
+  await expect(t.as(scope).run(items.add, { name: "boom" })).rejects.toMatchObject({ code: "items.boom" });
   await expect(t.rollback()).rejects.toThrow("listener exploded");
 });
 
@@ -79,6 +65,26 @@ test("testing: perform runs one listener by hand, as a scope; drain and perform 
   await t.rollback();
 });
 
+test("testing: a failed drain leaves work it has not dispatched queued", async () => {
+  const { registry, services } = setup();
+  const t = createTestRegistry(registry, { jobs: "manual", services });
+  await t.begin();
+  try {
+    const caller = t.as({ actor: "a", locale: "es" });
+    await caller.run(items.add, { name: "listener-fails" });
+    await caller.run(items.add, { name: "still queued" });
+    expect(t.events).toHaveLength(2);
+    expect(t.jobs.queued.map((job) => job.listener)).toEqual(["log.onAdded", "log.onAdded"]);
+    expect(services.log).toEqual([]);
+    await expect(t.jobs.drain()).rejects.toThrow("listener exploded");
+    expect(t.jobs.queued).toHaveLength(1);
+    await t.jobs.drain();
+    expect(services.log).toEqual(["added still queued (items.added, es)"]);
+  } finally {
+    await t.rollback();
+  }
+});
+
 test("testing: without begin it says how to set up the hooks; begin twice names concurrency", async () => {
   const { registry } = setup();
   const t = createTestRegistry(registry);
@@ -89,18 +95,6 @@ test("testing: without begin it says how to set up the hooks; begin twice names 
   await expect(t.begin()).rejects.toThrow(/before t.rollback\(\).*test.concurrent/);
   await t.rollback();
   await t.rollback(); // nothing open: a no-op, so a failed begin doesn't add a second error
-});
-
-test("a test registry keeps the app's transactionAttempts, whatever its adapter's nest returns", async () => {
-  let calls = 0;
-  const db = memoryDatabase();
-  const tx = { ...db, retryable: () => true, transaction: async () => { calls++; throw new Error("deadlock detected"); } };
-  const database = { ...db, nest: () => tx };
-  const t = createTestRegistry(createRegistry<Scope>({ modules: { items, log }, database: { adapter: database, transactionAttempts: 5 }, services: { log: [] } }));
-  await t.begin();
-  await expect(t.as({ actor: "a", locale: "es" }).run(add, { name: "x" })).rejects.toThrow(/deadlock/);
-  expect(calls).toEqual(5);
-  await t.rollback();
 });
 
 test("testing: t.jobs.tick runs the crons due at a minute (default: the frozen now), and throws a failure", async () => {
@@ -138,20 +132,6 @@ test("testing: t.registry.jobs.invoke runs the cron inline, like a tick; failure
   await t.rollback();
 });
 
-test("testing: scheduled calls wait in t.jobs.scheduled; drain runs what's due at the test's now, or until a time", async () => {
-  const { registry, book, reminded } = scheduleSetup();
-  const t = createTestRegistry(registry, { now: "2026-07-01T10:00:00Z" });
-  await t.begin();
-  await t.as({ actor: "ana", locale: "es" }).run(book, { who: "guest" });
-  expect(t.jobs.scheduled.map((j) => [j.fn, j.runAt])).toEqual([["bookings.remind", "2026-07-01T11:00:00.000Z"]]);
-  await t.jobs.drain(); // not due yet
-  expect(reminded).toEqual([]);
-  await t.jobs.drain({ until: "2026-07-01T11:00:00Z" });
-  expect(reminded).toEqual(["guest as ana in es"]);
-  expect(t.jobs.scheduled).toEqual([]);
-  await t.rollback();
-});
-
 test("testing: the test registry holds what your adapter holds, so a missing database queue fails in tests too", async () => {
   const { registry: onInProcess, book } = scheduleSetup({ jobs: {} });
   const t = createTestRegistry(onInProcess);
@@ -169,10 +149,13 @@ test("testing: drain runs each waiting job at the time it was due, so one that r
     },
   });
   const rearm = mutation({ async handler(ctx) { ctx.schedule(pulse, undefined, { delay: 3600 }); } });
-  const registry = createRegistry<Scope>({ modules: { x: { pulse, rearm } }, database: { adapter: memoryDatabase() }, jobs: { adapter: { holds: true, async deliver() {} }, scope: { load: (_ctx, saved) => saved } } });
+  const registry = createRegistry({ modules: { x: { pulse, rearm } }, database: { adapter: memoryDatabase() }, jobs: { adapter: { holds: true, async deliver() {} }, scope: { load: (_ctx, saved) => saved } } });
   const t = createTestRegistry(registry, { now: "2026-07-01T10:00:00Z" });
   await t.begin();
   await t.as({ actor: "a", locale: "es" }).run(rearm);
+  expect(t.jobs.scheduled.map(({ fn, runAt }) => ({ fn, runAt }))).toEqual([{ fn: "x.pulse", runAt: "2026-07-01T11:00:00.000Z" }]);
+  await t.jobs.drain();
+  expect(seen).toEqual([]);
   await t.jobs.drain({ until: "2026-07-01T13:30:00Z" });
   expect(seen).toEqual(["11:00", "12:00", "13:00"]);
   expect(t.jobs.scheduled.map((j) => j.runAt)).toEqual(["2026-07-01T14:00:00.000Z"]);

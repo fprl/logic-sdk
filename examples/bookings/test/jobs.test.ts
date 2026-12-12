@@ -14,15 +14,11 @@ async function confirmedBooking() {
   return t.as(scopeAs("agent", "acc_1", "en")).run(bookings.confirm, { bookingId: b.id });
 }
 
-test("confirming queues the other modules' work without running it", async () => {
+test("confirming queues other modules' work until drain", async () => {
   await confirmedBooking();
   expect(t.events.map((e) => e.name)).toEqual(["bookings.confirmed"]);
   expect(t.jobs.queued.map((j) => j.listener).sort()).toEqual(["enquiries.winOnBooking", "tasks.prepareStay"]);
   expect(mailer.sent).toEqual([]);
-});
-
-test("drain runs what's queued", async () => {
-  await confirmedBooking();
   await t.jobs.drain();
   expect(mailer.sent).toEqual([{ to: "g@x.com", subject: "Your booking is confirmed", locale: "en" }]);
   expect(t.jobs.queued).toEqual([]);

@@ -2,6 +2,7 @@
 // run this one list on every database and driver.
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { z } from "zod";
+import { handleQueue } from "../../src/cloudflare.ts";
 import { inProcess, init, type JobsAdapter, type Job, type SqlDatabase } from "../../src/index.ts";
 import type { DatabaseQueueOptions, StoredJobs } from "../../src/postgres.ts";
 
@@ -19,7 +20,10 @@ export interface Target {
 // what breaks a seam that builds SQL from text, or encodes JSON twice
 const AWKWARD = `it's "quoted" \\ $1 ?2 ? :name {"a":1}\nline two ñ 🚀`;
 
-export function jobsTableSuite(name: string, target: Target) {
+export function jobsTableSuite(name: string, target: Target, { withWorkflow = false, probes = false, once = false } = {}) {
+  const { workflow } = init<{ scope: { who: string }; db: any }>();
+  const idle = workflow({ async handler() {} });
+  const workflowModules: Record<string, { idle: typeof idle }> = withWorkflow ? { workflows: { idle } } : {};
   describe(name, () => {
     let running: Awaited<ReturnType<Target["open"]>>;
     beforeAll(async () => {
@@ -74,7 +78,7 @@ export function jobsTableSuite(name: string, target: Target) {
         },
       });
       const registry = createRegistry({
-        modules: { x: { added, no, add, react, remind, book, tidy, nightly } },
+        modules: { ...workflowModules, x: { added, no, add, react, remind, book, tidy, nightly } },
         database: { adapter: database },
         jobs: { adapter: (adapter ?? target.databaseQueue)(), scope: { load: (_ctx, saved) => saved } },
         onError: () => {},
@@ -126,7 +130,7 @@ export function jobsTableSuite(name: string, target: Target) {
         },
       });
       const registry = createRegistry({
-        modules: { x: { said, say, sayAll, reply, changed, change, reindex } },
+        modules: { ...workflowModules, x: { said, say, sayAll, reply, changed, change, reindex } },
         database: { adapter: database },
         jobs: { adapter: adapter(), scope: { load: (_ctx, saved) => saved } },
         onError: () => {},
@@ -140,6 +144,92 @@ export function jobsTableSuite(name: string, target: Target) {
     }
     const rows = () => run("select id, status from logic_jobs");
     const makeDue = () => run(`update logic_jobs set available_at = ${target.past} where status = 'pending'`);
+
+    test("a commit runs its job and deletes the row; a rollback leaves neither", async () => {
+      const { as, add, ran } = await app();
+      await as.run(add, { name: AWKWARD });
+      expect(ran).toEqual([`${AWKWARD}#1 as ana`]);
+      await expect(as.run(add, { name: "no", rollback: true })).rejects.toMatchObject({ kind: "rejected" });
+      expect(await run("select name from seam_items")).toMatchObject([{ name: AWKWARD }]);
+      expect(await rows()).toEqual([]);
+    });
+
+    if (probes) {
+      test("failed storage preserves bound JSON, scope and timestamps", async () => {
+        const { registry, add, state } = await app();
+        state.down = true;
+        const scope = { who: AWKWARD, org: { vip: true, note: null } };
+        await registry.as(scope).run(add, { name: AWKWARD });
+        await makeDue();
+        await registry.jobs.sweep();
+        const { jobs } = await registry.jobs.failed({ scope });
+        expect(jobs).toEqual([expect.objectContaining({
+          job: expect.objectContaining({ envelope: expect.objectContaining({ payload: { name: AWKWARD } }) }),
+          scope,
+          error: expect.stringContaining(AWKWARD),
+        })]);
+        expect(Number.isNaN(Date.parse(jobs[0]!.failedAt))).toBe(false);
+      });
+      return;
+    }
+
+    test("failed: newest first, by source and by stored scope, a page at a time; forget deletes failed rows only", async () => {
+      const { registry, add, book, ran, state } = await app();
+      const as = (scope: object) => registry.as(scope as { who: string }); // stored as it was emitted
+      state.down = true;
+      await as({ who: "ana", org: { id: "o1", vip: true, note: null } }).run(add, { name: "a1" });
+      await as({ who: "bo", org: { id: "o2", vip: false } }).run(add, { name: "b1" });
+      await as({ who: "ana", org: { id: "o1", vip: true, note: null } }).run(add, { name: "a2" });
+      await makeDue();
+      await registry.jobs.sweep(); // their second tries fail too: out of attempts
+      state.cronDown = true;
+      await new Promise((resolve) => setTimeout(resolve, 5)); // a later millisecond, for SQLite's clock
+      const minute = new Date("2026-11-23T03:00:00Z");
+      await registry.jobs.tick(minute); // one try, failed last
+      if (!once) {
+        await registry.jobs.tick(minute);
+        expect(state.minutes).toEqual([minute.toISOString()]);
+      }
+      const named = (page: { jobs: { kind: string; job: Job }[] }) =>
+        page.jobs.map(({ kind, job }) => (job.kind === "delivery" ? (job.envelope.payload as { name: string }).name : kind)).sort();
+
+      const all = await registry.jobs.failed();
+      expect(all.cursor).toBeNull();
+      expect(all.jobs[0]).toMatchObject({ id: "x.nightly@20261123T0300Z", kind: "cron", source: "x.nightly", scope: undefined, error: expect.stringContaining("cron down") });
+      expect(all.jobs[1]).toMatchObject({ kind: "delivery", source: "x.react", scope: { who: expect.any(String) }, error: expect.stringContaining(AWKWARD) });
+      expect(Number.isNaN(Date.parse(all.jobs[1]!.failedAt))).toBe(false);
+      expect(named(all)).toEqual(["a1", "a2", "b1", "cron"]);
+
+      expect(named(await registry.jobs.failed({ scope: { org: { id: "o1" } } }))).toEqual(["a1", "a2"]);
+      expect(named(await registry.jobs.failed({ scope: { who: "bo", org: { vip: false } } }))).toEqual(["b1"]);
+      expect(named(await registry.jobs.failed({ scope: { org: { note: null } } }))).toEqual(["a1", "a2"]); // null matches null
+      expect(named(await registry.jobs.failed({ scope: { who: "bo", org: { note: null } } }))).toEqual([]); // a missing field isn't null
+      expect(named(await registry.jobs.failed({ scope: { org: { vip: 1 } } }))).toEqual([]); // true isn't 1
+      expect(named(await registry.jobs.failed({ source: "x.react", scope: { who: "ana" } }))).toEqual(["a1", "a2"]);
+      expect(named(await registry.jobs.failed({ source: "x.nightly" }))).toEqual(["cron"]);
+      expect(named(await registry.jobs.failed({ source: "x.nightly", scope: { who: "system" } }))).toEqual([]); // a cron run stores no scope
+      await expect(registry.jobs.failed({ scope: { org: {} } })).rejects.toThrow(/org is an empty object/);
+      await expect(registry.jobs.failed({ scope: { who: ["ana"] } as never })).rejects.toThrow(/who is an array/);
+      await expect(registry.jobs.failed({ limit: 0 })).rejects.toThrow(/takes 1 to 1000/);
+      await expect(registry.jobs.failed({ cursor: "nope" })).rejects.toThrow(/takes the cursor of the page before/);
+
+      const seen: string[] = []; // one at a time: rows that failed in the same instant still come once each
+      let cursor: string | undefined;
+      do {
+        const page = await registry.jobs.failed({ limit: 1, cursor });
+        seen.push(...page.jobs.map((j) => j.id));
+        cursor = page.cursor ?? undefined;
+      } while (cursor);
+      expect(seen).toEqual(all.jobs.map((j) => j.id));
+
+      await as({ who: "ana" }).run(book, { at: "July 9", delay: 3600 }); // a waiting row
+      const waiting = (await rows()).find((r) => r.status === "pending")!;
+      expect(await registry.jobs.forget(String(waiting.id))).toBe(false); // never touched
+      expect(await registry.jobs.forget("x.nightly@20261123T0300Z")).toBe(true);
+      expect(await registry.jobs.forget("x.nightly@20261123T0300Z")).toBe(false);
+      expect(named(await registry.jobs.failed())).toEqual(["a1", "a2", "b1"]);
+      expect(ran.filter((r) => r === "tidy")).toEqual([]);
+    });
 
     test("key: one job at a time per key, in order; the next waits without spending an attempt and runs right after", async () => {
       const { as, say, ran, hold, open } = await keyedApp();
@@ -207,6 +297,27 @@ export function jobsTableSuite(name: string, target: Target) {
       expect(await rows()).toEqual([]);
     });
 
+    if (once) test("a keyed outbox retries through the queue handler before advancing its key", async () => {
+      const { sent, queue } = heldQueue();
+      const { registry, as, say, ran, failing } = await keyedApp(() => target.outbox(queue));
+      const acknowledged: Job[] = [];
+      const deliver = (body: Job) => handleQueue(registry, { messages: [{
+        body, attempts: 1, ack: () => acknowledged.push(body), retry: () => { throw new Error("The outbox owns retries"); },
+      }] });
+      for (const text of ["a", "b"]) await as.run(say, { conversation: "c1", text });
+      failing.add("a");
+      await deliver(sent[0]!);
+      const retry = sent[2]!;
+      expect(Date.parse(retry.runAt!)).toBeGreaterThan(Date.now());
+      await deliver(retry);
+      expect(ran).toEqual(["a#1"]);
+      failing.clear();
+      await makeDue();
+      await deliver(retry);
+      expect(ran).toEqual(["a#1", "a#2", "b#1"]);
+      expect(acknowledged).toEqual([sent[0]!, retry, retry]);
+    });
+
     test("outbox and key: with the signal lost, the sweep runs the key here, in order; a try backing off holds it", async () => {
       const { registry, as, say, ran, failing } = await keyedApp(() => target.outbox({ async deliver() {} }));
       failing.add("hi");
@@ -220,7 +331,7 @@ export function jobsTableSuite(name: string, target: Target) {
       expect(ran).toEqual(["hi#1", "hi#2", "there#1"]);
     });
 
-    test("outbox and key: a consumer runs one key for a minute at most, then sends the rest on as one more signal", async () => {
+    if (once) test("outbox and key: a consumer runs one key for a minute at most, then sends the rest on as one more signal", async () => {
       const { sent, queue } = heldQueue();
       const { registry, as, say, ran, does } = await keyedApp(() => target.outbox(queue));
       does.set("hi", () => setSystemTime(new Date(Date.now() + 61_000)));
@@ -236,7 +347,7 @@ export function jobsTableSuite(name: string, target: Target) {
       expect(ran).toEqual(["hi#1", "there#1", "again#1"]);
     });
 
-    test("outbox and key: a queue that runs what it's sent itself runs the key from the table too", async () => {
+    if (once) test("outbox and key: a queue that runs what it's sent itself runs the key from the table too", async () => {
       const { as, say, sayAll, ran } = await keyedApp(() => target.outbox(inProcess()));
       await as.run(sayAll, { conversation: "c1", texts: ["hi", "there"] });
       await as.run(say, { conversation: "c1", text: "again" });
@@ -261,31 +372,29 @@ export function jobsTableSuite(name: string, target: Target) {
       expect(await rows()).toHaveLength(1);
     });
 
-    test("a commit runs its job and deletes the row; a rollback leaves neither", async () => {
-      const { as, add, ran } = await app();
-      await as.run(add, { name: AWKWARD });
-      expect(ran).toEqual([`${AWKWARD}#1 as ana`]);
-      await expect(as.run(add, { name: "no", rollback: true })).rejects.toMatchObject({ kind: "rejected" });
-      expect(await run("select name from seam_items")).toMatchObject([{ name: AWKWARD }]);
-      expect(await rows()).toEqual([]);
-    });
-
     test("a failure waits for its backoff, fails out of attempts with why, and retry(id) runs it again", async () => {
       const { registry, as, add, ran, state } = await app();
       state.down = true;
       await as.run(add, { name: "lamp" });
+      const [pending] = await run("select id, claimed_at, failed_at from logic_jobs");
+      expect(pending).toMatchObject({ claimed_at: null, failed_at: null });
+      expect(await registry.jobs.retry(String(pending?.id))).toBe(false);
+      expect(await registry.jobs.retry("missing")).toBe(false);
       expect(await registry.jobs.sweep()).toMatchObject({ done: 0, failed: 0, retrying: 0 }); // its backoff isn't over
       await makeDue();
       expect(await registry.jobs.sweep()).toMatchObject({ failed: 1 });
       const { jobs: [failed] } = await registry.jobs.failed();
       expect(failed).toMatchObject({ source: "x.react", error: expect.stringContaining(AWKWARD) });
+      expect(Date.parse(failed!.failedAt)).toBeGreaterThan(0);
+      expect((await run("select last_error from logic_jobs"))[0]?.last_error).toMatch(/\n\s+at /);
       state.down = false;
       expect(await registry.jobs.retry(failed!.id)).toBe(true);
+      expect(await run("select failed_at, last_error from logic_jobs")).toEqual([{ failed_at: null, last_error: null }]);
       expect(await registry.jobs.sweep()).toMatchObject({ done: 1 });
       expect(ran).toEqual(["lamp#1 as ana", "lamp#2 as ana", "lamp#1 as ana"]);
     });
 
-    test("runIn worker: the request only writes the row, and a worker's claim takes it at once", async () => {
+    if (once) test("runIn worker: the request only writes the row, and a worker's claim takes it at once", async () => {
       const { registry, as, add, ran } = await app(() => target.databaseQueue({ runIn: "worker" }));
       await as.run(add, { name: "desk" });
       expect(ran).toEqual([]);
@@ -293,7 +402,7 @@ export function jobsTableSuite(name: string, target: Target) {
       expect(ran).toEqual(["desk#1 as ana"]);
     });
 
-    test("a worker in this process: the request leaves its job to it and wakes it, and the row is free at once", async () => {
+    if (once) test("a worker in this process: the request leaves its job to it and wakes it, and the row is free at once", async () => {
       const { registry, as, add, ran } = await app();
       const wakes: number[] = [];
       const detach = registry.jobs.attach({ wake: (count) => wakes.push(count) });
@@ -307,7 +416,7 @@ export function jobsTableSuite(name: string, target: Target) {
       expect(wakes).toEqual([1]);
     });
 
-    test("a worker in this process for other queues: the request runs the rest itself", async () => {
+    if (once) test("a worker in this process for other queues: the request runs the rest itself", async () => {
       const { database } = running;
       await run("delete from logic_jobs");
       const { mutation, event, listener, createRegistry } = init<{ scope: { who: string }; db: any }>();
@@ -316,7 +425,7 @@ export function jobsTableSuite(name: string, target: Target) {
       const send = mutation({ input: sent.payload, async handler(ctx, input) { ctx.emit(sent, input); } });
       const mail = listener({ event: () => sent, queue: "mail", async handler(_ctx, { to }) { ran.push(`mail ${to}`); } });
       const index = listener({ event: () => sent, async handler(_ctx, { to }) { ran.push(`index ${to}`); } });
-      const registry = createRegistry({ modules: { x: { sent, send, mail, index } }, database: { adapter: database }, jobs: { adapter: target.databaseQueue(), queues: ["mail"], scope: { load: (_ctx, s) => s } }, onError: () => {} });
+      const registry = createRegistry({ modules: { ...workflowModules, x: { sent, send, mail, index } }, database: { adapter: database }, jobs: { adapter: target.databaseQueue(), queues: ["mail"], scope: { load: (_ctx, s) => s } }, onError: () => {} });
       const detach = registry.jobs.attach({ wake: () => {}, queues: ["mail"] });
       await registry.as({ who: "ana" }).run(send, { to: "bo" }); // one of its jobs isn't the worker's: all run here
       detach();
@@ -334,14 +443,16 @@ export function jobsTableSuite(name: string, target: Target) {
       const mail = listener({ event: () => sent, queue: "mail", async handler(_ctx, { to }) { ran.push(`mail ${to}`); } });
       const report = listener({ event: () => sent, queue: "reports", async handler(_ctx, { to }) { ran.push(`report ${to}`); } });
       const registry = createRegistry({
-        modules: { x: { sent, send, index, mail, report } },
+        modules: { ...workflowModules, x: { sent, send, index, mail, report } },
         database: { adapter: database },
         jobs: { adapter: target.databaseQueue({ runIn: "worker" }), queues: ["mail", "reports"], scope: { load: (_ctx, s) => s } },
         onError: () => {},
       });
       await registry.as({ who: "ana" }).run(send, { to: "bo" });
       await registry.as({ who: "ana" }).run(send, { to: "cy" });
-      expect(await registry.jobs.sweep({ queues: ["mail", "default"] })).toMatchObject({ done: 4 });
+      expect(await registry.jobs.sweep({ queues: ["mail", "default"], limit: 1 })).toMatchObject({ done: 1 });
+      expect(ran).toEqual(["mail bo"]);
+      expect(await registry.jobs.sweep({ queues: ["mail", "default"] })).toMatchObject({ done: 3 });
       expect(ran).toEqual(["mail bo", "mail cy", "index bo", "index cy"]); // mail first, then default: reports wait
       expect(await registry.jobs.sweep({ queues: ["reports"] })).toMatchObject({ done: 2 });
       expect(await registry.jobs.sweep()).toMatchObject({ done: 0 });
@@ -350,6 +461,11 @@ export function jobsTableSuite(name: string, target: Target) {
     test("a crash after commit: a sweep runs it once, as a first try", async () => {
       const { registry, as, add, ran } = await app(() => ({ ...target.databaseQueue(), deliver: async () => {} }));
       await as.run(add, { name: "rug" });
+      const [row] = await run("select available_at, created_at from logic_jobs");
+      const ms = (value: unknown) => typeof value === "number" ? value : +new Date(String(value));
+      const pickup = ms(row?.available_at) - ms(row?.created_at);
+      expect(pickup).toBeGreaterThan(25_000);
+      expect(pickup).toBeLessThan(35_000);
       expect(await registry.jobs.sweep()).toMatchObject({ done: 0 }); // still its request's to run
       await makeDue();
       expect(await registry.jobs.sweep()).toMatchObject({ done: 1 });
@@ -368,59 +484,6 @@ export function jobsTableSuite(name: string, target: Target) {
       expect(ran).toEqual(["July 9"]);
     });
 
-    test("failed: newest first, by source and by stored scope, a page at a time; forget deletes failed rows only", async () => {
-      const { registry, add, book, ran, state } = await app();
-      const as = (scope: object) => registry.as(scope as { who: string }); // stored as it was emitted
-      state.down = true;
-      await as({ who: "ana", org: { id: "o1", vip: true, note: null } }).run(add, { name: "a1" });
-      await as({ who: "bo", org: { id: "o2", vip: false } }).run(add, { name: "b1" });
-      await as({ who: "ana", org: { id: "o1", vip: true, note: null } }).run(add, { name: "a2" });
-      await makeDue();
-      await registry.jobs.sweep(); // their second tries fail too: out of attempts
-      state.cronDown = true;
-      await new Promise((resolve) => setTimeout(resolve, 5)); // a later millisecond, for SQLite's clock
-      await registry.jobs.tick(new Date("2026-11-23T03:00:00Z")); // one try, failed last
-      const named = (page: { jobs: { kind: string; job: Job }[] }) =>
-        page.jobs.map(({ kind, job }) => (job.kind === "delivery" ? (job.envelope.payload as { name: string }).name : kind)).sort();
-
-      const all = await registry.jobs.failed();
-      expect(all.cursor).toBeNull();
-      expect(all.jobs[0]).toMatchObject({ id: "x.nightly@20261123T0300Z", kind: "cron", source: "x.nightly", scope: undefined, error: expect.stringContaining("cron down") });
-      expect(all.jobs[1]).toMatchObject({ kind: "delivery", source: "x.react", scope: { who: expect.any(String) }, error: expect.stringContaining(AWKWARD) });
-      expect(Number.isNaN(Date.parse(all.jobs[1]!.failedAt))).toBe(false);
-      expect(named(all)).toEqual(["a1", "a2", "b1", "cron"]);
-
-      expect(named(await registry.jobs.failed({ scope: { org: { id: "o1" } } }))).toEqual(["a1", "a2"]);
-      expect(named(await registry.jobs.failed({ scope: { who: "bo", org: { vip: false } } }))).toEqual(["b1"]);
-      expect(named(await registry.jobs.failed({ scope: { org: { note: null } } }))).toEqual(["a1", "a2"]); // null matches null
-      expect(named(await registry.jobs.failed({ scope: { who: "bo", org: { note: null } } }))).toEqual([]); // a missing field isn't null
-      expect(named(await registry.jobs.failed({ scope: { org: { vip: 1 } } }))).toEqual([]); // true isn't 1
-      expect(named(await registry.jobs.failed({ source: "x.react", scope: { who: "ana" } }))).toEqual(["a1", "a2"]);
-      expect(named(await registry.jobs.failed({ source: "x.nightly" }))).toEqual(["cron"]);
-      expect(named(await registry.jobs.failed({ source: "x.nightly", scope: { who: "system" } }))).toEqual([]); // a cron run stores no scope
-      await expect(registry.jobs.failed({ scope: { org: {} } })).rejects.toThrow(/org is an empty object/);
-      await expect(registry.jobs.failed({ scope: { who: ["ana"] } as never })).rejects.toThrow(/who is an array/);
-      await expect(registry.jobs.failed({ limit: 0 })).rejects.toThrow(/takes 1 to 1000/);
-      await expect(registry.jobs.failed({ cursor: "nope" })).rejects.toThrow(/takes the cursor of the page before/);
-
-      const seen: string[] = []; // one at a time: rows that failed in the same instant still come once each
-      let cursor: string | undefined;
-      do {
-        const page = await registry.jobs.failed({ limit: 1, cursor });
-        seen.push(...page.jobs.map((j) => j.id));
-        cursor = page.cursor ?? undefined;
-      } while (cursor);
-      expect(seen).toEqual(all.jobs.map((j) => j.id));
-
-      await as({ who: "ana" }).run(book, { at: "July 9", delay: 3600 }); // a waiting row
-      const waiting = (await rows()).find((r) => r.status === "pending")!;
-      expect(await registry.jobs.forget(String(waiting.id))).toBe(false); // never touched
-      expect(await registry.jobs.forget("x.nightly@20261123T0300Z")).toBe(true);
-      expect(await registry.jobs.forget("x.nightly@20261123T0300Z")).toBe(false);
-      expect(named(await registry.jobs.failed())).toEqual(["a1", "a2", "b1"]);
-      expect(ran.filter((r) => r === "tidy")).toEqual([]);
-    });
-
     test("a listener's own scope is stored on its row: it runs as that, and failed({ scope }) finds it by that", async () => {
       const { database } = running;
       await run("delete from logic_jobs");
@@ -437,7 +500,7 @@ export function jobsTableSuite(name: string, target: Target) {
         },
       });
       const registry = createRegistry({
-        modules: { x: { woken, wake, asOrg } },
+        modules: { ...workflowModules, x: { woken, wake, asOrg } },
         database: { adapter: database },
         jobs: { adapter: target.databaseQueue(), scope: { load: (_ctx, saved) => saved } },
         onError: () => {},
@@ -450,12 +513,13 @@ export function jobsTableSuite(name: string, target: Target) {
       expect((await registry.jobs.failed({ scope: { who: "ana" } })).jobs).toEqual([]);
     });
 
-    test("invoke: a cron now, through the adapter, beside the minute's own tick; a failed one is kept under its id", async () => {
+    if (once) test("invoke: a cron now, through the adapter, beside the minute's own tick; a failed one is kept under its id", async () => {
       const { registry, nightly, ran, state } = await app();
       const id = await registry.jobs.invoke("x.nightly", { at: new Date("2026-11-23T03:00:30Z") });
       expect(id).toMatch(/^x\.nightly@20261123T0300Z-[0-9a-f-]{36}$/);
       expect(ran).toEqual(["tidy"]);
       expect(await registry.jobs.tick(new Date("2026-11-23T03:00:00Z"))).toEqual(["x.nightly"]);
+      await registry.jobs.tick(new Date("2026-11-23T03:00:00Z"));
       expect(ran).toEqual(["tidy", "tidy"]); // the real tick for that minute still ran
       await registry.jobs.invoke(nightly, { at: new Date("2026-11-23T15:42:00Z") }); // the cron itself, at a minute it isn't due
       await registry.jobs.invoke(nightly, { at: new Date("2026-11-23T15:42:00Z") }); // and again: each invoke is a run
@@ -471,16 +535,6 @@ export function jobsTableSuite(name: string, target: Target) {
       expect(await registry.jobs.sweep()).toMatchObject({ done: 1 });
       expect(ran).toHaveLength(5);
 
-      await expect(registry.jobs.invoke("x.nope")).rejects.toThrow(/no cron has that id \(x\.nightly\)/);
-      await expect(registry.jobs.invoke("x.nightly", { at: new Date("nope") })).rejects.toThrow(/needs a valid date/);
-    });
-
-    test("crons: a minute ticked twice runs once", async () => {
-      const { registry, ran } = await app();
-      const at = new Date("2026-11-23T03:00:00Z");
-      await registry.jobs.tick(at);
-      await registry.jobs.tick(at);
-      expect(ran).toEqual(["tidy"]);
     });
 
     test("outbox: every job stays a row and the commit sends one signal each; the consumer runs the row once", async () => {

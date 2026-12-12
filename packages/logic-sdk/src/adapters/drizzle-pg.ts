@@ -1,6 +1,7 @@
 import { sql, type SQL } from "drizzle-orm";
-import { bigserial, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
-import type { Job, ReadWrite, SqlDatabase } from "../core/types.ts";
+import { bigserial, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import type { StoredJob, ReadWrite, SqlDatabase, WorkflowFailure, WorkflowRunStatus } from "../core/types.ts";
+import type { StepKind, StepStatus } from "../core/workflows.ts";
 import { causes } from "../core/errors.ts";
 
 /** Anything with Drizzle's `transaction(fn)` and `execute(sql)`: a database or a transaction (nested = savepoint). */
@@ -70,7 +71,7 @@ export const jobsTable = pgTable(
   {
     /** The job id: `<listener id>@<event id>`, `<cron id>@<minute>`, or `<function id>@<uuid>`. */
     id: text("id").primaryKey(),
-    job: jsonb("job").$type<Job>().notNull(),
+    job: jsonb("job").$type<StoredJob>().notNull(),
     /** `failed`: out of attempts, or a rule said no. Retrying is your call (`registry.jobs.retry(id)`). */
     status: text("status").$type<"pending" | "failed">().notNull().default("pending"),
     /** Incremented when a runner claims it, so a crash still uses an attempt. */
@@ -115,3 +116,54 @@ export const cronRunsTable = pgTable("logic_cron_runs", {
   id: text("id").primaryKey(),
   ranAt: timestamp("ran_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [index("logic_cron_runs_ran_at").on(t.ranAt)]);
+
+const workflowTime = (name: string) => timestamp(name, { withTimezone: true });
+export const workflowRunsTable = pgTable("logic_workflow_runs", {
+  workflow: text("workflow").notNull(),
+  runId: text("run_id").notNull(),
+  status: text("status").$type<WorkflowRunStatus>().notNull(),
+  input: jsonb("input").$type<unknown>(),
+  output: jsonb("output").$type<unknown>(),
+  error: jsonb("error").$type<WorkflowFailure>(),
+  scope: jsonb("scope").$type<object>().notNull(),
+  depth: integer("depth").notNull(),
+  waitingFor: text("waiting_for"),
+  waitStep: text("wait_step"),
+  deadline: workflowTime("deadline"),
+  availableAt: workflowTime("available_at"),
+  receipt: text("receipt"),
+  claimedAt: workflowTime("claimed_at"),
+  createdAt: workflowTime("created_at").notNull(),
+  finishedAt: workflowTime("finished_at"),
+}, (t) => [
+  primaryKey({ columns: [t.workflow, t.runId] }),
+  index("logic_workflow_runs_due").on(t.availableAt, t.createdAt, t.workflow, t.runId)
+    .where(sql`status IN ('waiting', 'running') AND available_at IS NOT NULL`),
+]);
+
+export const workflowStepsTable = pgTable("logic_workflow_steps", {
+  workflow: text("workflow").notNull(),
+  runId: text("run_id").notNull(),
+  step: text("step").notNull(),
+  kind: text("kind").$type<StepKind>().notNull(),
+  fn: text("fn"),
+  wait: text("wait"),
+  inputHash: text("input_hash"),
+  status: text("status").$type<StepStatus>().notNull(),
+  attempts: integer("attempts").notNull(),
+  maxAttempts: integer("max_attempts").notNull(),
+  result: jsonb("result").$type<unknown>(),
+  error: jsonb("error").$type<unknown>(),
+  stepId: text("step_id"),
+  reservationReceipt: text("reservation_receipt"),
+  createdAt: workflowTime("created_at").notNull(),
+  finishedAt: workflowTime("finished_at"),
+}, (t) => [primaryKey({ columns: [t.workflow, t.runId, t.step] })]);
+
+export const workflowInboxTable = pgTable("logic_workflow_inbox", {
+  workflow: text("workflow").notNull(),
+  runId: text("run_id").notNull(),
+  seq: integer("seq").notNull(),
+  wait: text("wait").notNull(),
+  value: jsonb("value").$type<object>().notNull(),
+}, (t) => [primaryKey({ columns: [t.workflow, t.runId, t.seq] })]);

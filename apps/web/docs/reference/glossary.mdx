@@ -194,6 +194,12 @@ Code that converts a platform signal into an SDK operation.
 A definition's registered name, with its module key.
 
   </dd>
+  <dt id="inbox">Inbox</dt>
+  <dd>
+
+The stored resume values for a workflow run. A wait takes the oldest value for its name.
+
+  </dd>
   <dt id="input">Input</dt>
   <dd>
 
@@ -221,6 +227,12 @@ A registered function outside the public API.
   <dd>
 
 One listener delivery, scheduled call, or cron run.
+
+  </dd>
+  <dt id="journal">Journal</dt>
+  <dd>
+
+The recorded steps for a workflow run. The SDK uses their results and errors when the handler runs again.
 
   </dd>
 </dl>
@@ -371,6 +383,12 @@ A check on what the caller may do with a record.
 The object that collects definitions, makes callers, and manages jobs.
 
   </dd>
+  <dt id="resume">Resume</dt>
+  <dd>
+
+Use `ctx.resume` in a mutation to submit a value to a named wait. `"resumed"` means the transaction answered the open wait, even if no worker is running.
+
+  </dd>
   <dt id="roll-back">Roll back</dt>
   <dd>
 
@@ -412,6 +430,18 @@ Dependencies for side effects in actions, listeners, and crons.
 An operation outside the transaction, such as sending email.
 
   </dd>
+  <dt id="start">Start</dt>
+  <dd>
+
+Use `ctx.start` in a mutation to create a workflow run. Starting the same workflow with the same `runId` and raw input returns `existing: true`.
+
+  </dd>
+  <dt id="step">Step</dt>
+  <dd>
+
+A call to `ctx.run`, `ctx.sleep`, or `ctx.wait` in a workflow handler. The journal records its outcome for replay.
+
+  </dd>
   <dt id="system-scope">System scope</dt>
   <dd>
 
@@ -445,10 +475,34 @@ The check that data matches a schema.
 ## W
 
 <dl className="glossary">
+  <dt id="wake">Wake</dt>
+  <dd>
+
+A request to claim a specific workflow run. A sweep can claim a due run if the wake never arrives.
+
+  </dd>
+  <dt id="wait">Wait</dt>
+  <dd>
+
+A named step that takes a kept value or pauses the run until a resume, timeout, or cancellation. A worker records `null` when it claims a run with an expired wait.
+
+  </dd>
   <dt id="worker">Worker</dt>
   <dd>
 
 A process or platform handler that takes and runs jobs.
+
+  </dd>
+  <dt id="workflow">Workflow</dt>
+  <dd>
+
+A registered definition made with `workflow` for work that can pause and continue. Each turn replays the handler from the start using its recorded steps.
+
+  </dd>
+  <dt id="workflow-run">Workflow run</dt>
+  <dd>
+
+One execution of a workflow, identified by its definition and `runId`. Its row controls when a worker can claim it. Read it with `registry.workflows.get(workflow, runId)`. The `WorkflowRun` view exposes output on done runs, an error on failed runs, and wait fields on waiting runs.
 
   </dd>
 </dl>

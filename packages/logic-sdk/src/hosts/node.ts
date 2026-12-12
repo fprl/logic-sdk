@@ -30,13 +30,10 @@ const MAX_RUNNING = 10;
 const MAX_WAIT = 30;
 
 /**
- * A worker, like Laravel's `queue:work` and `schedule:work` in one process: `concurrency` slots, each claiming the next
- * due job (`registry.jobs.sweep({ limit: 1 })`) and waiting `pollEvery` seconds when there's none, and your crons
- * ticked on every minute. Run as many as you like: a job is claimed once, and a cron's minute runs once. A minute the
- * process wasn't running for is skipped, not caught up. In the web process, it takes the jobs requests commit, so they
- * answer at once and it starts them right away; in a process of its own, it claims what's due, `pollEvery` seconds
- * apart when there's nothing (with `databaseQueue({ runIn: "worker" })` that's every job). Returns `stop()`, which
- * waits for the running jobs and ticks, `timeout` seconds at most.
+ * Start a worker for due jobs and workflow turns. Each slot calls `registry.jobs.sweep({ limit: 1 })`.
+ * A free slot waits `pollEvery` seconds when it finds no work. A commit in this process can wake it.
+ * The worker ticks crons each minute. It skips minutes when the process was offline.
+ * Call the returned `stop()` to wait for work in progress. Set `timeout` to limit that wait.
  *
  * ```ts
  * import { work } from "logic-sdk/node";
@@ -57,8 +54,11 @@ export function work(registry: { jobs: Pick<Jobs, "tick" | "sweep" | "attach"> }
   let stopping = false;
   /** The sleeping slots: a commit wakes as many as it has jobs, `stop()` all of them. */
   const wakes = new Set<() => void>();
-  const wakeUp = (count = Infinity) => {
-    for (const wake of [...wakes].slice(0, count)) wake();
+  let pending = 0;
+  const wakeUp = (count: number) => {
+    const sleeping = [...wakes].slice(0, count);
+    for (const wake of sleeping) wake();
+    pending = Math.min(concurrency, pending + count - sleeping.length);
   };
   /** Resolves after `seconds`, or at once on `stop()`. */
   const sleep = (seconds: number) =>
@@ -84,7 +84,8 @@ export function work(registry: { jobs: Pick<Jobs, "tick" | "sweep" | "attach"> }
         onError(error);
         wait = Math.min(wait * 2, MAX_WAIT);
       }
-      await sleep(wait);
+      if (pending > 0) pending--;
+      else if (!stopping) await sleep(wait);
     }
   }
 
@@ -117,7 +118,7 @@ export function work(registry: { jobs: Pick<Jobs, "tick" | "sweep" | "attach"> }
     stopping = true;
     detach(); // requests run their own jobs again
     clearTimeout(tickTimer);
-    wakeUp();
+    for (const wake of wakes) wake();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const gaveUp = new Promise<void>((resolve) => (timer = setTimeout(resolve, timeout * 1000)));
     await Promise.race([Promise.all([...slots, ...ticks]), gaveUp]);

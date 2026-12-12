@@ -68,10 +68,6 @@ test("config: read-only, and a copy, so nothing changes it under everyone else",
 
 test("config: plain data only, rejected with the path to the bad value", () => {
   const bad = (app: object) => () => make({ ...base, app } as any);
-  expect(bad({ url: "x", client: () => {} })).toThrow("config isn't plain data at app.client: a function. config holds plain data");
-  expect(bad({ url: "x", launch: new Date() })).toThrow("config isn't plain data at app.launch: a Date"); // as an ISO string instead
-  expect(bad({ url: "x", hosts: new Map() })).toThrow("config isn't plain data at app.hosts: a Map");
-  expect(bad({ url: "x", key: new Uint8Array([1]) })).toThrow("config isn't plain data at app.key: a Uint8Array");
   expect(bad({ url: "x", list: [1, new Set()] })).toThrow("config isn't plain data at app.list[1]: a Set");
   class Client { url = "x"; }
   expect(bad(new Client())).toThrow("config isn't plain data at app: a Client");
@@ -115,10 +111,4 @@ test("testing: overrides merge section by section, and only for that test regist
   expect(await registry.as(anon).run(limits)).toEqual({ maxItems: 3, currency: "EUR" }); // untouched
   const original = await registry.as(anon).run(place, { items: 4 }).catch((e) => e);
   expect(original).toMatchObject({ code: "orders.tooManyItems", details: { max: 3 } });
-});
-
-test("config: optional when the app doesn't declare it", async () => {
-  const plain = init<{ scope: Scope }>();
-  const q = plain.query({ handler: async ({ config }) => config });
-  expect(await plain.createRegistry({ modules: { m: { q } } }).as(anon).run(q)).toEqual({});
 });

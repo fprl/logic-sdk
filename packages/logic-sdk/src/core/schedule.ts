@@ -3,15 +3,13 @@
  * Lists, ranges and steps (`1,15`, `9-17`, `*\/5`, `1-30/5`), month and weekday names, `7` as Sunday. Days follow
  * Vixie cron: when both day fields are restricted, either one matching is enough.
  */
-export interface Schedule {
+interface Schedule {
   minute: Set<number>;
   hour: Set<number>;
   day: Set<number>;
   month: Set<number>;
   weekday: Set<number>;
-  /** Restricted day fields (not starting with `*`): both restricted means day OR weekday. */
-  dayRestricted: boolean;
-  weekdayRestricted: boolean;
+  eitherDay: boolean;
 }
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -38,8 +36,7 @@ export function parseSchedule(expression: string): Schedule {
     day: parseField(day, FIELDS.day, expression),
     month: parseField(month, FIELDS.month, expression),
     weekday: weekdays,
-    dayRestricted: !day.startsWith("*"),
-    weekdayRestricted: !weekday.startsWith("*"),
+    eitherDay: !day.startsWith("*") && !weekday.startsWith("*"),
   };
 }
 
@@ -119,7 +116,7 @@ export function isDue(schedule: Schedule, date: Date, timeZone = "UTC"): boolean
   const t = wallClock(date, timeZone);
   const day = schedule.day.has(t.day);
   const weekday = schedule.weekday.has(t.weekday);
-  const dayOk = schedule.dayRestricted && schedule.weekdayRestricted ? day || weekday : day && weekday;
+  const dayOk = schedule.eitherDay ? day || weekday : day && weekday;
   return dayOk && schedule.minute.has(t.minute) && schedule.hour.has(t.hour) && schedule.month.has(t.month);
 }
 

@@ -135,6 +135,8 @@ Declare extra names in `jobs.queues`. Workers and sweeps take the first listed q
 - **Access.** Guard operator routes with a policy. For user retries, check the app row in a mutation and emit again.
 - **Deploys.** Keep [definition IDs](/docs/reference/api#definers) stable. An unknown ID spends an attempt. Deploy a new listener before its emitter.
 
+Use a [workflow](/docs/concepts/workflows) when work needs to pause and continue from recorded steps.
+
 ## See also
 
 - [Crons](/docs/concepts/crons)

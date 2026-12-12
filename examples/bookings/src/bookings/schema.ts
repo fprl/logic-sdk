@@ -10,7 +10,7 @@ export const bookings = snakeCase.table("bookings", {
   checkIn: date().notNull(),
   checkOut: date().notNull(),
   total: integer().notNull(), // cents
-  status: text({ enum: ["pending", "confirmed", "cancelled"] }).notNull().default("pending"),
+  status: text({ enum: ["pending", "confirmed", "cancelled", "expired"] }).notNull().default("pending"),
 });
 
 /** What callers get back: the row without internal columns. */

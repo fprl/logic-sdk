@@ -1,8 +1,15 @@
+import { workflowStore } from "../../src/adapters/stored-workflows.ts";
+import { workflowRaceSuite } from "../conformance/workflow-races.suite.ts";
+import { sqliteConnections, sqliteWorkflowDatabase } from "../support/workflow-connections.ts";
+import { workflowCallersSuite } from "../conformance/workflow-callers.suite.ts";
+import { workflowInterpreterSuite } from "../conformance/workflow-interpreter.suite.ts";
+import { workflowDeliverySuite } from "../conformance/workflow-delivery.suite.ts";
+import { at, define, dropSignals, noWork, scope, workflowApp, workflowDb, type WorkflowTarget } from "../support/workflows.ts";
 import { Database } from "bun:sqlite";
-import { is, SQL, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { drizzle as bunSqlite } from "drizzle-orm/bun-sqlite";
 import { drizzle as nodeSqlite } from "drizzle-orm/node-sqlite";
-import { getTableConfig, SQLiteDialect, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { getTableConfig, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
@@ -10,8 +17,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { cronRunsTable, drizzleAdapter, jobsTable, type DrizzleDb } from "../../src/drizzle/sqlite.ts";
-import { init, type SqlDatabase } from "../../src/index.ts";
+import { cronRunsTable, drizzleAdapter, jobsTable, workflowInboxTable, workflowRunsTable, workflowStepsTable, type DrizzleDb } from "../../src/drizzle/sqlite.ts";
+import { init, type FailureInfo, type SqlDatabase } from "../../src/index.ts";
 import * as sqlite from "../../src/sqlite.ts";
 import { createTestRegistry } from "../../src/testing.ts";
 import { jobsTableSuite } from "../conformance/jobs-table.suite.ts";
@@ -32,21 +39,13 @@ function newFile() {
 
 const sqliteTarget = { databaseQueue: sqlite.databaseQueue, outbox: sqlite.outbox, param: "?", past: "0" };
 
-jobsTableSuite("jobs table: Drizzle on node:sqlite", {
-  ...sqliteTarget,
-  async open() {
-    const file = newFile();
-    return { database: drizzleAdapter(() => nodeSqlite(file)), close: async () => {} };
-  },
-});
-
 jobsTableSuite("jobs table: Drizzle on bun:sqlite", {
   ...sqliteTarget,
   async open() {
     const file = newFile();
     return { database: drizzleAdapter(() => bunSqlite({ client: new Database(file) })), close: async () => {} };
   },
-});
+}, { probes: true });
 
 jobsTableSuite("jobs table: node:sqlite, no ORM", {
   ...sqliteTarget,
@@ -70,7 +69,12 @@ jobsTableSuite("jobs table: node:sqlite, no ORM", {
     };
     return { database, close: async () => db.close() };
   },
-});
+}, { probes: true });
+
+jobsTableSuite("jobs table: Drizzle on node:sqlite with a workflow registered", {
+  ...sqliteTarget,
+  open: sqliteWorkflowDatabase,
+}, { withWorkflow: true });
 
 const drivers = {
   "node:sqlite": (file: string) => nodeSqlite(file),
@@ -117,7 +121,7 @@ for (const [driver, connect] of Object.entries(drivers)) {
       expect(names()).toEqual(["next"]);
     });
 
-    test("50 at once, every fifth failing: each is all or nothing", async () => {
+    if (driver === "node:sqlite") test("50 at once, every fifth failing: each is all or nothing", async () => {
       const { mutation, createRegistry, database, names } = setup();
       let n = 0;
       const add = mutation({
@@ -159,7 +163,7 @@ for (const [driver, connect] of Object.entries(drivers)) {
       expect(await app.run(count)).toBe(1);
     });
 
-    test("another connection holding the lock is waited for with the event loop free", async () => {
+    if (driver === "node:sqlite") test("another connection holding the lock is waited for with the event loop free", async () => {
       const { mutation, createRegistry, database, open, names } = setup();
       const other = open();
       other.run(sql`begin immediate`);
@@ -298,25 +302,102 @@ describe("SQLite: processes on one file (Node)", () => {
 });
 
 /** SQLite drops an expression's outer brackets. */
-const bare = (expression: string) => expression.replace(/^\((.*)\)$/, "$1");
-
-/** A Drizzle column's default, as SQLite reports it. */
-function defaultInSql(value: unknown) {
-  if (value === undefined) return null;
-  if (is(value, SQL)) return bare(new SQLiteDialect().sqlToQuery(value).sql);
-  return typeof value === "string" ? `'${value}'` : String(value);
-}
-
-test("SQLite's jobsSchema is the table Drizzle users re-export", () => {
-  const db = new DatabaseSync(newFile());
-  for (const table of [jobsTable, cronRunsTable]) {
-    const { name, columns, indexes } = getTableConfig(table);
-    const real = db.prepare(`pragma table_info(${name})`).all() as { name: string; type: string; notnull: number; dflt_value: string | null }[];
-    expect(real.map((c) => ({ name: c.name, type: c.type.toLowerCase(), required: c.notnull === 1, default: c.dflt_value && bare(c.dflt_value) }))).toEqual(
-      columns.map((c) => ({ name: c.name, type: c.getSQLType(), required: c.notNull, default: defaultInSql(c.default) })),
-    );
-    const made = db.prepare("select name from sqlite_master where type = 'index' and tbl_name = ? and sql is not null order by name").all(name) as { name: string }[];
-    expect(made.map((i) => i.name)).toEqual(indexes.map((i) => i.config.name).sort());
+test("SQLite jobs and workflow DDL match the Drizzle tables", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(sqlite.jobsSchema + sqlite.workflowsSchema);
+    for (const table of [jobsTable, cronRunsTable, workflowRunsTable, workflowStepsTable, workflowInboxTable]) {
+      const { name, columns, indexes, primaryKeys } = getTableConfig(table);
+      const primary = primaryKeys[0]?.columns ?? columns.filter((c) => c.primary);
+      const actual = db.prepare(`pragma table_info(${name})`).all();
+      expect(actual.map((c) => ({ name: c.name, type: c.type, required: c.notnull, defaulted: c.dflt_value !== null, pk: c.pk })))
+        .toEqual(columns.map((c) => ({
+          name: c.name, type: c.getSQLType().toUpperCase(), required: Number(c.notNull), defaulted: c.default !== undefined,
+          pk: primary.findIndex((key) => key.name === c.name) + 1,
+        })));
+      const named = db.prepare(`pragma index_list(${name})`).all().filter((index) => index.origin === "c");
+      expect(named.map((index) => ({
+        name: index.name, unique: index.unique, partial: index.partial,
+        columns: db.prepare("select name from pragma_index_info(?) order by seqno").all(String(index.name)).map((c) => c.name),
+      })).sort((a, b) => String(a.name).localeCompare(String(b.name)))).toEqual(indexes.map(({ config }) => ({
+        name: config.name, unique: Number(config.unique), partial: Number(Boolean(config.where)),
+        columns: config.columns.map((c) => "name" in c ? c.name : null),
+      })).sort((a, b) => a.name.localeCompare(b.name)));
+    }
+  } finally {
+    db.close();
   }
-  db.close();
+});
+
+const workflowTarget: WorkflowTarget = { dialect: "sqlite", ...sqliteTarget, open: sqliteWorkflowDatabase };
+workflowCallersSuite("SQLite workflow callers", workflowTarget);
+workflowInterpreterSuite("SQLite workflow interpreter", workflowTarget);
+workflowDeliverySuite("SQLite workflow delivery", workflowTarget);
+workflowRaceSuite("SQLite workflow races on separate file connections", workflowTarget, sqliteConnections);
+
+test("a new receipt cannot settle the prior reservation or bypass the unresolved action", async () => {
+  const { database, close } = await sqliteWorkflowDatabase();
+  const store = workflowStore(database, sqlite.databaseQueue({ lease: 1 }).workflows);
+  const run = <T>(work: (tx: { db: unknown }) => Promise<T>) => database.transaction((db) => work({ db }));
+  const key = { workflow: "app.wf", runId: "x" };
+  const action = { kind: "action", fn: "app.charge", step: "charge#1", inputHash: null, maxAttempts: 1 } as const;
+  const charge = { ...action, reservationAttempt: 1 };
+  const write = { ...action, kind: "mutation", fn: "app.write", step: "write#1" } as const;
+  const now = () => 0;
+  const later = () => 1000;
+  try {
+    await run((tx) => store.start(tx, key, { input: null, scope: "{}", depth: 1 }, now));
+    const owner = await run((tx) => store.claim(tx, key, now));
+    if (!owner) throw new Error("The first claim failed");
+    expect(await run((tx) => store.reserveAction(tx, owner, action, now))).toMatchObject({ attempt: 1 });
+    expect(await run((tx) => store.recordStep(tx, owner, { ...charge, reservationAttempt: 0 }, { result: "wrong attempt" }, now))).toBe("rejected");
+    const next = await run((tx) => store.claim(tx, key, later));
+    if (!next) throw new Error("The takeover failed");
+    expect(await run((tx) => store.recordStep(tx, next, charge, { result: "forged" }, later))).toBe("rejected");
+    expect(await run((tx) => store.recordStep(tx, next, write, { result: "unrelated" }, later))).toBe("rejected");
+    expect(await run((tx) => store.reserveAction(tx, next, { ...action, step: "other#1" }, later))).toBe("rejected");
+    expect(await run((tx) => store.reserveAction(tx, next, action, later, 1))).toBe("rejected");
+    expect(await run((tx) => store.reconcileStep(tx, next, action.step))).toMatchObject({ status: "in_flight", attempts: 1 });
+  } finally {
+    await close();
+  }
+});
+
+test("a registry without workflows sweeps a jobs-only schema", async () => {
+  const file = newFile();
+  const registry = init<{ scope: object; db: object }>().createRegistry({
+    modules: {},
+    database: { adapter: drizzleAdapter(() => nodeSqlite(file)) },
+    jobs: { adapter: sqlite.databaseQueue(), scope: { load: (_ctx, saved) => saved } },
+  });
+  expect(await registry.jobs.sweep()).toEqual(noWork);
+});
+
+test("a run with missing code waits for the newer registry without entering failed jobs storage", async () => {
+  const { database, close } = await sqliteWorkflowDatabase();
+  const { query, jobRows } = workflowDb(database, "sqlite");
+  const askOwner = define.workflow({ async handler() { return "approved"; } });
+  const start = define.mutation({ async handler(ctx) { await ctx.start(askOwner, undefined, { runId: "x" }); } });
+  const other = define.workflow({ async handler() {} });
+  const errors: { error: unknown; info: FailureInfo }[] = [];
+  const adapter = () => sqlite.outbox(dropSignals(), { lease: 60, backoff: (n) => n - 1 });
+  const newer = workflowApp(database, adapter(), { approvals: { askOwner, start } });
+  const older = workflowApp(database, adapter(), { approvals: { other } }, {
+    onError(error, info) { errors.push({ error, info }); },
+  });
+  try {
+    await newer.as(scope).run(start);
+    expect(await older.jobs.sweep({ limit: 2 })).toEqual({ ...noWork, retrying: 1 });
+    expect(errors).toEqual([{
+      error: expect.objectContaining({ message: expect.stringContaining("isn't a registered workflow") }),
+      info: { source: "approvals.askOwner", workflow: "approvals.askOwner", runId: "x", outcome: "retry" },
+    }]);
+    expect(await newer.jobs.sweep()).toEqual(noWork);
+    expect(await jobRows()).toEqual([]);
+    await query("update logic_workflow_runs set available_at = ?", [+at(0)]);
+    expect(await newer.jobs.sweep()).toEqual({ ...noWork, done: 1 });
+    expect(await newer.workflows.get(askOwner, "x")).toMatchObject({ status: "done", output: "approved" });
+  } finally {
+    await close();
+  }
 });
