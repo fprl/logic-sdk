@@ -79,6 +79,23 @@ test("testing: perform runs one listener by hand, as a scope; drain and perform 
   await t.rollback();
 });
 
+test("testing: a failed drain leaves work it has not dispatched queued", async () => {
+  const { registry, services } = setup();
+  const t = createTestRegistry(registry, { jobs: "manual", services });
+  await t.begin();
+  try {
+    const caller = t.as({ actor: "a", locale: "es" });
+    await caller.run(items.add, { name: "listener-fails" });
+    await caller.run(items.add, { name: "still queued" });
+    await expect(t.jobs.drain()).rejects.toThrow("listener exploded");
+    expect(t.jobs.queued).toHaveLength(1);
+    await t.jobs.drain();
+    expect(services.log).toEqual(["added still queued (items.added, es)"]);
+  } finally {
+    await t.rollback();
+  }
+});
+
 test("testing: without begin it says how to set up the hooks; begin twice names concurrency", async () => {
   const { registry } = setup();
   const t = createTestRegistry(registry);

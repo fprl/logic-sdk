@@ -100,7 +100,7 @@ const runColumns = `workflow, run_id, status, input::text, output::text, error::
 const stepColumns = `step, kind, fn, wait, input_hash, status, attempts, max_attempts, result::text, error::text, step_id`;
 const clearWait = "waiting_for = NULL, wait_step = NULL, deadline = NULL";
 const releaseWorkflow = "receipt = NULL, claimed_at = NULL";
-const parkWorkflow = `UPDATE logic_workflow_runs SET status = 'waiting', available_at = $1::timestamptz, ${releaseWorkflow} WHERE ${ownedWorkflow(2)} RETURNING run_id`;
+const parkWorkflow = `UPDATE logic_workflow_runs SET status = 'waiting', available_at = $1::timestamptz, ${releaseWorkflow} WHERE ${ownedWorkflow(2)} AND $1::timestamptz IS NOT NULL RETURNING run_id`;
 const cancelWorkflow = `status = 'cancelled', output = NULL, error = NULL, available_at = NULL, ${clearWait}, ${releaseWorkflow}`;
 
 // The owned CTE takes the row lock before evaluating database time. There is no separate SQL read for a terminal write.
@@ -112,6 +112,9 @@ const terminalWorkflow = (changes: string, clock = 5) => `
 const workflowStatements: WorkflowsSql = {
   hasDue: `SELECT 1 FROM logic_workflow_runs
     WHERE status IN ('waiting', 'running') AND available_at <= ${workflowNow(1)} LIMIT 1`,
+  drainDue: `SELECT workflow, run_id, available_at::text AS at, ceil(extract(epoch FROM available_at) * 1000)::float8 AS ms
+    FROM logic_workflow_runs WHERE status IN ('waiting', 'running') AND available_at <= to_timestamp($1::float8 / 1000)
+    ORDER BY available_at, workflow, run_id`,
   insertRun: `
     INSERT INTO logic_workflow_runs (workflow, run_id, input, scope, depth, status, available_at, created_at)
     SELECT $1, $2, $3::text::jsonb, $4::text::jsonb, $5, 'waiting', sampled.at, sampled.at
@@ -157,8 +160,8 @@ const workflowStatements: WorkflowsSql = {
         WHERE ${workflowKey(6)} AND status = 'running' AND receipt = $12)) RETURNING step`,
   parkSleep: parkWorkflow,
   parkWait: `UPDATE logic_workflow_runs SET status = 'waiting', waiting_for = $1, wait_step = $2, deadline = $3::timestamptz,
-      available_at = $4::timestamptz, ${releaseWorkflow}
-    WHERE ${ownedWorkflow(5)} RETURNING run_id`,
+      available_at = $3::timestamptz, ${releaseWorkflow}
+    WHERE ${ownedWorkflow(5)} AND (NOT $4::boolean OR $3::timestamptz IS NOT NULL) RETURNING run_id`,
   settleWait: `UPDATE logic_workflow_runs SET available_at = $1::timestamptz, ${clearWait}
     WHERE ${workflowKey(2)} AND status = 'waiting' AND wait_step = $4 RETURNING run_id`,
   complete: terminalWorkflow(`status = 'done', output = $4::text::jsonb, available_at = NULL, ${releaseWorkflow}`),

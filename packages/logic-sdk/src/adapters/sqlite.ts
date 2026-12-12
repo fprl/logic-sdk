@@ -98,7 +98,9 @@ const ownedWorkflow = `${workflowKey} AND status = 'running' AND receipt = ?`;
 const workflowNow = `coalesce(?, ${now})`;
 const clearWait = "waiting_for = NULL, wait_step = NULL, deadline = NULL";
 const releaseWorkflow = "receipt = NULL, claimed_at = NULL";
-const parkWorkflow = `UPDATE logic_workflow_runs SET status = 'waiting', available_at = ?, ${releaseWorkflow} WHERE ${ownedWorkflow} RETURNING run_id`;
+const parkWorkflow = `WITH timer(at) AS (VALUES (?))
+  UPDATE logic_workflow_runs SET status = 'waiting', available_at = timer.at, ${releaseWorkflow}
+  FROM timer WHERE ${ownedWorkflow} AND timer.at IS NOT NULL RETURNING run_id`;
 const cancelWorkflow = `status = 'cancelled', output = NULL, error = NULL, available_at = NULL, ${clearWait}, ${releaseWorkflow}`;
 
 // BEGIN IMMEDIATE has already taken the writer lock when any transition samples its clock.
@@ -111,6 +113,9 @@ const terminalWorkflow = (changes: string, hasValue = true) => `
 const workflowStatements: WorkflowsSql = {
   hasDue: `SELECT 1 FROM logic_workflow_runs
     WHERE status IN ('waiting', 'running') AND available_at <= ${workflowNow} LIMIT 1`,
+  drainDue: `SELECT workflow, run_id, available_at AS at, available_at AS ms
+    FROM logic_workflow_runs WHERE status IN ('waiting', 'running') AND available_at <= ?
+    ORDER BY available_at, workflow, run_id`,
   insertRun: `
     INSERT INTO logic_workflow_runs (workflow, run_id, input, scope, depth, status, available_at, created_at)
     SELECT ?, ?, ?, ?, ?, 'waiting', sampled.at, sampled.at FROM (SELECT ${workflowNow} AS at) AS sampled WHERE true
@@ -164,8 +169,10 @@ const workflowStatements: WorkflowsSql = {
         WHERE workflow = args.workflow AND run_id = args.run_id AND status = 'running' AND receipt = args.receipt))
     RETURNING step`,
   parkSleep: parkWorkflow,
-  parkWait: `UPDATE logic_workflow_runs SET status = 'waiting', waiting_for = ?, wait_step = ?, deadline = ?,
-      available_at = ?, ${releaseWorkflow} WHERE ${ownedWorkflow} RETURNING run_id`,
+  parkWait: `WITH timer(name, step, at, timed) AS (VALUES (?, ?, ?, ?))
+    UPDATE logic_workflow_runs SET status = 'waiting', waiting_for = timer.name, wait_step = timer.step,
+      deadline = timer.at, available_at = timer.at, ${releaseWorkflow}
+    FROM timer WHERE ${ownedWorkflow} AND (NOT timer.timed OR timer.at IS NOT NULL) RETURNING run_id`,
   settleWait: `UPDATE logic_workflow_runs SET available_at = ?, ${clearWait}
     WHERE ${workflowKey} AND status = 'waiting' AND wait_step = ? RETURNING run_id`,
   complete: terminalWorkflow(`status = 'done', output = args.value, available_at = NULL, ${releaseWorkflow}`),

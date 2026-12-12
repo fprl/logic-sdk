@@ -11,6 +11,8 @@ export function workflowsNotImplemented(): never {
 export interface WorkflowsSql {
   /** (clockOverride): a row exists when a workflow is due. */
   hasDue: string;
+  /** (cutoff): due runs in database order for the test clock, with exact at and the next whole millisecond. */
+  drainDue: string;
   /** (workflow, runId, rawInput, scope, depth, now): return run_id only on insertion. */
   insertRun: string;
   /** (workflow, runId): public view columns, with JSON returned as encoded text. */
@@ -49,7 +51,7 @@ export interface WorkflowsSql {
   updateStep: string;
   /** (availableAt, workflow, runId, receipt): publish a sleep and release ownership. */
   parkSleep: string;
-  /** (wait, step, deadline, availableAt, workflow, runId, receipt): publish the open wait and release ownership. */
+  /** (wait, step, deadline, timed, workflow, runId, receipt): publish the open wait and release ownership. */
   parkWait: string;
   /** (availableAt, workflow, runId, waitStep): clear the answered wait and make its run due. */
   settleWait: string;

@@ -1,7 +1,7 @@
 // Jobs in the registry's database, written in the mutation's transaction: run from there (databaseQueue), or kept
 // until a queue has them (outbox). The table's statements are SQL, one set per database (postgres.ts, sqlite.ts), and run through
 // the database adapter's `query`, so this file knows no ORM and no driver.
-import { workflowsNotImplemented, type JobSweepSql, type WorkflowsSql } from "../core/workflows.ts";
+import { type JobSweepSql, type WorkflowsSql } from "../core/workflows.ts";
 import { defaultBackoff, storedUniqueKey } from "../core/jobs.ts";
 import type { AdapterSetup, FailedJobs, FailedQuery, FailedRow, Job, JobOutcome, JobsAdapter, Runner, StoredJob, SqlDatabase, SweepOptions, SweepResult } from "../core/types.ts";
 
@@ -242,7 +242,10 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
    * truth, so a duplicate, a late one, or one whose row is gone or taken has nothing to do.
    */
   async function consume(job: Job, runner: Runner) {
-    if (job.kind === "workflow") return workflowsNotImplemented();
+    if (job.kind === "workflow") {
+      await runner.run(job);
+      return;
+    }
     const key = keyOf(job);
     if (key) return runKey(key, runner);
     const receipt = crypto.randomUUID();
@@ -269,8 +272,7 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
     const consumer: Runner = {
       ...runner,
       run: async (job) => {
-        if (job.kind === "workflow") await runner.run(job).catch((error) => runner.report(error, job));
-        else await consume(job, runner);
+        await consume(job, runner);
         return "done";
       },
     };
@@ -343,11 +345,11 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
         return;
       }
       for (const job of due) {
+        if (job.kind === "workflow") {
+          await runner.run(job);
+          continue;
+        }
         try {
-          if (job.kind === "workflow") {
-            await runner.run(job);
-            continue;
-          }
           const claim = await claimNew(job);
           if (!claim) continue;
           await run(job, claim, runner);

@@ -1,5 +1,5 @@
 import { AppError } from "../core/errors.ts";
-import { canonical, isPlainObject } from "../core/jobs.ts";
+import { canonical } from "../core/jobs.ts";
 import { decodeWorkflowValue, encodeWorkflowValue } from "../core/workflow-values.ts";
 import type { ResumeResult, SqlDatabase, WorkflowFailure, WorkflowRun } from "../core/types.ts";
 import { decideRun, decideStep, type StepKind, type StepStatus, type WorkflowCapability, type WorkflowClaim } from "../core/workflows.ts";
@@ -57,17 +57,17 @@ export interface WorkflowMutationTransaction extends WorkflowClient {
   [selfCancellation]?: true;
 }
 
-type SelfCancelledTransaction = WorkflowMutationTransaction & { [selfCancellation]: true };
+export type SelfCancelledTransaction = WorkflowMutationTransaction & { [selfCancellation]: true };
 
 type ActionStep = FunctionStep & { kind: "action" };
-type SettlingStep = (FunctionStep & { kind: "query" | "mutation" }) | (ActionStep & { reservationAttempt: number });
 type MutationStep = FunctionStep & { kind: "mutation" };
+export type SettlingStep = (FunctionStep & { kind: "query" }) | MutationStep | (ActionStep & { reservationAttempt: number });
 export type WorkflowClock = () => number | null;
 type Lost = "lost";
 type Rejected = "rejected";
 type FailedRun = { outcome: "failed"; failure: WorkflowFailure };
 type StepOutcome = { result: unknown; error?: never } | { error: unknown; result?: never };
-type Settlement = { misuse: boolean; unresolvedAction?: string };
+type Settlement = { misuse: boolean; misuseMessage?: string; unresolvedAction?: string };
 type Completion = { output: unknown; failure?: never } | { failure: WorkflowFailure & { reason: "threw"; step?: never }; output?: never };
 
 export interface WorkflowStore {
@@ -84,6 +84,7 @@ export interface WorkflowStore {
   /** A mutation's record hook rolls back its transaction if this does not apply. */
   recordStep(tx: WorkflowClient, run: OwnedRun, step: SettlingStep, outcome: StepOutcome, clock: WorkflowClock, settlement?: Settlement): Promise<true | Lost | Rejected | FailedRun>;
   recordSelfCancelledStep(tx: SelfCancelledTransaction, step: MutationStep, result: unknown, clock: WorkflowClock): Promise<true | Rejected>;
+  recordFailure(tx: WorkflowClient, run: OwnedRun, step: SettlingStep, error: unknown, retryable: boolean, clock: WorkflowClock, settlement: Settlement): Promise<true | "backedOff" | Lost | Rejected | FailedRun>;
   backoff(tx: WorkflowClient, run: OwnedRun, step: SettlingStep, error: unknown, clock: WorkflowClock, settlement?: Settlement): Promise<true | Lost | Rejected | FailedRun>;
   complete(tx: WorkflowClient, run: OwnedRun, completion: Completion, clock: WorkflowClock, settlement?: Settlement & { outstanding?: boolean }): Promise<true | Lost | FailedRun>;
   fail(tx: WorkflowClient, run: OwnedRun, failure: WorkflowFailure, clock: WorkflowClock): Promise<true | Lost>;
@@ -177,12 +178,8 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     ))!;
     return { due: Boolean(facts.due), beforeDeadline: Boolean(facts.before_deadline), withinRenewalCap: Boolean(facts.within_renewal_cap) };
   };
-  const later = async (tx: WorkflowClient, now: Timestamp, seconds: number): Promise<Timestamp> => {
-    if (!Number.isFinite(seconds) || seconds < 0) throw new Error(`[logic-sdk] invalid workflow duration: ${seconds} seconds.`);
-    const { at } = (await one<{ at: Timestamp | null }>(tx, statements.addDelay, [now, String(seconds)]))!;
-    if (at === null) throw new Error(`[logic-sdk] workflow duration ${seconds} seconds produces an unrepresentable deadline.`);
-    return at;
-  };
+  const later = async (tx: WorkflowClient, now: Timestamp, seconds: number) =>
+    (await one<{ at: Timestamp }>(tx, statements.addDelay, [now, String(seconds)]))!.at;
   const hasRoom = async (tx: WorkflowClient, key: RunKey) =>
     Number((await one<{ count: string | number }>(tx, statements.countSteps, keyOf(key)))!.count) < 1_000;
 
@@ -193,7 +190,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
   });
   const failureOf = (decision: "failMisuse" | "failUnknownOutcome", settlement?: Settlement): WorkflowFailure =>
     decision === "failMisuse"
-      ? { reason: "misuse", message: "The workflow handler must await each durable call before starting another or returning." }
+      ? { reason: "misuse", message: settlement?.misuseMessage ?? "The workflow handler must await each durable call before starting another or returning." }
       : { reason: "unknownOutcome", message: `The outcome of action ${settlement!.unresolvedAction} is unknown.`, step: settlement!.unresolvedAction! };
   async function failAt(tx: WorkflowClient, run: OwnedRun, failure: WorkflowFailure, now: Timestamp): Promise<FailedRun> {
     requireRow(await query(tx, statements.failAt, [encodeWorkflowValue(failure, "workflow failure"), now, ...receiptOf(run)]), "failure");
@@ -225,12 +222,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     requireRow(rows, "journal update");
   }
 
-  async function answerWait(tx: WorkflowClient, key: RunKey, row: RunRow, entry: StepRow | undefined, value: string, now: Timestamp) {
-    if (!entry) throw new Error("[logic-sdk] workflows: open wait is missing its journal entry");
-    const decision = decideStep(entry.kind, entry.status, "answer", {
-      matchesWait: entry.step === row.wait_step && entry.wait === row.waiting_for,
-    });
-    if (decision !== "settleWait") throw new Error("[logic-sdk] the open workflow wait does not match its journal entry.");
+  async function answerWait(tx: WorkflowClient, key: RunKey, entry: StepRow, value: string, now: Timestamp) {
     await updateStep(tx, key, entry, { status: "done", attempts: 0, result: value, error: null }, now, null);
   }
 
@@ -274,7 +266,6 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
       if ("delay" in timer.time) at = await later(tx, now, timer.time.delay);
       else {
         const requested = timer.time.at.getTime();
-        if (!Number.isFinite(requested)) throw new Error("[logic-sdk] invalid workflow sleep date.");
         at = (await one<{ at: Timestamp }>(tx, statements.sleepAt, [now, requested]))!.at;
       }
       await insertStep(tx, run, timerEntry(step, "sleep", null, "done", null), now, run.receipt);
@@ -288,7 +279,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     }
     const deadline = timer.timeout === undefined ? null : await later(tx, now, timer.timeout);
     await insertStep(tx, run, timerEntry(step, "wait", timer.wait, "open", null), now, run.receipt);
-    requireRow(await query(tx, statements.parkWait, [timer.wait, step, deadline, deadline, ...receiptOf(run)]), "wait registration");
+    requireRow(await query(tx, statements.parkWait, [timer.wait, step, deadline, Number(timer.timeout !== undefined), ...receiptOf(run)]), "wait registration");
     return "parked";
   }
 
@@ -331,7 +322,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     else await insertStep(tx, run, functionEntry(step, result, null), now, receipt);
 
     if (!selfCancelled && (decision === "failMisuse" || settlement?.misuse))
-      return failAt(tx, run, failureOf("failMisuse"), now);
+      return failAt(tx, run, failureOf("failMisuse", settlement), now);
     if (decision === "backoff")
       requireRow(await query(tx, statements.backoff, [await later(tx, now, backoff(attempts)), ...receiptOf(run)]), "backoff");
     return true;
@@ -377,7 +368,6 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     },
 
     async resume(tx, key, wait, value, clock) {
-      if (!isPlainObject(value)) throw new Error("[logic-sdk] a workflow wait must produce a plain object.");
       const encoded = encodeWorkflowValue(value, "workflow wait value")!;
       const row = await lock(tx, key);
       if (!row) return "missing";
@@ -388,7 +378,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
       const beforeDeadline = timed && matchesWait && (await timeFacts(tx, row, now)).beforeDeadline;
       switch (decideRun(row.status, "resume", { matchesWait, timed, beforeDeadline })) {
         case "resume":
-          await answerWait(tx, key, row, entry, encoded, now);
+          await answerWait(tx, key, entry!, encoded, now);
           requireRow(await query(tx, statements.settleWait, [now, ...keyOf(key), row.wait_step]), "wait resumption");
           return "resumed";
         case "keep":
@@ -411,7 +401,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
         wait: row.wait_step === null ? "none" : row.deadline !== null && !facts.beforeDeadline ? "expired" : "open",
       });
       if (!decision) return false;
-      if (decision === "expireAndClaim") await answerWait(tx, target, row, entry, "null", now);
+      if (decision === "expireAndClaim") await answerWait(tx, target, entry!, "null", now);
       const receipt = crypto.randomUUID();
       requireRow(await query(tx, statements.claim, [receipt, now, await later(tx, now, lease), ...keyOf(target)]), "claim");
       return { ...target, receipt };
@@ -460,6 +450,14 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
       if (tx.step !== step.step) return "rejected";
       const recorded = await settleStep(tx, tx.owner, step, { result }, clock, "recordStep", undefined, true);
       return recorded === true ? true : "rejected";
+    },
+
+    async recordFailure(tx, run, step, error, retryable, clock, settlement) {
+      if (retryable) {
+        const backedOff = await settleStep(tx, run, step, { error }, clock, "backoff", settlement);
+        if (backedOff !== "rejected") return backedOff === true ? "backedOff" : backedOff;
+      }
+      return settleStep(tx, run, step, { error }, clock, "recordStep", settlement);
     },
 
     backoff: (tx, run, step, error, clock, settlement) => settleStep(tx, run, step, { error }, clock, "backoff", settlement),
@@ -524,7 +522,6 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
 
     async prune(tx, before) {
       const cutoff = before.getTime();
-      if (!Number.isFinite(cutoff)) throw new Error("[logic-sdk] workflow prune needs a valid before date.");
       const candidates = await query<Pick<RunRow, "workflow" | "run_id" | "status">>(tx, statements.lockPrunable, [cutoff]);
       let deleted = 0;
       for (const row of candidates) {

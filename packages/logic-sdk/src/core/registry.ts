@@ -1,7 +1,8 @@
-import { workflowStore, type WorkflowClient } from "../adapters/stored-workflows.ts";
+import { endWorkflowTurn, runWorkflowTurn, WorkflowStorageError, type MutationCheckpoint } from "./workflow-runner.ts";
+import { workflowStore, type WorkflowClient, type SelfCancelledTransaction, type WorkflowMutationTransaction } from "../adapters/stored-workflows.ts";
 import { AppError, CaughtNestedFailure, describeIssues, forbiddenOf, messageOf, moduleOf, PRIVATE, callerOf, type ErrorKind } from "./errors.ts";
 import { inProcess } from "./in-process.ts";
-import { ADAPTERS, deliveryOf, isPlainObject, makeJobs, replaceKeyOf, workersOf } from "./jobs.ts";
+import { ADAPTERS, assertPlain, deliveryOf, isPlainObject, makeJobs, replaceKeyOf, workersOf } from "./jobs.ts";
 import { assertTimeZone, parseSchedule } from "./schedule.ts";
 import { decodeWorkflowValue, encodeWorkflowValue } from "./workflow-values.ts";
 import { BRAND, INTERNAL } from "./types.ts";
@@ -311,6 +312,8 @@ interface TxState {
   pending: Promise<unknown>[];
   wakes: WorkflowJob[];
   workflowTail?: Promise<unknown>;
+  workflowStep?: WorkflowMutationTransaction;
+  selfCancelled?: SelfCancelledTransaction;
   admissionClosed?: true;
   /** Set before COMMIT or ROLLBACK: the mutation's ctx refuses use from then on (see `live`). */
   ended?: true;
@@ -332,6 +335,7 @@ interface Frame {
   /** A scheduled call's own run: which job and try, for `wrap`'s call. */
   job?: { id: string; attempt: number };
   tx?: TxState;
+  workflowStep?: { stepId?: string; checkpoint?: MutationCheckpoint };
 }
 
 /** What a mutation throws at commit when a nested mutation failed and was caught: the transaction they share is doomed. */
@@ -376,34 +380,6 @@ function freezeConfig(value: unknown): unknown {
     return v;
   };
   return freeze(structuredClone(value));
-}
-
-/**
- * Plain data, what survives JSON: plain objects, arrays, strings, finite numbers, booleans, null (undefined is dropped).
- * Anything else (a Date, a Map, a class instance, a function, a cycle) is rejected with its path.
- */
-function assertPlain(value: unknown, what: string, hint: string): void {
-  const seen = new Set<object>();
-  const check = (v: unknown, path: string): void => {
-    const fail = (found: string): never => {
-      throw new Error(`[logic-sdk] ${what} isn't plain data${path ? ` at ${path}` : ""}: ${found}. ${hint}.`);
-    };
-    if (v === null || v === undefined || typeof v === "string" || typeof v === "boolean") return;
-    if (typeof v === "number") {
-      if (!Number.isFinite(v)) fail(String(v));
-      return;
-    }
-    if (typeof v !== "object") return fail(`a ${typeof v}`);
-    if (seen.has(v)) fail("a circular reference");
-    seen.add(v);
-    if (Array.isArray(v)) v.forEach((item, i) => check(item, `${path}[${i}]`));
-    else {
-      if (!isPlainObject(v)) fail(`a ${v.constructor?.name ?? "class instance"}`);
-      for (const [k, item] of Object.entries(v)) check(item, path ? `${path}.${k}` : k);
-    }
-    seen.delete(v);
-  };
-  check(value, "");
 }
 
 /**
@@ -628,7 +604,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     scope: frame.scope,
     config: config as any, // Frozen<Cf> here; each app's ctx types it from its own Config
     now,
-    run: (fn: Fn, input?: unknown, options?: RunOptions) => invoke(fn, input, enter(frame, options), allowed, moduleOf(id)),
+    run: (fn: Fn, input?: unknown, options?: RunOptions) => invoke(fn, input, enter({ ...frame, workflowStep: undefined }, options), allowed, moduleOf(id)),
   });
   const queryCtx = (frame: Frame, id: string): QueryCtx<any> => ({
     ...baseCtx(frame, id, ["query"]),
@@ -642,15 +618,15 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     const client = { db: tx.db, check: () => { if (tx.ended) throw usedAfterEnd(id, verb); } };
     // A transaction's row lock does not order two operations running on its own connection.
     let work: () => Promise<T>;
-    const pending = (tx.workflowTail ?? Promise.resolve()).then(() => work());
-    tx.pending.push(pending);
-    tx.workflowTail = pending;
-    pending.catch(() => {}); // surfaced at commit even if the handler didn't await it
     try {
       work = prepare(client);
     } catch (error) {
       work = () => Promise.reject(error);
     }
+    const pending = (tx.workflowTail ?? Promise.resolve()).then(work);
+    tx.pending.push(pending);
+    tx.workflowTail = pending;
+    pending.catch(() => {}); // surfaced at commit even if the handler didn't await it
     return pending;
   }
 
@@ -691,7 +667,18 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
       cancel: (workflow, options) => admitWorkflow(tx, id, "ctx.cancel", (client) => {
         const name = workflowId(workflow);
         const { runId } = options;
-        return () => store!.cancel(client, { workflow: name, runId }, workflowClock);
+        return async () => {
+          const step = tx.workflowStep;
+          if (step?.owner.workflow === name && step.owner.runId === runId) {
+            const cancelled = await store!.cancelOwnRun({ ...client, ...step }, workflowClock).catch((error) => {
+              throw new WorkflowStorageError(error);
+            });
+            if (cancelled === "lost") throw endWorkflowTurn;
+            if (cancelled) tx.selfCancelled = tx.workflowStep = cancelled;
+            return Boolean(cancelled);
+          }
+          return store!.cancel(client, { workflow: name, runId }, workflowClock);
+        };
       }),
       emit: (event, payload) => {
         if (tx.admissionClosed || tx.ended) throw usedAfterEnd(id, "ctx.emit");
@@ -766,7 +753,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
   const actionCtx = (frame: Frame, id: string): ActionCtx<any> => ({
     ...baseCtx(frame, id, ["query", "mutation", "action"]),
     signal: frame.signal,
-    stepId: undefined,
+    stepId: frame.workflowStep?.stepId,
     services,
   });
 
@@ -776,6 +763,8 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
       return rows.length > 0;
     }
     : undefined;
+
+  const workflowByName = new Map(workflows.map(({ id, workflow }) => [id, workflow]));
 
   const { toJobs, deliver, jobs, due, checkHold, checkRetries, checkQueue, yours } = makeJobs({
     listeners,
@@ -788,6 +777,20 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     storedScope,
     failedStore,
     hasDueWorkflows,
+    async runWorkflow(job, queued) {
+      const definition = workflowByName.get(job.workflow);
+      if (!definition) return;
+      const run = await sql!.transaction((db) => store!.claim({ db }, job, workflowClock));
+      if (!run) return;
+      return runWorkflowTurn(run, {
+        sql: sql!, store: store!, clock: workflowClock, lease: jobsAdapter.workflows!.lease,
+        definition, errors, error: errorFor(job.workflow, [job.workflow]), idOf,
+        load: (scope) => jobScope!.load!({ db: database?.db, config }, scope),
+        parse: parseOwn,
+        invoke: (fn, input, scope, eventDepth, workflowStep) =>
+          invoke(fn, input, { scope, trail: [], eventDepth, queued, workflowStep }, ["query", "mutation", "action"]),
+      });
+    },
     maxEventDepth,
     queues: options.jobs?.queues ?? [],
     now,
@@ -863,6 +866,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
       const input = await prepare();
       const committed = await commitWithRetries(database, frame, id, (tx) => execute(input, mutationCtx({ ...frame, tx }, tx, id), tx));
 
+      if (committed.selfCancelled) frame.workflowStep?.checkpoint?.cancelled();
       // committed. Nothing below may fail the caller.
       // a try past its timeout is settled already: what it still commits is delivered now, not after it
       await afterCommit(committed.events, committed.jobs, frame.stop?.aborted ? undefined : frame.queued);
@@ -879,9 +883,11 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     frame: Frame,
     id: string,
     run: (tx: TxState) => Promise<unknown>,
-  ): Promise<{ out: unknown; events: Envelope[]; jobs: Job[] }> {
+  ): Promise<{ out: unknown; events: Envelope[]; jobs: Job[]; selfCancelled: boolean }> {
+    const checkpoint = frame.workflowStep?.checkpoint;
     for (let attempt = 1; ; attempt++) {
       const attemptTx: { current?: TxState } = {};
+      let committing = false;
       try {
         return await database.transaction(async (txDb) => {
           // fresh per attempt, so a retry never reuses events from a failed attempt
@@ -890,21 +896,23 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
             events: [], parsed: new Map(), calls: [], pending: [], wakes: [],
           };
           attemptTx.current = tx;
+          if (checkpoint) tx.workflowStep = { db: txDb, owner: checkpoint.run, step: checkpoint.step };
           let out: unknown;
           try {
             out = await run(tx);
             const pending = await Promise.allSettled(tx.pending);
             const rejected = pending.find((result) => result.status === "rejected");
             if (rejected) throw rejected.reason;
+            // A caught nested failure still dooms the transaction, and its cause can still make it retryable.
+            if (tx.doomed) throw caughtNestedFailure(id, tx);
+            if (checkpoint) await checkpoint.record(tx.workflowStep!, out, tx.selfCancelled);
           } finally {
             tx.ended = true; // before COMMIT or ROLLBACK, as postgres.js does: what floats past here can't reach it
           }
-          // a nested failure was caught: a bug, so its own error, with the failure as its cause (Ecto's aborted
-          // transaction). Retries still see a deadlock: `retryable` walks causes
-          if (tx.doomed) throw caughtNestedFailure(id, tx);
+          committing = true;
           const jobs = toJobs(tx.events, tx.calls, tx.parsed);
           if (jobs.length) await jobsAdapter.enqueue?.(txDb, jobs);
-          return { out, events: tx.events, jobs: [...jobs, ...tx.wakes] };
+          return { out, events: tx.events, jobs: [...jobs, ...tx.wakes], selfCancelled: Boolean(tx.selfCancelled) };
         });
       } catch (e) {
         // a lost race dooms the transaction even when a caller caught it and went on: Postgres then fails the next
@@ -916,7 +924,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
           await new Promise((r) => setTimeout(r, Math.random() * 20 * attempt));
           continue;
         }
-        throw e;
+        throw checkpoint && (committing || !attemptTx.current) ? new WorkflowStorageError(e) : e;
       }
     }
   }
@@ -964,9 +972,8 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         return sql!.transaction((db) => store!.cancel({ db }, { workflow: name, runId }, workflowClock));
       },
       async prune({ before }) {
-        const cutoff = new Date(before.getTime());
         if (!store) return 0;
-        return sql!.transaction((db) => store.prune({ db }, cutoff));
+        return sql!.transaction((db) => store.prune({ db }, before));
       },
     },
     idOf,
@@ -982,7 +989,11 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         return own ? { ...job, scope: storedScope(own, `${listener.id}'s scope`) } : job;
       },
       due,
-      hasDueWorkflows,
+      dueWorkflows: store && (async (cutoff) => {
+        const rows = await sql!.query(sql!.db, jobsAdapter.workflows!.statements.drainDue, [cutoff]);
+        return rows.map(({ workflow, run_id, at, ms }) =>
+          ({ workflow: workflow as string, runId: run_id as string, at: at as string | number, ms: Number(ms) }));
+      }),
     },
   };
 }

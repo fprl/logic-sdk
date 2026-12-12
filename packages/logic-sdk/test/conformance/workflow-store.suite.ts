@@ -351,8 +351,8 @@ export function workflowStoreSuite(name: string, target: WorkflowTarget) {
       await seed(env, "running");
       await run(operations.record);
       const before = await snapshot(env);
-      expect(await run((store, tx) => store.complete(tx, owner, { output: { value: "\ud800" } }, clock))).toEqual({
-        outcome: "failed", failure: { reason: "threw", message: expect.stringMatching(/output.*value.*surrogate/) },
+      expect(await run((store, tx) => store.complete(tx, owner, { output: { value: new Date(now) } }, clock))).toEqual({
+        outcome: "failed", failure: { reason: "threw", message: expect.stringMatching(/output.*value.*Date/) },
       });
       const after = await snapshot(env);
       checkStatus(after.run, "failed");

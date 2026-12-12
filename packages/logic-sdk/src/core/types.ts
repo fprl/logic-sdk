@@ -1124,7 +1124,7 @@ export interface Registry<S extends object = object, Mods extends Record<string,
     delivery(listener: RegisteredListener, payload: unknown, scope: S | undefined): Delivery;
     /** The cron runs due in a minute, for `t.jobs.tick`; with `only`, that cron's run, due or not (`t.jobs.perform`). */
     due(at: Date, only?: string): CronJob[];
-    hasDueWorkflows?(cutoff: number): Promise<boolean>;
+    dueWorkflows?(cutoff: number): Promise<readonly { workflow: string; runId: string; at: string | number; ms: number }[]>;
   };
 }
 

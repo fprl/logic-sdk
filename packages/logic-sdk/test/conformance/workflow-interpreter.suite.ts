@@ -697,6 +697,44 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       });
     });
 
+    check("parking leaves the handler suspended without entering catch or finally", async ({ app }) => {
+      let caught = 0;
+      let finalized = 0;
+      const wf = workflow({ async handler(ctx) {
+        try {
+          await ctx.sleep({ delay: 1 });
+        } catch {
+          caught++;
+        } finally {
+          finalized++;
+        }
+        return "resumed";
+      } });
+      const start = launch(wf);
+      await inTest(app({ approvals: { wf, start } }), async (t) => {
+        await t.as(scope).run(start);
+        await t.jobs.drain();
+        expect([caught, finalized]).toEqual([0, 0]);
+        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "waiting" });
+        await t.jobs.drain({ until: at(1) });
+        expect([caught, finalized]).toEqual([0, 1]);
+        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "done", output: "resumed" });
+      });
+    });
+
+    check("a timeout beyond the storage range cannot register an untimed wait", async ({ app, query }) => {
+      const wf = workflow({ waits: { decision: payload }, async handler(ctx) {
+        await ctx.wait("decision", { timeout: 9e12 });
+      } });
+      const start = launch(wf);
+      await inTest(app({ approvals: { wf, start } }), async (t) => {
+        await t.as(scope).run(start);
+        await expect(t.jobs.drain()).rejects.toThrow(/wait registration/);
+        expect(await t.registry.workflows.get(wf, { runId: "x" })).toMatchObject({ status: "running" });
+        expect(await query("select step from logic_workflow_steps", [], t.db)).toEqual([]);
+      });
+    });
+
     check("drain reselects newly due workflow work before a later scheduled cancellation", async ({ app }) => {
       const wf = workflow({ async handler(ctx) {
         await ctx.sleep({ delay: 1 });

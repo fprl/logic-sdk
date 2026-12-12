@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { cloudflareQueue } from "../../src/cloudflare.ts";
 import { WORKFLOW_LIFECYCLE, WORKFLOW_STEP_LIFECYCLE } from "../../src/core/workflows.ts";
-import { describeModules, inProcess, init, type Job, type Runner, type SqlDatabase, type StoredJob, type WorkflowJob } from "../../src/index.ts";
+import { describeModules, inProcess, init, type Job, type FailureInfo, type SqlDatabase, type StoredJob, type WorkflowJob } from "../../src/index.ts";
 import { databaseQueue, outbox } from "../../src/postgres.ts";
 import { createTestRegistry } from "../../src/testing.ts";
 import * as sqlite from "../../src/sqlite.ts";
 import { sqliteWorkflowDatabase } from "../support/workflow-connections.ts";
 
-const { workflow, mutation, error, createRegistry } = init<{ scope: object; db: object }>();
+const { workflow, mutation, action, error, createRegistry } = init<{ scope: object; db: object }>();
 const tx = {};
 const sql: SqlDatabase = {
   db: tx,
@@ -142,24 +142,32 @@ test("phase 2: SQLite refuses workflow signals in failed storage and in the jobs
 test("phase 2: a workflow execution error does not stop ordinary work in the same delivery", async () => {
   const { database, close } = await sqliteWorkflowDatabase();
   try {
-    for (const adapter of [sqlite.databaseQueue(), sqlite.outbox(inProcess())]) {
-      adapter.connect!({ sql: database, workers: { takes: () => false, wake: () => {} } });
-      const ordinary: StoredJob = { kind: "call", id: "ordinary", fn: "approvals.work", input: null, scope: {}, depth: 0, attempts: 1 };
-      const jobs = [wake, ordinary];
-      await database.transaction((db) => adapter.enqueue!(db, jobs));
-      const ran: string[] = [];
-      const failures: string[] = [];
-      const runner: Runner = {
-        async run(job) {
-          if (job.kind === "workflow") throw new Error("workflow execution failed");
-          ran.push(job.id);
-          return "done";
+    for (const stored of [sqlite.databaseQueue(), sqlite.outbox(inProcess())]) {
+      const order: string[] = [];
+      const failures: FailureInfo[] = [];
+      const wf = workflow({ async handler() { throw new Error("workflow execution failed"); } });
+      const ordinary = action({ async handler() { order.push("ordinary"); } });
+      const start = mutation({ async handler(ctx) {
+        ctx.schedule(ordinary, undefined, { delay: 0 });
+        await ctx.start(wf);
+      } });
+      const registry = createRegistry({
+        modules: { approvals: { wf, ordinary, start } },
+        database: { adapter: database },
+        jobs: {
+          adapter: { ...stored, deliver: (jobs, runner) => stored.deliver([...jobs].reverse(), runner) },
+          scope,
         },
-        report(_failure, job) { failures.push(job.id); },
-      };
-      await adapter.deliver(jobs, runner);
-      expect(ran).toEqual([ordinary.id]);
-      expect(failures).toEqual([wake.id]);
+        onError(error, info) {
+          order.push((error as Error).message);
+          failures.push(info);
+        },
+      });
+      await registry.as({}).run(start);
+      expect(order).toEqual(["workflow execution failed", "ordinary"]);
+      expect(failures).toEqual([expect.objectContaining({
+        source: "approvals.wf", outcome: "failed", job: expect.objectContaining({ kind: "workflow" }),
+      })]);
       expect(await database.query(database.db, "select id from logic_jobs", [])).toEqual([]);
     }
   } finally {

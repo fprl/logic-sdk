@@ -1,4 +1,3 @@
-import { workflowsNotImplemented } from "./workflows.ts";
 import {
   type Caller,
   type DatabaseAdapter,
@@ -10,7 +9,6 @@ import {
   type Fn,
   type FnIn,
   type FnOut,
-  type Job,
   type JobOutcome,
   type JobsAdapter,
   type Listener,
@@ -92,6 +90,7 @@ interface Open<S extends object, Mods extends Record<string, object>, Cf, Sv, E>
   stubs: Map<Fn, (ctx: never, input: never) => Promise<unknown>>;
   queued: Delivery[];
   scheduled: CallJob[];
+  heldAt: WeakMap<CallJob | Delivery, number>;
   /** Job failures (listeners, crons, scheduled calls) during the current call. */
   failures: unknown[];
   close(): Promise<void>;
@@ -104,7 +103,10 @@ class Rollback extends Error {}
  * is everything else; the rest runs now. It holds and replaces what your app's adapter does, so a test fails where
  * production would.
  */
-const testJobs = (mode: TestOptions["jobs"], app: JobsAdapter | undefined, queued: Delivery[], scheduled: CallJob[]): JobsAdapter => ({
+const testJobs = (
+  mode: TestOptions["jobs"], app: JobsAdapter | undefined, queued: Delivery[], scheduled: CallJob[],
+  heldAt: WeakMap<CallJob | Delivery, number>, now: () => Date, draining: () => boolean,
+): JobsAdapter => ({
   name: app?.name,
   holds: app?.holds,
   replaces: app?.replaces,
@@ -115,7 +117,7 @@ const testJobs = (mode: TestOptions["jobs"], app: JobsAdapter | undefined, queue
   async deliver(jobs, runner) {
     for (const job of jobs) {
       if (job.kind === "workflow") {
-        if (mode !== "manual") await runner.run(job);
+        if (mode !== "manual" && !draining()) await runner.run(job);
         continue;
       }
       const key = replaceKeyOf(job);
@@ -123,10 +125,13 @@ const testJobs = (mode: TestOptions["jobs"], app: JobsAdapter | undefined, queue
         const waiting = scheduled.findIndex((c) => replaceKeyOf(c) === key);
         if (waiting >= 0) scheduled.splice(waiting, 1);
       }
-      const waits = job.runAt !== undefined || (mode === "manual" && job.kind !== "cron");
+      const waits = job.runAt !== undefined || ((mode === "manual" || draining()) && job.kind !== "cron");
       if (!waits) await runner.run({ ...job, attempts: 1 }); // one try, like inProcess(): reported, so the test sees it
-      else if (job.kind === "call") scheduled.push(job);
-      else if (job.kind === "delivery" && !(job.unique && queued.some((q) => q.unique === job.unique))) queued.push(job);
+      else if (job.kind !== "cron") {
+        heldAt.set(job, job.runAt === undefined ? now().getTime() : Date.parse(job.runAt));
+        if (job.kind === "call") scheduled.push(job);
+        else if (!(job.unique && queued.some((q) => q.unique === job.unique))) queued.push(job);
+      }
     }
   },
 });
@@ -142,14 +147,6 @@ function onlyPassed(services: object): object {
       throw new Error(`[logic-sdk] services.${key} wasn't passed to createTestRegistry: pass it, createTestRegistry(registry, { services: { ${key} } }).`);
     },
   });
-}
-
-/** Removes the jobs that are due from `list` and returns them. */
-function takeDue<T extends Job>(list: T[], cutoff: number): T[] {
-  const due = (job: T) => !job.runAt || Date.parse(job.runAt) <= cutoff;
-  const ready = list.filter(due);
-  list.splice(0, list.length, ...list.filter((job) => !due(job)));
-  return ready;
 }
 
 /**
@@ -173,6 +170,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
   const now = typeof fixed === "function" ? fixed : fixed === undefined ? undefined : () => new Date(fixed);
   /** While `drain()` runs a job that waited, the time it was due: what `ctx.now()` reads then. */
   let travelled: number | undefined;
+  let draining = false;
   const clock = () => {
     const base = (now ?? registryOptions.now ?? (() => new Date()))();
     return travelled !== undefined && travelled > base.getTime() ? new Date(travelled) : base;
@@ -191,6 +189,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
     const queued: Delivery[] = [];
     const scheduled: CallJob[] = [];
     const failures: unknown[] = [];
+    const heldAt = new WeakMap<CallJob | Delivery, number>();
     const derived = registry[INTERNAL].derive({
       database,
       services: onlyPassed(options.services ?? {}),
@@ -198,7 +197,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
       now: clock,
       stubs,
       record: (e) => events.push(e),
-      adapter: testJobs(options.jobs, registryOptions.jobs?.adapter, queued, scheduled),
+      adapter: testJobs(options.jobs, registryOptions.jobs?.adapter, queued, scheduled, heldAt, clock, () => draining),
       failed: null, // failures throw in the test instead
       waitUntil: undefined, // listeners finish before a call returns, inside the test
       onError(error, info) {
@@ -206,7 +205,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
         registryOptions.onError?.(error, info);
       },
     });
-    return { registry: derived, db, events, stubs, queued, scheduled, failures, close };
+    return { registry: derived, db, events, stubs, queued, scheduled, heldAt, failures, close };
   }
 
   /** Run `work`, then throw the first listener failure since the last one thrown (calls through `t.registry` included). */
@@ -292,24 +291,56 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
         const state = current();
         const end = until === undefined ? clock() : new Date(until);
         if (Number.isNaN(end.getTime())) throw new Error(`[logic-sdk] drain({ until }) needs a valid date (got ${String(until)}).`);
+        const cutoff = end.getTime();
+        const ordinary = new WeakMap<Delivery | CallJob, number>();
+        let runs = new Map<string, { at: string | number; generation: number }>();
+        let lastRun: string | undefined;
+        let createdIn = 1;
+        const previousTime = travelled;
+        const wasDraining = draining;
+        draining = true;
         try {
-          for (let round = 1; ; round++) {
-            const ready = [...takeDue(state.queued, end.getTime()), ...takeDue(state.scheduled, end.getTime())];
-            if (!ready.length) {
-              const hasDueWorkflows = state.registry[INTERNAL].hasDueWorkflows;
-              if (hasDueWorkflows && await hasDueWorkflows(end.getTime())) return workflowsNotImplemented();
-              return;
+          for (;;) {
+            let job: Delivery | CallJob | undefined;
+            let jobTime = Infinity;
+            for (const item of [...state.queued, ...state.scheduled]) {
+              if (!ordinary.has(item)) ordinary.set(item, createdIn);
+              const at = state.heldAt.get(item)!;
+              if (at <= cutoff && at < jobTime) {
+                job = item;
+                jobTime = at;
+              }
             }
-            if (round > 100) throw new Error("[logic-sdk] drain() ran 100 rounds and jobs are still due: does one reschedule itself, inside `until`, more often than you meant?");
-            ready.sort((a, b) => (a.runAt ?? "").localeCompare(b.runAt ?? ""));
-            for (const job of ready) {
-              // the job runs at the time it was due, so a self-rescheduling one moves forward and its checks see that time
-              if (job.runAt) travelled = Math.max(travelled ?? 0, Date.parse(job.runAt));
-              await settle(state, () => state.registry.jobs.run(job));
+
+            const due = await state.registry[INTERNAL].dueWorkflows?.(cutoff) ?? [];
+            const next = new Map<string, { at: string | number; generation: number }>();
+            for (const row of due) {
+              const key = JSON.stringify([row.workflow, row.runId]);
+              const previous = runs.get(key);
+              next.set(key, { at: row.at, generation: key !== lastRun && previous?.at === row.at ? previous.generation : createdIn });
+            }
+            runs = next;
+            const run = due[0];
+            const pickRun = run && run.ms <= jobTime;
+            if (!job && !pickRun) return;
+            lastRun = pickRun ? JSON.stringify([run.workflow, run.runId]) : undefined;
+            const generation = lastRun === undefined ? ordinary.get(job!)! : runs.get(lastRun)!.generation;
+            if (generation > 100) throw new Error("[logic-sdk] drain() ran 100 generations and jobs are still due: does one reschedule itself inside `until`?");
+            travelled = Math.max(clock().getTime(), pickRun ? run.ms : jobTime);
+            createdIn = generation + 1;
+            if (pickRun) {
+              await settle(state, () => state.registry.jobs.run({
+                kind: "workflow", id: crypto.randomUUID(), workflow: run.workflow, runId: run.runId, queue: "default", attempts: 1,
+              }));
+            } else {
+              if (job!.kind === "delivery") state.queued.splice(state.queued.indexOf(job!), 1);
+              else state.scheduled.splice(state.scheduled.indexOf(job!), 1);
+              await settle(state, () => state.registry.jobs.run(job!));
             }
           }
         } finally {
-          travelled = undefined;
+          travelled = previousTime;
+          draining = wasDraining;
         }
       },
       perform(target: Listener<any> | Cron, ...rest: any[]) {

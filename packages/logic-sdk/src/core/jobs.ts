@@ -28,10 +28,41 @@ import type {
   RunJobOptions,
   Runner,
   ScopeMatch,
+  WorkflowJob,
+  WorkflowFailure,
 } from "./types.ts";
 
 export const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
+
+/**
+ * Plain data, what survives JSON: plain objects, arrays, strings, finite numbers, booleans, null (undefined is dropped).
+ * Anything else (a Date, a Map, a class instance, a function, a cycle) is rejected with its path.
+ */
+export function assertPlain(value: unknown, what: string, hint: string, allowUndefined = true): void {
+  const seen = new Set<object>();
+  const check = (v: unknown, path: string): void => {
+    const fail = (found: string): never => {
+      throw new Error(`[logic-sdk] ${what} isn't plain data${path ? ` at ${path}` : ""}: ${found}. ${hint}.`);
+    };
+    if (v === null || typeof v === "string" || typeof v === "boolean") return;
+    if (v === undefined && allowUndefined) return;
+    if (typeof v === "number") {
+      if (!Number.isFinite(v)) fail(String(v));
+      return;
+    }
+    if (typeof v !== "object") return fail(`a ${typeof v}`);
+    if (seen.has(v)) fail("a circular reference");
+    seen.add(v);
+    if (Array.isArray(v)) v.forEach((item, i) => check(item, `${path}[${i}]`));
+    else {
+      if (!isPlainObject(v)) fail(`a ${v.constructor?.name ?? "class instance"}`);
+      for (const [k, item] of Object.entries(v)) check(item, path ? `${path}.${k}` : k);
+    }
+    seen.delete(v);
+  };
+  check(value, "");
+}
 
 /**
  * JSON with object keys sorted, so `{ a, b }` and `{ b, a }` are one input, like TanStack Query's `hashKey`. Undefined
@@ -176,6 +207,7 @@ export interface JobsDeps {
   /** `jobs.failed`: where failed jobs are kept when the adapter keeps none. */
   failedStore: FailedJobs | undefined;
   hasDueWorkflows?(): Promise<boolean>;
+  runWorkflow(job: WorkflowJob, queued?: Job[]): Promise<WorkflowFailure | undefined>;
   maxEventDepth: number;
   /** `jobs.queues`: the queues besides `"default"`. */
   queues: readonly string[];
@@ -344,7 +376,16 @@ export function makeJobs(deps: JobsDeps) {
    * `deliver` to run once this one is settled; without it (`registry.jobs.run`, in a consumer) they're delivered at once.
    */
   async function runJob(job: Job, { attempt = 1, fail }: RunJobOptions = {}, queued?: Job[]): Promise<JobOutcome> {
-    if (job.kind === "workflow") return workflowsNotImplemented();
+    if (job.kind === "workflow") {
+      const info = infoOf(job);
+      try {
+        const failure = await deps.runWorkflow(job, queued);
+        if (failure) report(new Error(failure.message), { ...info, outcome: "failed" });
+      } catch (error) {
+        report(error, info);
+      }
+      return "done";
+    }
     const info = infoOf(job, attempt);
     // read before narrowing: a job queued by another version can have a kind this one doesn't know
     const { id, kind }: { id: string; kind: string } = job;
@@ -458,10 +499,7 @@ export function makeJobs(deps: JobsDeps) {
   const runnerInto = (queued: Job[]): Runner => ({
     // a job the adapter runs here and doesn't record itself (inProcess) is kept by the store, if there's one
     run: async (job, options) => {
-      if (job.kind === "workflow") {
-        await runJob(job, options, queued).catch((error) => report(error, infoOf(job)));
-        return "done";
-      }
+      if (job.kind === "workflow") return runJob(job, options, queued);
       return runJob(job, { ...options, fail: options?.fail ?? (failedStore && ((error) => failedStore.fail(job, error))) }, queued);
     },
     report: (e, job, attempt) => report(e, infoOf(job, attempt)),
