@@ -6,7 +6,7 @@ import { createRegistry } from "../logic/init";
 import { modules } from "../logic/modules";
 
 // Each request builds its registry with its Hyperdrive connection.
-// An outbox sends jobs to Cloudflare Queues after commit.
+// Its jobs go through Cloudflare Queues behind an outbox, so no job is lost between the commit and the send.
 // `wrangler types` generates `Env` from `wrangler.jsonc`.
 export const shopFor = (env: Env, ctx: Pick<ExecutionContext, "waitUntil">) =>
   createRegistry({

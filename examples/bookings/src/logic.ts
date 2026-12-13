@@ -3,7 +3,7 @@ import type { DrizzleDb } from "logic-sdk/drizzle/pg";
 import type { Scope } from "./scope";
 import type { Services } from "./services";
 
-type Config = { scope: Scope; db: DrizzleDb; services: Services }; // any Postgres driver: PGlite in tests, postgres.js in production
+type Config = { scope: Scope; db: DrizzleDb; services: Services }; // any Postgres driver with interactive transactions: PGlite in tests, postgres.js in production
 
 /** What helpers take: `findBooking(ctx, id)`. A mutation's ctx works where a QueryCtx is expected. */
 export type QueryCtx = Query<Config>;

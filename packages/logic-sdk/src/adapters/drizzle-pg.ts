@@ -30,8 +30,9 @@ export type DrizzlePgDatabase<R extends AnyRelations = EmptyRelations> = PgAsync
 
 /**
  * Your database in `Config`: `db: DrizzleDb`. Queries get a `DrizzleReader`, mutations the transaction. It takes any
- * Postgres driver, so tests can use PGlite and production postgres.js. With relational queries (`ctx.db.query`), pass
- * your relations: `DrizzleDb<DrizzlePgDatabase<typeof relations>>`.
+ * Postgres driver with interactive transactions, so tests can use PGlite and production postgres.js. With relational
+ * queries (`ctx.db.query`), pass your relations: `DrizzleDb<DrizzlePgDatabase<typeof relations>>`.
+ * `DrizzleDb<typeof db>` pins one driver's types, such as its raw results.
  */
 export type DrizzleDb<Db extends Transactional = DrizzlePgDatabase> = ReadWrite<DrizzleReader<DrizzleTx<Db>>, DrizzleTx<Db>>;
 

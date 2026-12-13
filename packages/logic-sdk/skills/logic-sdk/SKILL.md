@@ -32,7 +32,7 @@ src/
 
 New module: create the folder, then add one line to `createRegistry({ modules })` in `src/registry.ts`.
 
-An app on several hosts keeps these files in `src/logic/`, with `init.ts` in place of `logic.ts`. It lists its modules once in `modules`, and each host builds its own registry from them (see `examples/shop`).
+An app on several hosts keeps these files in `src/logic/`, with `init.ts` in place of `logic.ts` and `modules.ts` (`export const modules = { bookings, ... }`) in place of `registry.ts`. Each host builds its own registry from `modules` in its own file, such as `src/shop/node.ts` (see `examples/shop`).
 
 ## Writing a function
 
