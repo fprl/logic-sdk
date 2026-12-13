@@ -1,5 +1,13 @@
 # @logic-sdk/cli
 
+## 0.7.2
+
+### Patch Changes
+
+- 593bc0f: The CLI reads a shared modules object from the file that exports it.
+- Updated dependencies [593bc0f]
+  - logic-sdk@0.10.2
+
 ## 0.7.1
 
 ### Patch Changes
