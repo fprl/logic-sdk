@@ -1,5 +1,5 @@
 ---
-// Deploy anywhere: pick a platform, and see the one file that changes.
+// Deploy anywhere: pick a platform to see its entry point.
 import Picker from "./Picker.astro";
 import Section from "./Section.astro";
 import SectionHead from "./SectionHead.astro";
@@ -9,7 +9,7 @@ import { platforms } from "./data";
 <Section id="deploy" tabs>
   <SectionHead
     title="Change frameworks. Change hosts. Keep your modules."
-    lede="Your modules never import a framework or a platform. Use Hono on Node or Cloudflare Workers, or take the same modules to Next.js on Vercel. Each host adds its entry file and its own config."
+    lede="Your modules never import a framework or a platform. Use Hono on Node or Cloudflare Workers, or take the same modules to Next.js on Vercel. Each host has its own registry, entry file and config."
   />
   <Picker label="Run it on" items={platforms} more={{ label: "See all adapters", href: "/docs/reference/adapters" }} />
 </Section>

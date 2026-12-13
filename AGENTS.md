@@ -21,7 +21,7 @@ bun run --filter web dev   # docs site
   - `test/` mirrors it: `core/`, `testing/`, `adapters/`, `hosts/`, `integrations/`, plus `conformance/` (`*.suite.ts`: the jobs table's and every jobs adapter's guarantees, run from `adapters/`), `support/` (shared fixtures) and `types/` (`types.check.ts`, checked by `tsc`).
   - `skills/logic-sdk/SKILL.md` ships in the tarball.
 - `packages/cli`: `logic-sdk list | show | graph`. Static analysis with oxc (`src/analyze.ts`), runtime facts from loading the registry (`src/project.ts`).
-- `examples/shop` (one app on Node, Workers and Next.js) and `examples/bookings` (six modules): both tested against real Postgres (PGlite in tests).
+- `examples/shop` (one app on Node, Workers and Next.js) and `examples/bookings` (six modules) use PGlite by default. Real Postgres tests cover the bookings race and the shop's Workers host.
 - `apps/web`: the docs site.
 - `DESIGN.md`: decisions and why. `RESEARCH.md`: how other stacks do it. `ROADMAP.md`: what's next.
 

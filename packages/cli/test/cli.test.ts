@@ -32,7 +32,7 @@ test("descriptions come from the JSDoc above each export: its first paragraph, o
 
 test("list filters by module and kind", () => {
   const ids = cli(app, "list", "--module", "orders", "--kind", "mutation", "--json").json().map((r: { id: string }) => r.id);
-  expect(ids.sort()).toEqual(["orders.(private) confirmPaid", "orders.confirm"]); // not its action, query or cron, nor stock.hold
+  expect(ids.sort()).toEqual(["orders.(private) confirmPaid", "orders.confirm", "orders.recordPayment"]);
 });
 
 test("show: schemas from the registry, edges from the source (through this module's helpers too)", () => {
@@ -41,7 +41,7 @@ test("show: schemas from the registry, edges from the source (through this modul
   expect(fn.output.properties).not.toHaveProperty("accountId");
   expect(fn.runs).toEqual(["stock.hold"]); // in confirmOrder(ctx, id), a data.ts helper
   expect(fn.emits).toEqual(["orders.confirmed"]);
-  expect(fn.calledBy).toEqual([]);
+  expect(fn.calledBy).toEqual(["orders.awaitPayment"]);
   expect(cli(app, "show", "orders.(private) confirmPaid", "--json").json()).toMatchObject({ private: true, calledBy: ["orders.checkout"] });
   expect(fn.at).toMatchObject({ file: "src/orders/mutations.ts" });
 });
@@ -68,45 +68,46 @@ test("graph: runs, emits and triggers, as JSON or Mermaid", () => {
 
 test("list: a workflow row names its waits and the kind filter selects it", () => {
   const rows = cli(app, "list", "--kind", "workflow", "--json").json();
-  expect(rows).toEqual([expect.objectContaining({ id: "bookings.awaitPayment", kind: "workflow", authorize: null })]);
+  expect(rows).toEqual([expect.objectContaining({ id: "orders.awaitPayment", kind: "workflow", authorize: null })]);
   const output = cli(app, "list", "--kind", "workflow").out;
   expect(output).toContain("waits for paid");
-  expect(output).toContain("Remind an unpaid guest");
+  expect(output).toContain("Confirm an order when its payment arrives");
 });
 
 test("show: a workflow has a source, input, wait schemas and step targets", () => {
-  const wf = cli(app, "show", "bookings.awaitPayment", "--json").json();
+  const wf = cli(app, "show", "orders.awaitPayment", "--json").json();
   expect(wf).toMatchObject({
     kind: "workflow",
-    module: "bookings",
-    at: { file: "src/bookings/workflows.ts" },
-    input: { properties: { bookingId: { type: "string", format: "uuid" } } },
+    module: "orders",
+    at: { file: "src/orders/workflows.ts" },
+    input: { properties: { orderId: { type: "string", format: "uuid" } } },
     waits: { paid: { properties: { chargeId: { type: "string" } } } },
-    runs: ["bookings.remindToPay", "bookings.expire"],
+    runs: ["orders.confirm"],
   });
-  const output = cli(app, "show", "bookings.awaitPayment").out;
-  for (const part of ["src/bookings/workflows.ts", "bookingId", "paid", "chargeId", "bookings.expire"]) {
+  const output = cli(app, "show", "orders.awaitPayment").out;
+  for (const part of ["src/orders/workflows.ts", "orderId", "paid", "chargeId", "orders.confirm"]) {
     expect(output).toContain(part);
   }
 });
 
 test("graph: workflow steps and callers appear in text, JSON and Mermaid", () => {
-  const id = "bookings.awaitPayment";
-  const { nodes, edges } = cli(app, "graph", "--module", "bookings", "--format", "json").json();
+  const id = "orders.awaitPayment";
+  const { nodes, edges } = cli(app, "graph", "--module", "orders", "--format", "json").json();
   expect(nodes).toContainEqual({ id, kind: "workflow" });
   expect(edges).toEqual(expect.arrayContaining([
-    { from: id, to: "bookings.remindToPay", type: "runs" },
-    { from: "bookings.request", to: id, type: "starts" },
-    { from: "bookings.(private) confirmPaid", to: id, type: "resumes" },
-    { from: "bookings.cancel", to: id, type: "cancels" },
+    { from: id, to: "orders.confirm", type: "runs" },
+    { from: "orders.recordPayment", to: id, type: "starts" },
+    { from: "orders.recordPayment", to: id, type: "resumes" },
+    { from: "orders.recordPayment", to: id, type: "cancels" },
   ]));
-  const plain = cli(app, "graph", "--module", "bookings").out;
-  const mermaid = cli(app, "graph", "--module", "bookings", "--format", "mermaid").out;
+  const plain = cli(app, "graph", "--module", "orders").out;
+  const mermaid = cli(app, "graph", "--module", "orders", "--format", "mermaid").out;
   for (const verb of ["starts", "resumes", "cancels"]) {
     expect(plain).toContain(verb + " " + id);
-    expect(mermaid).toContain("-->|" + verb + "| bookings_awaitPayment");
+    expect(mermaid).toContain(`orders_recordPayment -->|${verb}| orders_awaitPayment`);
   }
-  expect(mermaid).toContain("bookings_awaitPayment --> bookings_remindToPay");
+  expect(plain).toContain("runs orders.confirm");
+  expect(mermaid).toContain("orders_awaitPayment --> orders_confirm");
 });
 
 test("mistakes are usage errors (exit 2) with a suggestion", () => {

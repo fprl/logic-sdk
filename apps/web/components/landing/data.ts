@@ -416,7 +416,7 @@ export const jobSteps = [
   },
 ];
 
-/** Deploy: each host's entry file, with its imports. The routes and the registry are shared. */
+/** Deploy: each host's entry file, with its imports. Node and Workers share the Hono routes. */
 export const platforms = [
   {
     label: "Hono on Node",

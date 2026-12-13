@@ -60,7 +60,7 @@ const caller = registry.as({ user: { id: "ana" } });
 await caller.run(orders.placeOrder, { items });
 ```
 
-Change the entry file to change platforms. Your modules stay the same: see [one app on Node, Workers and Next.js](https://github.com/fprl/logic-sdk/tree/main/examples/shop).
+Your modules stay the same on every host. Each host adds its registry and entry file: see [one app on Node, Workers and Next.js](https://github.com/fprl/logic-sdk/tree/main/examples/shop).
 
 ## What you get
 

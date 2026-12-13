@@ -9,4 +9,4 @@ export const anyone = () => true;
 export const staff = (s: Scope) => s.kind === "user" && s.role === "staff";
 export const staffOrSystem = (s: Scope) => s.kind === "system" || staff(s);
 
-export const { query, mutation, action, event, listener, cron, createRegistry } = init<Config>();
+export const { query, mutation, action, event, listener, cron, workflow, createRegistry } = init<Config>();
