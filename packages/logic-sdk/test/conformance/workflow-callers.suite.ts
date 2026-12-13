@@ -103,6 +103,38 @@ export function workflowCallersSuite(name: string, target: WorkflowTarget) {
         });
       })));
 
+    check("operators read and cancel waiting runs by ID after a workflow export is removed", () =>
+      withWorkflows(target, async ({ app }) => {
+        const decision = workflow({ waits: { decision: payload }, async handler(ctx) { await ctx.wait("decision"); } });
+        const begin = mutation({ input: z.string(), async handler(ctx, runId) {
+          return ctx.start(decision, undefined, { runId });
+        } });
+        const registry = app({ approvals: { decision, begin } });
+        const retired = app({});
+        const name = "approvals.decision";
+        for (const [runId, operator] of [["registered", registry], ["removed", retired]] as const) {
+          await registry.as(scope).run(begin, runId);
+          const waiting = await registry.workflows.get(decision, runId);
+          expect(waiting).toMatchObject({ status: "waiting", waitingFor: "decision" });
+          expect(await operator.workflows.get(name, runId)).toEqual(waiting);
+          expect(await operator.workflows.cancel(name, runId)).toBe(true);
+          expect(await operator.workflows.get(name, runId)).toMatchObject({ status: "cancelled" });
+        }
+        expect(await retired.workflows.get("unknown", "removed")).toBeNull();
+        expect(await retired.workflows.cancel("unknown", "removed")).toBe(false);
+      }));
+
+    check("a registry with no workflows prunes a run it cancelled by ID", () =>
+      withWorkflows(target, async ({ app }) => {
+        const registry = app(modules, { adapter: target.databaseQueue({ runIn: "worker" }) });
+        await registry.as(scope).run(start, { runId: "x", value: input });
+        const { workflows } = app({});
+        expect(await workflows.cancel("approvals.ask", "x")).toBe(true);
+        const finishedAt = (await workflows.get("approvals.ask", "x"))!.finishedAt!;
+        expect(await workflows.prune({ before: new Date(Date.parse(finishedAt) + 1) })).toBe(1);
+        expect(await workflows.get("approvals.ask", "x")).toBeNull();
+      }));
+
     check("caller and operator calls refuse a private workflow by identity", () =>
       withWorkflows(target, ({ app }) => {
         const privateAsk = workflow({ id: "ask", waits: { decision: payload }, async handler() {} });

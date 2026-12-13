@@ -111,6 +111,8 @@ Use `ctx.sleep({ delay: 60_000 })` to sleep for one minute. Use `ctx.sleep({ at 
 
 Read the run with `registry.workflows.get(awaitPayment, runId)`. Guard operator calls with an app policy. Use `registry.workflows.retry(awaitPayment, runId)` only after you fix the cause of failure. Use `registry.workflows.cancel(awaitPayment, runId)` to end a run. Use `registry.workflows.prune({ before })` to remove old done and cancelled runs.
 
+After you delete a workflow, read or cancel its open runs by its ID: `registry.workflows.cancel("bookings.awaitPayment", runId)`.
+
 Keep a worker on the `"default"` queue. Use `work(registry)` on Node or Bun. Use a Cron Trigger with `handleScheduled` on Workers. The sweep advances sleeps, wait deadlines, and retries. It also recovers lost wakes and expired leases.
 
 ## Tests

@@ -100,15 +100,15 @@ For a larger change, export a new workflow for new runs. Keep the old export unt
 
 A worker that claims a run of a workflow it does not have delays the run for one lease. It reports "isn't a registered workflow" to `onError` each time.
 
-1. Delete the calls to `ctx.start`, then deploy.
-2. Cancel the open runs with `registry.workflows.cancel`. Your rows hold their run IDs.
-3. Delete the export, then deploy.
-
-If you deleted the export first, restore it, cancel the runs, then delete it again.
+1. Delete the calls to `ctx.start`, `ctx.resume` and `ctx.cancel` for the workflow, and its export.
+2. Deploy the change.
+3. Cancel the open runs by the workflow's ID: `registry.workflows.cancel("bookings.awaitPayment", runId)`. Your rows hold their run IDs.
 
 ## Failures and limits
 
-Use `registry.workflows.get` to read the run's status. Failed runs have an [error reason](/docs/reference/errors#workflow-failures). After you fix the cause, use `registry.workflows.retry`. Only a failed run accepts a retry. The retry preserves successful steps.
+Use `registry.workflows.get` to read the run's status. Failed runs have an [error reason](/docs/reference/errors#workflow-failures).
+
+After you fix the cause, use `registry.workflows.retry`. Only a failed run accepts a retry. The retry preserves successful steps. A retry takes the definition, because only a registry that has the workflow can run it. `get` and `cancel` also take the workflow's ID.
 
 The journal holds up to 1,000 steps per run. Each start adds one level to the caller's event depth. Sleeps and retries keep that depth. Set `jobs.maxEventDepth` to change the default of eight.
 

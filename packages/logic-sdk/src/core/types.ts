@@ -495,8 +495,9 @@ export type WorkflowRun<I = unknown, O = unknown> = {
 
 export interface Workflows {
   get<I, O>(workflow: WorkflowDef<I, O>, runId: string): Promise<WorkflowRun<I, O> | null>;
+  get(workflow: WorkflowDef | string, runId: string): Promise<WorkflowRun<unknown, unknown> | null>;
   retry(workflow: WorkflowDef, runId: string): Promise<boolean>;
-  cancel(workflow: WorkflowDef, runId: string): Promise<boolean>;
+  cancel(workflow: WorkflowDef | string, runId: string): Promise<boolean>;
   prune(options: { before: Date }): Promise<number>;
 }
 

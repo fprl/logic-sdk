@@ -176,10 +176,12 @@ Call the first three operations in a mutation. They share its transaction.
 | `ctx.start(workflow, input?, { runId?, scope? }?)` | Returns `{ runId, existing }`. Omit `runId` for a UUID. |
 | `ctx.resume(workflow, runId, { wait, value })` | Returns `"resumed"`, `"kept"`, `"finished"`, or `"missing"`. The selected wait schema defines the type of `value`. |
 | `ctx.cancel(workflow, runId)` | Returns `true` if the run changed to cancelled. |
-| `registry.workflows.get(workflow, runId)` | Returns a `WorkflowRun` or `null`. |
-| `registry.workflows.retry(workflow, runId)` | Returns `true` if the run was failed and the SDK queued it for retry. |
-| `registry.workflows.cancel(workflow, runId)` | Cancels a run with the same rules as `ctx.cancel`. |
+| `registry.workflows.get(workflow \| id, runId)` | Returns a `WorkflowRun<I, O>` or `null`. With an ID, `I` and `O` are `unknown`. |
+| `registry.workflows.retry(workflow, runId)` | Returns `true` if the run failed and the SDK queued it for retry. |
+| `registry.workflows.cancel(workflow \| id, runId)` | Cancels a run with the same rules as `ctx.cancel`. |
 | `registry.workflows.prune({ before })` | Deletes done and cancelled runs that finished before the `Date`. Returns the count. |
+
+Use a SQL database adapter and a jobs adapter with the workflows capability for `get`, `retry` and `cancel`.
 
 Pass `undefined` as the input to set options for a workflow without input.
 Pass `scope` to replace the caller's whole scope. An existing run keeps its first scope.
