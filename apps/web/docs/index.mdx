@@ -47,12 +47,13 @@ await registry.as(scope).run(bookings.confirm, { bookingId });
 
 - **One transaction across modules.** Nested mutations commit together. A failure anywhere rolls back all of them.
 - **Side effects after commit.** A mutation emits events. Listeners send the email only when the data is safe.
+- **Durable workflows.** A workflow sleeps, waits for a person and continues after a restart. Its runs stay in your database. [See workflows](/docs/concepts/workflows).
 - **A policy on every call.** `authorize` runs for a route, an agent, a job and a nested call.
 - **Typed errors.** A caller switches on error codes, and TypeScript checks each code.
 - **Tests without mocks.** Each test runs on a real database, in a transaction that rolls back.
 - **Any runtime.** Node, Bun and Cloudflare Workers, with any framework. No decorators, classes or code generation.
 
-## The five kinds
+## The six kinds
 
 | Kind | Use it for | Transaction |
 |---|---|---|
@@ -61,6 +62,7 @@ await registry.as(scope).run(bookings.confirm, { bookingId });
 | `action` | Payments, email, AI, any network call | None |
 | `listener` | React to an event | None, runs after commit |
 | `cron` | Work on a schedule | None |
+| `workflow` | Steps that pause for hours or days | One per mutation step |
 
 Services (a mailer, a payment client) reach only actions, listeners and crons. A mutation can roll back, and an email cannot come back.
 
