@@ -1,5 +1,12 @@
 # logic-sdk
 
+## 0.10.1
+
+### Patch Changes
+
+- b4f8350: The README lists durable workflows.
+- @logic-sdk/cli@0.7.1
+
 ## 0.10.0
 
 ### Minor Changes
