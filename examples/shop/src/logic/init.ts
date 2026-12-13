@@ -15,7 +15,7 @@ export interface Mailer {
 
 type Config = {
   scope: Scope;
-  db: DrizzleDb; // any Postgres driver: PGlite in tests, postgres.js on the hosts
+  db: DrizzleDb; // PGlite in tests and postgres.js on the hosts
   services: { mailer: Mailer };
   config: Settings;
 };

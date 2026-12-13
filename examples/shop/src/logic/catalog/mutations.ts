@@ -1,32 +1,8 @@
-import { and, asc, eq, gte, sql } from "drizzle-orm";
-import { createSelectSchema } from "drizzle-orm/zod";
-import { integer, snakeCase, text } from "drizzle-orm/pg-core";
+import { and, eq, gte, sql } from "drizzle-orm";
 import { z } from "zod";
-import { error, mutation, query } from "./init";
-import { anyone } from "./policies";
-
-// Small enough for one file. When it grows, make it a folder like orders/.
-
-const products = snakeCase.table("products", {
-  sku: text().primaryKey(),
-  name: text().notNull(),
-  price: integer().notNull(), // cents
-  stock: integer().notNull(),
-});
-
-const Product = createSelectSchema(products);
-
-/** Not enough left. */
-export const outOfStock = error({ kind: "conflict", details: z.object({ sku: z.string() }), message: "$sku is out of stock" });
-/** No product with that SKU. */
-export const unknownProduct = error({ details: z.object({ sku: z.string() }), message: "There's no $sku" });
-
-/** Everything for sale, with prices and stock */
-export const list = query({
-  authorize: anyone,
-  output: z.array(Product),
-  handler: (ctx) => ctx.db.select().from(products).orderBy(asc(products.name)),
-});
+import { mutation } from "../init";
+import { outOfStock, unknownProduct } from "./errors";
+import { products } from "./schema";
 
 const Items = z.object({
   items: z.array(z.object({ sku: z.string(), quantity: z.int().min(1) })).min(1),

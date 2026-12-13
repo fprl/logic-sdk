@@ -2,10 +2,9 @@ import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { databaseQueue, drizzleAdapter } from "logic-sdk/drizzle/pg";
-import * as catalog from "../src/logic/catalog";
 import { createRegistry, type Mailer } from "../src/logic/init";
 import type { Scope } from "../src/logic/policies";
-import * as orders from "../src/logic/orders";
+import { modules } from "../src/logic/modules";
 
 /** The real Postgres engine, in process (PGlite): no Docker needed. Each test is a rolled-back transaction. */
 const pg = new PGlite();
@@ -17,7 +16,7 @@ export function memoryMailer() {
 }
 
 export const shop = createRegistry({
-  modules: { catalog, orders },
+  modules,
   database: { adapter: drizzleAdapter(drizzle({ client: pg })) },
   services: { mailer: memoryMailer() },
   config: { app: { url: "https://shop.test" }, orders: { maxItems: 10 } },

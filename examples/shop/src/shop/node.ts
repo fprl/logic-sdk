@@ -1,13 +1,12 @@
 import { drizzle } from "drizzle-orm/postgres-js";
 import { databaseQueue, drizzleAdapter } from "logic-sdk/drizzle/pg";
 import postgres from "postgres";
-import * as catalog from "../logic/catalog";
 import { createRegistry } from "../logic/init";
-import * as orders from "../logic/orders";
+import { modules } from "../logic/modules";
 
 // The registry on Node: one pool for the process. No side effects, so anything can import it (node.ts, a script).
 export const shop = createRegistry({
-  modules: { catalog, orders },
+  modules,
   database: { adapter: drizzleAdapter(drizzle({ client: postgres(process.env.DATABASE_URL ?? "postgres://postgres:postgres@localhost:5442/postgres") })) },
   services: { mailer: { send: async (mail) => console.log("[mail]", mail) } }, // swap for Resend, Postmark...
   config: {

@@ -32,7 +32,7 @@ test("descriptions come from the JSDoc above each export: its first paragraph, o
 
 test("list filters by module and kind", () => {
   const ids = cli(app, "list", "--module", "orders", "--kind", "mutation", "--json").json().map((r: { id: string }) => r.id);
-  expect(ids.sort()).toEqual(["orders.(private) confirmPaid", "orders.confirm", "orders.recordPayment"]);
+  expect(ids.sort()).toEqual(["orders.(private) confirmPaid", "orders.cancelPayment", "orders.confirm", "orders.recordPayment", "orders.startPayment"]);
 });
 
 test("show: schemas from the registry, edges from the source (through this module's helpers too)", () => {
@@ -66,6 +66,11 @@ test("graph: runs, emits and triggers, as JSON or Mermaid", () => {
   expect(mermaid).toContain("orders_confirm -. orders.confirmed .-> mail_sendReceipt");
 });
 
+test("the app fixture registry loads with its workflow", async () => {
+  const { registry } = await import("./fixtures/app/src/registry");
+  expect(registry.definitions.workflows.map((workflow) => workflow.id)).toEqual(["orders.awaitPayment"]);
+});
+
 test("list: a workflow row names its waits and the kind filter selects it", () => {
   const rows = cli(app, "list", "--kind", "workflow", "--json").json();
   expect(rows).toEqual([expect.objectContaining({ id: "orders.awaitPayment", kind: "workflow", authorize: null })]);
@@ -96,15 +101,15 @@ test("graph: workflow steps and callers appear in text, JSON and Mermaid", () =>
   expect(nodes).toContainEqual({ id, kind: "workflow" });
   expect(edges).toEqual(expect.arrayContaining([
     { from: id, to: "orders.confirm", type: "runs" },
-    { from: "orders.recordPayment", to: id, type: "starts" },
+    { from: "orders.startPayment", to: id, type: "starts" },
     { from: "orders.recordPayment", to: id, type: "resumes" },
-    { from: "orders.recordPayment", to: id, type: "cancels" },
+    { from: "orders.cancelPayment", to: id, type: "cancels" },
   ]));
   const plain = cli(app, "graph", "--module", "orders").out;
   const mermaid = cli(app, "graph", "--module", "orders", "--format", "mermaid").out;
-  for (const verb of ["starts", "resumes", "cancels"]) {
+  for (const [caller, verb] of [["startPayment", "starts"], ["recordPayment", "resumes"], ["cancelPayment", "cancels"]]) {
     expect(plain).toContain(verb + " " + id);
-    expect(mermaid).toContain(`orders_recordPayment -->|${verb}| orders_awaitPayment`);
+    expect(mermaid).toContain(`orders_${caller} -->|${verb}| orders_awaitPayment`);
   }
   expect(plain).toContain("runs orders.confirm");
   expect(mermaid).toContain("orders_awaitPayment --> orders_confirm");

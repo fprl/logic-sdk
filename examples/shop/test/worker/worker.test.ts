@@ -8,7 +8,7 @@ afterAll(async () => {
   const sql = postgres(env.HYPERDRIVE.connectionString, { max: 1, fetch_types: false });
   await vi.waitFor(async () => expect(await sql`select id, status from logic_jobs`).toEqual([]), { timeout: 15_000, interval: 250 });
   await sql.end();
-});
+}, 20_000);
 
 /** Sends a request to the Worker and waits for what waitUntil kept alive (the receipt), like the runtime does. */
 async function send(path: string, init: { body?: unknown; user?: string } = {}) {

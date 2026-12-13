@@ -1,9 +1,14 @@
+import { databaseQueue } from "logic-sdk/postgres";
 import { createRegistry } from "./init";
-import * as mail from "./mail";
-import * as orders from "./orders";
-import * as stock from "./stock";
+import { modules } from "./modules";
 
 const rows = { rows: [] };
-const database = { adapter: { db: rows, transaction: <T>(fn: (tx: typeof rows) => Promise<T>) => fn(rows) } };
+const database = {
+  adapter: {
+    db: rows,
+    transaction: <T>(fn: (tx: typeof rows) => Promise<T>) => fn(rows),
+    query: async () => [],
+  },
+};
 
-export const registry = createRegistry({ modules: { stock, orders, mail }, database });
+export const registry = createRegistry({ modules, database, jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } } });

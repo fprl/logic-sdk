@@ -3,7 +3,7 @@ import { action, anyone, cron, mutation, query, staff, staffOrSystem } from "../
 import { confirmOrder, confirmPaid } from "./data";
 import { confirmed } from "./events";
 
-// the row has an accountId; the declared output doesn't
+// The row has an accountId. The output schema omits it.
 const Order = z.object({ id: z.uuid(), status: z.enum(["placed", "confirmed"]) });
 
 /** Confirm a placed order: holds its stock and tells the other modules */

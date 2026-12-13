@@ -1,14 +1,6 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
-
-// The Workers tests' own database, beside DATABASE_URL's. test/worker/setup.ts makes it fresh each run.
-const workersDatabaseUrl = process.env.DATABASE_URL && databaseNamed(process.env.DATABASE_URL, "shop_workers_test");
-
-function databaseNamed(url: string, name: string) {
-  const u = new URL(url);
-  u.pathname = `/${name}`;
-  return u.toString();
-}
+import { workersDatabaseUrl } from "./test/worker/setup.ts";
 
 export default defineConfig({
   test: {

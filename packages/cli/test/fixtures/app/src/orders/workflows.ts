@@ -12,12 +12,23 @@ export const awaitPayment = workflow({
   },
 });
 
-// One mutation for each workflow edge the graph test checks: starts, resumes and cancels.
+export const startPayment = mutation({
+  input: z.object({ orderId: z.uuid() }),
+  async handler(ctx, { orderId }) {
+    await ctx.start(awaitPayment, { orderId }, { runId: orderId });
+  },
+});
+
 export const recordPayment = mutation({
   input: z.object({ orderId: z.uuid(), chargeId: z.string() }),
   async handler(ctx, { orderId, chargeId }) {
-    await ctx.start(awaitPayment, { orderId }, { runId: orderId });
     await ctx.resume(awaitPayment, orderId, { wait: "paid", value: { chargeId } });
+  },
+});
+
+export const cancelPayment = mutation({
+  input: z.object({ orderId: z.uuid() }),
+  async handler(ctx, { orderId }) {
     await ctx.cancel(awaitPayment, orderId);
   },
 });

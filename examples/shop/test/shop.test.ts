@@ -3,7 +3,7 @@ import { createTestRegistry } from "logic-sdk/testing";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import * as catalog from "../src/logic/catalog";
 import { Hono } from "hono";
-import { api, type Api } from "../src/api";
+import { api, scopeOf, type Api } from "../src/api";
 import { asSystem } from "../src/logic/policies";
 import * as orders from "../src/logic/orders";
 import { ana, guest, leo, memoryMailer, sam, shop } from "./setup";
@@ -98,7 +98,7 @@ test("mine says what you may do with each order, by the same rule cancel checks"
 test("over HTTP: guests browse, but sign in to order", async () => {
   const app = new Hono<Api>()
     .use((c, next) => {
-      c.set("caller", t.registry.as(c.req.header("x-user") ? ana : guest));
+      c.set("caller", t.registry.as(scopeOf(c.req.header("x-user"))));
 
       return next();
     })
@@ -112,7 +112,19 @@ test("over HTTP: guests browse, but sign in to order", async () => {
 
   expect(await (await app.request("/products")).json()).toHaveLength(3);
   expect((await post()).status).toBe(403); // `authorize: signedIn` says no
-  expect((await post("ana")).status).toBe(201);
+  const placed = await post("ana");
+  expect(placed.status).toBe(201);
+  const { id } = await placed.json() as { id: string };
+
+  const cancel = () => app.request(`/orders/${id}/cancel`, { method: "POST", headers: { "x-user": "ana" } });
+  expect((await cancel()).status).toBe(200);
+  const repeated = await cancel();
+  expect(repeated.status).toBe(422);
+  expect(await repeated.json()).toMatchObject({ error: { code: "orders.alreadyCancelled" } });
+});
+
+test("sam:staff gets the staff scope", () => {
+  expect(scopeOf("sam:staff")).toEqual(sam);
 });
 
 const stock = async (sku: string) => {

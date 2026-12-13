@@ -3,9 +3,16 @@ import { toResponse } from "logic-sdk/fetch";
 import { Hono } from "hono";
 import * as catalog from "./logic/catalog";
 import * as orders from "./logic/orders";
+import type { Scope } from "./logic/policies";
 import type { shop } from "./shop/node"; // only its type: every host's registry has the same modules, so the same errors
 
 export type Api = { Variables: { caller: CallerOf<typeof shop> } };
+
+/** Read the demo scope from the `x-user` header. Replace this with your session lookup. */
+export function scopeOf(header: string | undefined): Scope {
+  const [id, role] = header?.split(":") ?? [];
+  return id ? { kind: "user", user: { id, role: role === "staff" ? "staff" : "customer" } } : { kind: "visitor" };
+}
 
 /** The JSON API, on Node and Workers. Each host sets `caller` before these routes run. */
 export const api = new Hono<Api>()
@@ -22,15 +29,8 @@ export const api = new Hono<Api>()
     return c.json(mine);
   })
   .post("/orders/:id/cancel", async (c) => {
-    const result = await c.var.caller.try(orders.cancel, { orderId: c.req.param("id") });
-    if (result.ok) return c.json(result.value);
-
-    switch (result.error.code) {
-      case "orders.alreadyCancelled":
-        return c.body(null, 204); // a retried cancel: it's done, so it isn't an error
-      default:
-        throw result.error;
-    }
+    const order = await c.var.caller.run(orders.cancel, { orderId: c.req.param("id") });
+    return c.json(order);
   })
   .post("/orders/:id/ship", async (c) => {
     const order = await c.var.caller.run(orders.ship, { orderId: c.req.param("id") });

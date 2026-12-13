@@ -204,8 +204,8 @@ export function analyze(projectRoot: string, registryPath: string): Source {
   const root = realpathSync(projectRoot);
   const registryFile = realpathSync(registryPath);
   const reader = createReader(root);
-  const modules = registryModules(reader, root, registryFile);
   const graph = moduleGraph(reader);
+  const modules = registryModules(reader, graph, root, registryFile);
   const { prepared, privateIds, unregistered } = collectDefinitions(modules, graph);
   const { fns, privates } = followHandlers(prepared, privateIds);
   const reached = new Set(prepared.flatMap((m) => [...m.files.keys()]));
@@ -265,26 +265,36 @@ function parseFile(root: string, file: string) {
 
 // ── The registry ─────────────────────────────────────────────────────────────
 
-/** registry.ts: `import * as bookings from "./bookings"` + `modules: { bookings, ... }`. */
-function registryModules({ read, resolve }: Reader, root: string, registryFile: string): Source["modules"] {
-  const reg = read(registryFile);
-  const namespaces: Record<string, string> = {};
-  for (const s of reg.program.body)
-    if (s.type === "ImportDeclaration" && s.specifiers[0]?.type === "ImportNamespaceSpecifier") {
-      const entry = resolve(registryFile, s.source.value);
-      if (entry) namespaces[s.specifiers[0].local.name] = entry;
-    }
+/** Read the registry's inline or imported modules object. */
+function registryModules({ read, resolve }: Reader, { declOf }: ModuleGraph, root: string, registryFile: string): Source["modules"] {
   const modules: Source["modules"] = {};
-  walk(reg.program, (n) => {
-    if (n.type !== "Property" || n.key?.name !== "modules" || n.value?.type !== "ObjectExpression") return;
-    for (const p of n.value.properties) {
-      const entry = p.value?.type === "Identifier" ? namespaces[p.value.name] : undefined;
-      if (p.key?.name && entry) modules[p.key.name] = { entry };
+  walk(read(registryFile).program, (n) => {
+    if (n.type !== "Property" || n.key?.name !== "modules") return;
+    let file = registryFile;
+    let object = n.value;
+    if (object?.type === "Identifier") {
+      const decl = declOf(file, object.name);
+      if (!decl) return;
+      file = decl.file;
+      const variable = topConsts(read(file).program).find(({ d }) => d.id?.name === decl.local);
+      object = unwrap(variable?.d.init);
+    }
+    if (object?.type !== "ObjectExpression") return;
+
+    const namespaces: Record<string, string> = {};
+    for (const statement of read(file).program.body)
+      if (statement.type === "ImportDeclaration" && statement.specifiers[0]?.type === "ImportNamespaceSpecifier") {
+        const entry = resolve(file, statement.source.value);
+        if (entry) namespaces[statement.specifiers[0].local.name] = entry;
+      }
+    for (const prop of object.properties) {
+      const entry = prop.value?.type === "Identifier" ? namespaces[prop.value.name] : undefined;
+      if (prop.key?.name && entry) modules[prop.key.name] = { entry };
     }
   });
   if (!Object.keys(modules).length)
     throw new ParseError(
-      `Couldn't find the modules in ${relative(root, registryFile)}. Expected createRegistry({ modules: { bookings, ... } }) with each module imported as \`import * as bookings from "./bookings"\`.`,
+      `Couldn't find the modules in ${relative(root, registryFile)}. Use an inline or imported modules object with namespace imports such as \`import * as bookings from "./bookings"\`.`,
     );
   return modules;
 }

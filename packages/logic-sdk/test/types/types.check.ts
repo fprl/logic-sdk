@@ -1,12 +1,14 @@
 // Compile-only: proves inference is real (an `any` would make the @ts-expect-error lines fail as unused).
 import { toAITool, type AIMeta } from "../../src/ai.ts";
 import type { ORPCContext } from "../../src/orpc.ts";
-import { databaseQueue, drizzleAdapter, jobsTable, outbox, type DrizzleDb, type DrizzleTx } from "../../src/drizzle/pg.ts";
+import { databaseQueue, drizzleAdapter, jobsTable, outbox, type DrizzleDb, type DrizzlePgDatabase, type DrizzleTx } from "../../src/drizzle/pg.ts";
 import * as sqlite from "../../src/drizzle/sqlite.ts";
 import { Database } from "bun:sqlite";
 import { drizzle as bunSqlite } from "drizzle-orm/bun-sqlite";
-import type { PgliteDatabase } from "drizzle-orm/pglite";
-import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { defineRelations } from "drizzle-orm";
+import { integer, pgTable } from "drizzle-orm/pg-core";
+import { drizzle as pglite, type PgliteDatabase } from "drizzle-orm/pglite";
+import { drizzle as postgresJs, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { z } from "zod";
 import { inProcess, init, type AppErrorOf, type Caller, type CallerLike, type CallerOf, type EventOf, type Fn, type Input, type JobsAdapter, type Output, type ReadWrite, type SqlDatabase, type WorkflowJob, type WorkflowCtx, type WorkflowDef, type WorkflowRun, type WorkflowRunStatus, type Workflows } from "../../src/index.ts";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
@@ -385,7 +387,7 @@ drizzleAdapter(bunSqlite({ client: new Database(":memory:") }));
   d.createRegistry({ modules: {} });
 }
 
-// db: DrizzleDb with no argument takes any Postgres driver: PGlite in tests, postgres.js in production, no cast
+// PGlite and postgres.js both fit the default interactive Postgres type
 {
   const d = init<{ scope: Scope; db: DrizzleDb }>();
   d.query({ handler: async (ctx) => ctx.db.select() });
@@ -393,6 +395,24 @@ drizzleAdapter(bunSqlite({ client: new Database(":memory:") }));
   d.query({ handler: async (ctx) => ctx.db.insert });
   d.createRegistry({ modules: {}, database: { adapter: drizzleAdapter({} as PgliteDatabase) } });
   d.createRegistry({ modules: {}, database: { adapter: drizzleAdapter({} as PostgresJsDatabase) } });
+}
+
+{
+  const accounts = pgTable("accounts", { id: integer().primaryKey() });
+  const orders = pgTable("orders", { accountId: integer().notNull() });
+  const relations = defineRelations({ accounts, orders }, (r) => ({
+    accounts: { orders: r.many.orders({ from: r.accounts.id, to: r.orders.accountId }) },
+  }));
+  const { query, createRegistry } = init<{ scope: Scope; db: DrizzleDb<DrizzlePgDatabase<typeof relations>> }>();
+  const list = query({
+    handler: async (ctx) => {
+      const rows = await ctx.db.query.accounts.findMany({ with: { orders: true } });
+      const accountId: number = rows[0]!.orders[0]!.accountId;
+      return accountId;
+    },
+  });
+  createRegistry({ modules: { accounts: { list } }, database: { adapter: drizzleAdapter(pglite.mock({ relations })) } });
+  createRegistry({ modules: { accounts: { list } }, database: { adapter: drizzleAdapter(postgresJs.mock({ relations })) } });
 }
 
 // no db: the type says what to do

@@ -21,19 +21,20 @@ src/
   logic/           the app: the same on every host
     init.ts        Config and the definers
     policies.ts    who is calling (Scope), then the policies: anyone, signedIn, staff
-    catalog.ts     products: list, reserve, release. Small, so one file
-    orders/        orders: place, cancel, ship, mine, the receipt. Bigger, so a folder
+    catalog/       products: list, reserve, release
+    orders/        orders: place, cancel, ship, mine, the receipt
+    modules.ts     the module list for every registry
   shop/            the registry, once per host: what each one wires in
     node.ts        Node or Bun: one pool, jobs in Postgres
     worker.ts      Workers: shopFor(env, ctx), Hyperdrive per request, jobs in Queues behind an outbox
-    next.ts        Next.js: listeners after the response, through after()
+    next.ts        Next.js: after() keeps job delivery alive after the response
   api.ts           the JSON API on Hono, shared by Node and Workers
   node.ts          entry 1: the server, and work() for crons, retries and delays
   worker.ts        entry 2: fetch, the queue's consumer, the Cron Trigger
   app/             entry 3: Next.js. Server Actions, an AI assistant, /tick
 ```
 
-Each host builds its own registry: no shared factory. Anything that needs the shop imports `shop/<host>`, never the entry, so importing it starts no server. In your app there's one host. Three share one folder here only to show `logic/` doesn't change.
+Each host builds its own registry from the same `modules`: no shared factory. Anything that needs the shop imports `shop/<host>`, never the entry, so importing it starts no server. In your app there's one host. Three share one folder here only to show `logic/` doesn't change.
 
 ```bash
 bun run db && bun run db:migrate   # Postgres 17 in Docker on 127.0.0.1:5442
