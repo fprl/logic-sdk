@@ -34,7 +34,7 @@ CREATE INDEX IF NOT EXISTS logic_cron_runs_ran_at ON logic_cron_runs (ran_at);
 
 // `$n::text::jsonb`, not `$n::jsonb`: a driver that sees a jsonb parameter encodes our JSON string a second time.
 const mine = (n: number) => `id = $${n} AND receipt = $${n + 1} AND status = 'pending'`;
-const inSeconds = (n: number) => `now() + make_interval(secs => $${n}::float8)`;
+const interval = (n: number) => `($${n}::float8 * interval '1 millisecond')`;
 /**
  * A row may run when it has started already (one per key: a retry backing off), or when no other open row of its key
  * started or came before it (`seq`, the insert order). A failed row put back by `retry(id)` waits behind one that started.
@@ -130,10 +130,11 @@ const workflowStatements: WorkflowsSql = {
     WHEN ($1::timestamptz, $3::timestamptz) > ($2::timestamptz, $4::timestamptz) THEN 1 ELSE 0 END AS ordering`,
   clock: `SELECT ${utc(workflowNow(1))} AS now`,
   clockFacts: `SELECT $2::timestamptz <= $1::timestamptz AS due, $1::timestamptz < $3::timestamptz AS before_deadline`,
-  // Keep the sampled microseconds and split large intervals so the seconds field stays within the native range.
+  // Keep the sampled microseconds and split large intervals to stay within the native range.
   addDelay: `
-    SELECT ${utc(`(($1::timestamptz AT TIME ZONE 'UTC') + make_interval(days => div($2::numeric, 86400)::integer,
-      secs => mod($2::numeric, 86400)::float8)) AT TIME ZONE 'UTC'`)} AS at`,
+    SELECT ${utc(`CASE WHEN extract(epoch FROM $1::timestamptz) * 1000 + $2::numeric <= 8640000000000000
+      THEN (($1::timestamptz AT TIME ZONE 'UTC') + make_interval(days => div($2::numeric, 86400000)::integer)
+        + mod($2::numeric, 86400000)::float8 * interval '1 millisecond') AT TIME ZONE 'UTC' END`)} AS at`,
   sleepAt: `SELECT ${utc(`CASE WHEN $2::numeric > extract(epoch FROM $1::timestamptz) * 1000
     THEN to_timestamp($2::float8 / 1000) ELSE $1::timestamptz END`)} AS at`,
   loadReplay: `SELECT input::text, scope::text, depth, ${utc("created_at")} AS created_at FROM logic_workflow_runs WHERE ${ownedWorkflow(1)} FOR UPDATE`,
@@ -147,7 +148,7 @@ const workflowStatements: WorkflowsSql = {
     WITH owned AS MATERIALIZED (SELECT claimed_at FROM logic_workflow_runs WHERE ${ownedWorkflow(3)} FOR UPDATE),
     sampled AS MATERIALIZED (SELECT ${workflowNow(1)} AS at, claimed_at AS started FROM owned)
     UPDATE logic_workflow_runs SET available_at = CASE WHEN sampled.at - sampled.started < interval '15 minutes'
-      THEN sampled.at + make_interval(secs => $2::float8) ELSE available_at END
+      THEN sampled.at + ${interval(2)} ELSE available_at END
     FROM sampled WHERE ${ownedWorkflow(3)}
     RETURNING sampled.at - sampled.started < interval '15 minutes' AS extended`,
   countSteps: `SELECT count(*) AS count FROM logic_workflow_steps WHERE ${workflowKey(1)}`,
@@ -198,21 +199,21 @@ const workflowStatements: WorkflowsSql = {
 const statements: JobsSql = {
   sharedSweep: {
     lockDue: `SELECT id, ${utc("available_at")} AS at, ${utc("created_at")} AS created FROM logic_jobs
-      WHERE status = 'pending' AND available_at <= $3::timestamptz - make_interval(secs => $1::float8) AND ${firstOfKey}
+      WHERE status = 'pending' AND available_at <= $3::timestamptz - ${interval(1)} AND ${firstOfKey}
         AND coalesce(nullif($2::text, ''), coalesce(job ->> 'queue', 'default')) = coalesce(job ->> 'queue', 'default')
       ORDER BY logic_jobs.available_at, logic_jobs.created_at, seq LIMIT 1 FOR UPDATE SKIP LOCKED`,
     claimLocked: `WITH sampled AS MATERIALIZED (SELECT clock_timestamp() AS at)
       UPDATE logic_jobs SET attempts = attempts + 1, receipt = $1, claimed_at = sampled.at,
-        available_at = sampled.at + make_interval(secs => $2::float8)
+        available_at = sampled.at + ${interval(2)}
       FROM sampled WHERE id = $4 AND status = 'pending'
-        AND available_at <= sampled.at - make_interval(secs => $3::float8) AND ${firstOfKey}
+        AND available_at <= sampled.at - ${interval(3)} AND ${firstOfKey}
       RETURNING job::text AS job, attempts`,
   },
   // a waiting row with this key: a call replaces it (its id, job and time: Oban's `replace`), a unique delivery is
   // dropped. Postgres locks the row either way, so it can't start before this transaction ends and miss its change
   insert: `
     INSERT INTO logic_jobs (id, job, available_at, unique_key, order_key)
-    SELECT r->>'id', r->'job', coalesce(to_timestamp((r->>'at')::float8 / 1000), ${inSeconds(1)}), r->>'unique', r->>'order'
+    SELECT r->>'id', r->'job', coalesce(to_timestamp((r->>'at')::float8 / 1000), now() + ${interval(1)}), r->>'unique', r->>'order'
     FROM jsonb_array_elements($2::text::jsonb) WITH ORDINALITY AS rows(r, n) ORDER BY n
     ON CONFLICT (unique_key) WHERE status = 'pending' and attempts = 0
     DO UPDATE SET id = excluded.id, job = excluded.job, available_at = excluded.available_at, last_error = NULL
@@ -220,28 +221,28 @@ const statements: JobsSql = {
   recordTicks: `INSERT INTO logic_cron_runs (id) SELECT jsonb_array_elements_text($1::text::jsonb) ON CONFLICT DO NOTHING RETURNING id`,
   pruneTicks: `DELETE FROM logic_cron_runs WHERE ran_at < now() - interval '1 day'`,
   claimNew: `
-    UPDATE logic_jobs SET attempts = 1, receipt = $1, claimed_at = now(), available_at = ${inSeconds(2)}
+    UPDATE logic_jobs SET attempts = 1, receipt = $1, claimed_at = now(), available_at = now() + ${interval(2)}
     WHERE id = $3 AND attempts = 0 AND status = 'pending' AND ${firstOfKey} RETURNING id`,
   // `=`, not `IN`: Postgres may run an IN subquery once per row, and lock a new row each time
   claimDue: `
-    UPDATE logic_jobs SET attempts = attempts + 1, receipt = $1, claimed_at = now(), available_at = ${inSeconds(2)}
-    WHERE id = (SELECT id FROM logic_jobs WHERE status = 'pending' AND available_at <= now() - make_interval(secs => $3::float8) AND ${firstOfKey}
+    UPDATE logic_jobs SET attempts = attempts + 1, receipt = $1, claimed_at = now(), available_at = now() + ${interval(2)}
+    WHERE id = (SELECT id FROM logic_jobs WHERE status = 'pending' AND available_at <= now() - ${interval(3)} AND ${firstOfKey}
       AND coalesce(nullif($4::text, ''), coalesce(job ->> 'queue', 'default')) = coalesce(job ->> 'queue', 'default') ORDER BY available_at LIMIT 1 FOR UPDATE SKIP LOCKED)
     RETURNING job::text AS job, attempts`,
   // the row a queue's signal names, if it's due. It waits for a transaction holding the row (a replace) rather than
   // skip it: there's no other row to take
   claimOne: `
-    UPDATE logic_jobs SET attempts = attempts + 1, receipt = $1, claimed_at = now(), available_at = ${inSeconds(2)}
+    UPDATE logic_jobs SET attempts = attempts + 1, receipt = $1, claimed_at = now(), available_at = now() + ${interval(2)}
     WHERE id = $3 AND status = 'pending' AND available_at <= now()
     RETURNING job::text AS job, attempts`,
   // due, or never tried and waiting only for its turn (not for a `delay`): no need to wait for a sweep
   claimNext: `
-    UPDATE logic_jobs SET attempts = attempts + 1, receipt = $1, claimed_at = now(), available_at = ${inSeconds(2)}
+    UPDATE logic_jobs SET attempts = attempts + 1, receipt = $1, claimed_at = now(), available_at = now() + ${interval(2)}
     WHERE id = (SELECT id FROM logic_jobs WHERE status = 'pending' AND order_key = $3 AND (available_at <= now() OR (attempts = 0 AND job->>'runAt' IS NULL))
       AND ${firstOfKey} ORDER BY seq LIMIT 1 FOR UPDATE SKIP LOCKED)
     RETURNING job::text AS job, attempts`,
-  extend: `UPDATE logic_jobs SET available_at = ${inSeconds(1)} WHERE ${mine(2)}`,
-  backOff: `UPDATE logic_jobs SET available_at = ${inSeconds(1)}, last_error = $2, claimed_at = NULL WHERE ${mine(3)}`,
+  extend: `UPDATE logic_jobs SET available_at = now() + ${interval(1)} WHERE ${mine(2)}`,
+  backOff: `UPDATE logic_jobs SET available_at = now() + ${interval(1)}, last_error = $2, claimed_at = NULL WHERE ${mine(3)}`,
   markFailed: `UPDATE logic_jobs SET status = 'failed', last_error = $1, failed_at = now(), claimed_at = NULL WHERE ${mine(2)}`,
   remove: `DELETE FROM logic_jobs WHERE ${mine(1)}`,
   // its receipt goes, so the runner that lost it can't finish the new run. Its key goes: it has run, so it's no longer

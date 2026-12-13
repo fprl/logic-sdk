@@ -350,7 +350,7 @@ export interface Listener<O = unknown, C extends Config = any> extends FromInit<
   readonly event: () => EventDef<unknown, O>;
   /** Tries in total, the first included. Default 1. */
   readonly attempts?: number;
-  /** Seconds after the event before the first try. Default 0. */
+  /** Milliseconds after the event before the first try. Default 0. */
   readonly delay?: number;
   /** Whether this event gets a job for this listener, from the parsed payload, at commit. Default: every event. */
   readonly when?: (payload: O) => boolean;
@@ -360,7 +360,7 @@ export interface Listener<O = unknown, C extends Config = any> extends FromInit<
   readonly unique?: (payload: O) => string;
   /** Who its jobs run as, from the parsed payload, at commit. Default: the scope that emitted the event. */
   readonly scope?: (payload: O) => object;
-  /** Seconds a try may run before it's stopped and counted as failed. */
+  /** Milliseconds a try may run before it's stopped and counted as failed. */
   readonly timeout?: number;
   /** Its queue, one of `jobs.queues`. Default `"default"`. */
   readonly queue?: string;
@@ -462,8 +462,10 @@ export interface WorkflowCtx<W extends WorkflowWaits = WorkflowWaits> {
   readonly workflow: { readonly runId: string; readonly name: string; readonly createdAt: string };
   readonly error: RaiseError;
   run: <F extends Fn>(fn: F, ...args: WorkflowArgs<FnIn<F>, WorkflowRunOptions>) => Promise<FnOut<F>>;
+  /** Milliseconds to sleep. Use `at` for a date. */
   sleep(options: ({ delay: number; at?: never } | { at: Date; delay?: never }) & { step?: string }): Promise<void>;
   wait<N extends WaitName<W>>(name: N, options?: { timeout?: undefined; step?: string }): Promise<Out<W[N]>>;
+  /** Milliseconds to wait for a value before this returns null. */
   wait<N extends WaitName<W>>(name: N, options: { timeout?: number; step?: string }): Promise<Out<W[N]> | null>;
 }
 
@@ -515,7 +517,8 @@ export interface QueryCtx<C extends Config, S = ScopeOf<C>> extends BaseCtx<C, S
 }
 export interface MutationCtx<C extends Config, S = ScopeOf<C>> extends BaseCtx<C, S> {
   db: TxOf<C>;
-  start<I>(workflow: WorkflowDef<I>, ...args: WorkflowArgs<NoInfer<I>, { runId?: string }>): Promise<{ runId: string; existing: boolean }>;
+  /** Start a run. Use `scope` to replace the caller's whole scope. */
+  start<I>(workflow: WorkflowDef<I>, ...args: WorkflowArgs<NoInfer<I>, { runId?: string; scope?: ScopeOf<C> }>): Promise<{ runId: string; existing: boolean }>;
   resume<W extends WorkflowWaits>(workflow: WorkflowDef<unknown, unknown, W>, runId: string, message: ResumeMessage<NoInfer<W>>): Promise<ResumeResult>;
   cancel(workflow: WorkflowDef, runId: string): Promise<boolean>;
   /**
@@ -531,7 +534,7 @@ export interface MutationCtx<C extends Config, S = ScopeOf<C>> extends BaseCtx<C
   emit<I>(event: EventDef<I, unknown>, payload: I): EmittedEvent<I>;
   /**
    * Run a mutation or action once, later, as this scope: `ctx.schedule(guests.remind, { bookingId }, { at })` or
-   * `{ delay: 3600 }` (seconds). Committed with this transaction, so a rollback never leaves one behind. Nothing to
+   * `{ delay: 60 * 60 * 1000 }` (milliseconds). Committed with this transaction, so a rollback never leaves one behind. Nothing to
    * keep: there's no cancel. It runs whatever happens meanwhile, so it checks that its reason still holds ("still
    * confirmed?") against your own row. `attempts`: tries in total, default 1; give an action that calls an API a few.
    * `replace: true`: a newer call to this function with the same input replaces the one still waiting (the dates of
@@ -539,7 +542,7 @@ export interface MutationCtx<C extends Config, S = ScopeOf<C>> extends BaseCtx<C
    */
   schedule<F extends Fn<"mutation" | "action">>(fn: F, input: FnIn<F>, options: ScheduleOptions<ScopeOf<C>>): void;
 }
-/** When a scheduled call runs (`at` or `delay` in seconds), and how many tries it gets. */
+/** When a scheduled call runs (`at`, or `delay` in milliseconds), and how many tries it gets. */
 export type ScheduleOptions<S = object> = ({ at: Date; delay?: never } | { delay: number; at?: never }) & {
   attempts?: number;
   /** `true`: the call to this function waiting with the same input (not started yet) is replaced by this one. */
@@ -710,7 +713,7 @@ export interface JobsAdapter {
    */
   sql?: true;
   /**
-   * It can hold a job until its `runAt` (a listener's `delay`, `ctx.schedule`): `true`, or for at most `max` seconds.
+   * It can hold a job until its `runAt` (a listener's `delay`, `ctx.schedule`): `true`, or for at most `max` milliseconds.
    * Without it (`inProcess()`), `createRegistry` refuses delayed listeners and `ctx.schedule` throws, rather than run
    * them early or lose them.
    */

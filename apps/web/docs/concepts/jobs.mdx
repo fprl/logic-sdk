@@ -9,9 +9,11 @@ A job is one listener delivery, scheduled call, or cron run.
   <Flow>
     <Node title="Job" subtitle="Waits in the queue" />
     <Arrow n={1} label="claim" />
+
     <Fan>
       <Node slot="from" title="Lease" subtitle="Runner renews its claim" tone="accent" />
       <Node title="Done" subtitle="Runner removes the job" />
+
       <Node title="Retry" subtitle="Backoff then claim again" />
       <Node title="Failed" subtitle="Adapter keeps the job">
         <Check>Runs `failed`, if the listener has one</Check>
@@ -44,7 +46,7 @@ export const prepareStay = listener({
 - **Commit.** Deliveries and scheduled calls commit with the mutation in the jobs table.
 - **Claim (1).** A claim spends one attempt. The receipt controls renewal and settlement.
 - **Done.** The runner removes the row before delivering follow-up jobs.
-- **Retry.** The runner renews every third of the lease for up to 15 minutes. An expired lease makes the job available again. Default backoff is `exp(min(attempt, 10))` seconds.
+- **Retry.** The runner renews every third of the lease for up to 15 minutes. An expired lease makes the job available again. Default backoff is `Math.exp(Math.min(attempt, 10)) * 1000` milliseconds.
 - **Failed.** An expired final claim fails the job without running its handler again.
 - **Idempotency.** Work can repeat after a crash. Use a unique constraint or idempotency key. For deliveries, pair `ctx.event.id` with the listener's identity.
 
@@ -110,7 +112,7 @@ ctx.schedule(tasks.create, { title: "Collect keys", bookingId }, { at: checkOut,
 ```
 
 - **Target.** In a mutation, schedule a registered mutation or action. The registry checks input at commit and input and policy at run time.
-- **Time.** Use a `Date` for `at` or seconds for `delay`. Past dates and zero delay run after commit. Future calls need an adapter that holds jobs.
+- **Time.** Use a `Date` for `at` or milliseconds for `delay`. Past dates and zero delay run after commit. Future calls need an adapter that holds jobs.
 - **Input.** Use plain JSON.
 - **Options.** Set `attempts`, `queue`, or a whole `scope`. See [loop limits](/docs/concepts/events#durability-and-loops).
 - **Replacement.** With `replace: true`, the newest waiting call with the same function and input wins. Use IDs in the input.

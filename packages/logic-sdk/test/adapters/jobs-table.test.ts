@@ -130,11 +130,11 @@ test("ctx.schedule replace: the waiting call with the same input becomes the new
   });
   const registry = createRegistry({ modules: { x: { remind, book, no } }, database: { adapter: database }, jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } } });
   const app = registry.as({ actor: "ana" });
-  await app.run(book, { booking: "b1", delay: 3600 });
+  await app.run(book, { booking: "b1", delay: 3_600_000 });
   const [first] = await rows();
-  await app.run(book, { booking: "b1", delay: 7200, swap: true }); // the dates changed
-  await app.run(book, { booking: "b2", delay: 3600 }); // another booking keeps its own
-  await app.run(book, { booking: "b2", delay: 3600, channel: "sms" }); // another input too
+  await app.run(book, { booking: "b1", delay: 7_200_000, swap: true }); // the dates changed
+  await app.run(book, { booking: "b2", delay: 3_600_000 }); // another booking keeps its own
+  await app.run(book, { booking: "b2", delay: 3_600_000, channel: "sms" }); // another input too
   const waiting = await rows();
   const b1 = waiting.find((r) => (r.job as { input: { bookingId: string } }).input.bookingId === "b1")!;
   expect(waiting).toHaveLength(3);
@@ -152,13 +152,13 @@ test("ctx.schedule replace: due now, it takes over the waiting row and runs once
   const book = mutation({
     input: z.object({ delay: z.number(), twice: z.boolean().optional() }),
     async handler(ctx, { delay, twice }) {
-      if (twice) ctx.schedule(remind, { bookingId: "b1" }, { delay: delay + 60, replace: true }); // one statement can't upsert a key twice: the core keeps the later
+      if (twice) ctx.schedule(remind, { bookingId: "b1" }, { delay: delay + 60_000, replace: true }); // one statement can't upsert a key twice: the core keeps the later
       ctx.schedule(remind, { bookingId: "b1" }, { delay, replace: true });
     },
   });
   const registry = createRegistry({ modules: { x: { remind, book, no } }, database: { adapter: database }, jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } } });
   const app = registry.as({ actor: "ana" });
-  await app.run(book, { delay: 3600, twice: true });
+  await app.run(book, { delay: 3_600_000, twice: true });
   const waiting = await rows();
   expect(waiting).toHaveLength(1);
   expect(waiting[0]!.availableAt.getTime() - Date.now()).toBeLessThan(3601_000); // the later call's time
@@ -179,7 +179,7 @@ test("retry of a failed call drops its key, so it doesn't collide with the one w
   await app.run(book, { delay: 0 }); // runs now and fails for good: kept
   const [failed] = await rows();
   failing = false;
-  await app.run(book, { delay: 3600 }); // the booking moved: a new one waits with the same key
+  await app.run(book, { delay: 3_600_000 }); // the booking moved: a new one waits with the same key
   expect(await registry.jobs.retry(failed!.id)).toBe(true);
   const byId = Object.fromEntries((await rows()).map((r) => [r.id, [r.status, r.uniqueKey]]));
   expect(byId[failed!.id]).toEqual(["pending", null]); // back in line, no longer replaceable
@@ -231,7 +231,7 @@ test("a job slower than its lease stays its runner's: the lease extends while it
       ran.push("slow");
     },
   });
-  const registry = createRegistry({ modules: { x: { added, add, slow } }, database: { adapter: database }, jobs: { adapter: databaseQueue({ lease: 0.45 }), scope: { load: (_ctx, saved) => saved } } });
+  const registry = createRegistry({ modules: { x: { added, add, slow } }, database: { adapter: database }, jobs: { adapter: databaseQueue({ lease: 450 }), scope: { load: (_ctx, saved) => saved } } });
   await registry.as({ actor: "ana" }).run(add, { name: "desk" });
   expect(swept).toEqual({ done: 0, failed: 0, discarded: 0, retrying: 0 }); // nothing was free to take
   expect(ran).toEqual(["slow"]);
@@ -250,7 +250,7 @@ test("extending stops after 15 minutes, so a hung job is taken over in the end",
       before.push((await rows())[0]!.availableAt.toISOString());
     },
   });
-  const registry = createRegistry({ modules: { x: { added, add, hung } }, database: { adapter: database }, jobs: { adapter: databaseQueue({ lease: 0.15 }), scope: { load: (_ctx, saved) => saved } } });
+  const registry = createRegistry({ modules: { x: { added, add, hung } }, database: { adapter: database }, jobs: { adapter: databaseQueue({ lease: 150 }), scope: { load: (_ctx, saved) => saved } } });
   try {
     await registry.as({ actor: "ana" }).run(add, { name: "desk" });
   } finally {
@@ -262,7 +262,7 @@ test("extending stops after 15 minutes, so a hung job is taken over in the end",
 
 test("a retry's backoff stands: no extension lands after it", async () => {
   const flaky = listener({ event: () => added, attempts: 2, async handler() { await sleep(120); throw new Error("down"); } });
-  const registry = createRegistry({ modules: { x: { added, add, flaky } }, database: { adapter: database }, jobs: { adapter: databaseQueue({ lease: 0.15, backoff: () => 600 }), scope: { load: (_ctx, saved) => saved } }, onError: () => {} });
+  const registry = createRegistry({ modules: { x: { added, add, flaky } }, database: { adapter: database }, jobs: { adapter: databaseQueue({ lease: 150, backoff: () => 600_000 }), scope: { load: (_ctx, saved) => saved } }, onError: () => {} });
   await registry.as({ actor: "ana" }).run(add, { name: "desk" });
   await sleep(120);
   expect((await rows())[0]!.availableAt.getTime() - Date.now()).toBeGreaterThan(590_000);

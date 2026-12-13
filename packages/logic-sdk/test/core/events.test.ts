@@ -85,11 +85,11 @@ test("emit takes the schema's input, listeners get its output", async () => {
   expect(stampedSeen[0]!.at instanceof Date).toBe(true);
 });
 
-test("listener: attempts is a whole number of tries, delay is seconds", () => {
+test("listener: attempts is a whole number of tries, delay is in milliseconds", () => {
   const happened = event({ payload: z.object({}) });
   expect(() => listener({ event: () => happened, attempts: 0, async handler() {} })).toThrow(/attempts must be a whole number of tries, 1 or more \(got 0\)/);
   expect(() => listener({ event: () => happened, attempts: 2.5, async handler() {} })).toThrow(/attempts/);
-  expect(() => listener({ event: () => happened, delay: -1, async handler() {} })).toThrow(/delay must be seconds, 0 or more \(got -1\)/);
+  expect(() => listener({ event: () => happened, delay: -1, async handler() {} })).toThrow(/delay must be milliseconds, 0 or more \(got -1\)/);
 });
 
 test("emit takes plain JSON only, so what works in-process works through a queue", async () => {

@@ -36,7 +36,7 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
       const database = connect();
       const peer = connect();
       const { query: sql, time } = workflowDb(peer, dialect);
-      const adapter = () => target.outbox(dropSignals(), { lease: 0.03 });
+      const adapter = () => target.outbox(dropSignals(), { lease: 30 });
       const stored = adapter();
       const { clock, extend } = stored.workflows.statements;
       const entered = Promise.withResolvers<void>();
@@ -281,7 +281,7 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
     // https://github.com/vercel/workflow/blob/e6e647d9a99f31cb7ab6cbe34372b2954f1714cf/packages/core/src/hook-sleep-interaction.test.ts#L358-L481
     race("a committed deadline and resume race settle the timeout once and retain the value for the next wait", async ({ connect, dialect }) => {
       const wf = workflow({ waits: { decision: payload }, async handler(ctx) {
-        const first = await ctx.wait("decision", { timeout: 3600 });
+        const first = await ctx.wait("decision", { timeout: 3_600_000 });
         const next = await ctx.wait("decision");
         return [first, next];
       } });
@@ -347,8 +347,8 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
       const start = mutation({ input: z.string(), async handler(ctx, runId) { return ctx.start(wf, undefined, { runId }); } });
       const modules = { approvals: { wf, start, work } };
       const database = connect();
-      const owner = workflowApp(database, target.outbox({ async deliver(jobs) { wake.push(...jobs); } }, { lease: 3600 }), modules);
-      const peer = workflowApp(connect(), target.outbox(dropSignals(), { lease: 3600 }), modules);
+      const owner = workflowApp(database, target.outbox({ async deliver(jobs) { wake.push(...jobs); } }, { lease: 3_600_000 }), modules);
+      const peer = workflowApp(connect(), target.outbox(dropSignals(), { lease: 3_600_000 }), modules);
       await owner.as(scope).run(start, "held");
       const holding = owner.jobs.run(wake[0]!);
       try {
@@ -401,9 +401,9 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
       const wf = workflow({ async handler(ctx) { return await ctx.run(read); } });
       const start = mutation({ async handler(ctx) { return ctx.start(wf, undefined, { runId: "x" }); } });
       const modules = { approvals: { wf, start, read } };
-      const a = workflowApp(connect(), target.outbox(dropSignals(), { lease: 3600 }), modules);
+      const a = workflowApp(connect(), target.outbox(dropSignals(), { lease: 3_600_000 }), modules);
       const other = connect();
-      const b = workflowApp(other, target.outbox(dropSignals(), { lease: 3600 }), modules);
+      const b = workflowApp(other, target.outbox(dropSignals(), { lease: 3_600_000 }), modules);
       await a.as(scope).run(start);
       const oldTurn = a.jobs.sweep({ limit: 1 });
       try {
@@ -447,8 +447,8 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
           return original.query(on, statement, params);
         },
       };
-      const a = workflowApp(oldDb, target.outbox(dropSignals(), { lease: 3600 }), modules, { onError() {} });
-      const b = workflowApp(survivor, target.outbox(dropSignals(), { lease: 3600 }), modules);
+      const a = workflowApp(oldDb, target.outbox(dropSignals(), { lease: 3_600_000 }), modules, { onError() {} });
+      const b = workflowApp(survivor, target.outbox(dropSignals(), { lease: 3_600_000 }), modules);
       await a.as(scope).run(start);
       const oldTurn = a.jobs.sweep({ limit: 1 }).catch((e) => {
         if (!interrupted) throw e;
@@ -476,7 +476,7 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
       const write = mutation({ async handler(ctx) { await workflowDb(firstDb, dialect).effect("once", ctx.db); return "stored"; } });
       const wf = workflow({ waits: { decision: payload }, async handler(ctx) {
         const first = await ctx.run(write);
-        return [first, await ctx.wait("decision", { timeout: 3600 })];
+        return [first, await ctx.wait("decision", { timeout: 3_600_000 })];
       } });
       const start = mutation({ async handler(ctx) { return ctx.start(wf, undefined, { runId: "x" }); } });
       const resume = mutation({ async handler(ctx) {
@@ -536,11 +536,11 @@ export function workflowRaceSuite(name: string, target: Pick<WorkflowTarget, "ou
           if (recordInterrupted) return Promise.reject(new Error("connection lost"));
           return database.query(on, text, args);
         },
-      }, target.outbox(dropSignals(), { lease: 3600 }), modules, { onError() {} });
+      }, target.outbox(dropSignals(), { lease: 3_600_000 }), modules, { onError() {} });
       const recovery = watchTransactions(connect(), dialect, { afterCommit({ reservations }) {
         admissions.push(...reservations.map((entry) => Number(entry.attempts)));
       } });
-      const survivor = workflowApp(recovery, target.outbox(dropSignals(), { lease: 3600, backoff: () => 1800 }), modules, { onError() {} });
+      const survivor = workflowApp(recovery, target.outbox(dropSignals(), { lease: 3_600_000, backoff: () => 1_800_000 }), modules, { onError() {} });
       await runner.as(scope).run(start);
       await runner.jobs.sweep({ limit: 1 }).catch((e) => { if (!reserved) throw e; });
       expect(reserved).toBeTruthy();

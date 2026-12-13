@@ -3,7 +3,7 @@ import type { Jobs } from "../core/types.ts";
 export interface WorkOptions {
   /** Jobs this process runs at once. Default 1: run more processes, or raise it. */
   concurrency?: number;
-  /** Seconds a free slot waits before it looks for a job again, when there was none. Default 2. A commit in this process wakes it at once. */
+  /** Milliseconds a free slot waits before it looks for a job again, when there was none. Default 2,000. A commit in this process wakes it at once. */
   pollEvery?: number;
   /**
    * The queues it runs, in order: each claim takes the first one with a job due, so `["mail", "default"]` sends mail
@@ -15,7 +15,7 @@ export interface WorkOptions {
 }
 
 export interface StopOptions {
-  /** Seconds to wait for the running jobs and ticks before giving up on them. Default 30. */
+  /** Milliseconds to wait for the running jobs and ticks before giving up on them. Default 30,000. */
   timeout?: number;
 }
 
@@ -27,11 +27,11 @@ const MINUTE = 60_000;
  */
 const MAX_RUNNING = 10;
 /** The longest a slot waits between claims while they throw (the database is down), so an outage is reported less and less often. */
-const MAX_WAIT = 30;
+const MAX_WAIT = 30_000;
 
 /**
  * Start a worker for due jobs and workflow turns. Each slot calls `registry.jobs.sweep({ limit: 1 })`.
- * A free slot waits `pollEvery` seconds when it finds no work. A commit in this process can wake it.
+ * A free slot waits `pollEvery` milliseconds when it finds no work. A commit in this process can wake it.
  * The worker ticks crons each minute. It skips minutes when the process was offline.
  * Call the returned `stop()` to wait for work in progress. Set `timeout` to limit that wait.
  *
@@ -42,7 +42,7 @@ const MAX_WAIT = 30;
  * ```
  */
 export function work(registry: { jobs: Pick<Jobs, "tick" | "sweep" | "attach"> }, options: WorkOptions = {}): (options?: StopOptions) => Promise<void> {
-  const { concurrency = 1, pollEvery = 2, queues } = options;
+  const { concurrency = 1, pollEvery = 2_000, queues } = options;
   const reportTo = options.onError ?? ((error) => console.error("[logic-sdk]", error));
   const onError = (error: unknown) => {
     try {
@@ -60,15 +60,15 @@ export function work(registry: { jobs: Pick<Jobs, "tick" | "sweep" | "attach"> }
     for (const wake of sleeping) wake();
     pending = Math.min(concurrency, pending + count - sleeping.length);
   };
-  /** Resolves after `seconds`, or at once on `stop()`. */
-  const sleep = (seconds: number) =>
+  /** Resolves after `delay` milliseconds, or at once on `stop()`. */
+  const sleep = (delay: number) =>
     new Promise<void>((resolve) => {
       const wake = () => {
         clearTimeout(timer);
         wakes.delete(wake);
         resolve();
       };
-      const timer = setTimeout(wake, seconds * 1000);
+      const timer = setTimeout(wake, delay);
       wakes.add(wake);
     });
 
@@ -114,13 +114,13 @@ export function work(registry: { jobs: Pick<Jobs, "tick" | "sweep" | "attach"> }
   armTick(startOfMinute(Date.now()) + MINUTE);
   const slots = Array.from({ length: concurrency }, slot);
 
-  return async ({ timeout = 30 } = {}) => {
+  return async ({ timeout = 30_000 } = {}) => {
     stopping = true;
     detach(); // requests run their own jobs again
     clearTimeout(tickTimer);
     for (const wake of wakes) wake();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const gaveUp = new Promise<void>((resolve) => (timer = setTimeout(resolve, timeout * 1000)));
+    const gaveUp = new Promise<void>((resolve) => (timer = setTimeout(resolve, timeout)));
     await Promise.race([Promise.all([...slots, ...ticks]), gaveUp]);
     clearTimeout(timer);
   };

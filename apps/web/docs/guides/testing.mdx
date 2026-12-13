@@ -17,7 +17,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 const mailer = memoryMailer();
 const t = createTestRegistry(registry, {
   services: { mailer },
-  now: "2026-07-01T10:00:00Z",
+  now: new Date("2026-07-01T10:00:00Z"),
 });
 
 beforeEach(async () => {
@@ -54,7 +54,7 @@ Read rows through `t.db`. Use `t.stub(fn, impl)` to simulate a function failure.
 Set `jobs: "manual"` in `createTestRegistry` to collect deliveries in `t.jobs.queued`. The default, `"inline"`, runs due listeners once after each mutation. Both modes use a test adapter. It checks which jobs the app's adapter can hold or replace.
 
 ```ts
-await t.jobs.drain({ until: "2026-07-09T09:00:00Z" });
+await t.jobs.drain({ until: new Date("2026-07-09T09:00:00Z") });
 ```
 
 - **Inspect.** `t.events` records events even before delivery. Read scheduled calls in `t.jobs.scheduled`.
@@ -75,12 +75,12 @@ Use PGlite for in-process Postgres tests. Use a Postgres server for concurrency 
 The default `"inline"` mode runs due wakes immediately. In `"manual"` mode, the harness ignores wakes and keeps the run rows. Use manual mode to inspect each stage of a run. Both modes can drain due jobs and runs.
 
 ```ts
-const t = createTestRegistry(registry, { jobs: "manual", now: "2026-06-01T09:00:00Z" });
+const t = createTestRegistry(registry, { jobs: "manual", now: new Date("2026-06-01T09:00:00Z") });
 await t.begin();
 try {
   const { id: bookingId } = await t.as(guestScope).run(bookings.request, requestInput);
   t.stub(bookings.remindToPay, async () => {});
-  await t.jobs.drain({ until: "2026-06-01T21:00:00Z" });
+  await t.jobs.drain({ until: new Date("2026-06-01T21:00:00Z") });
   const run = await t.registry.workflows.get(bookings.awaitPayment, bookingId);
   expect(run).toMatchObject({ status: "waiting", waitingFor: "paid" });
 } finally {

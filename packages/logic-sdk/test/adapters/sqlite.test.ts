@@ -337,7 +337,7 @@ workflowRaceSuite("SQLite workflow races on separate file connections", workflow
 
 test("a new receipt cannot settle the prior reservation or bypass the unresolved action", async () => {
   const { database, close } = await sqliteWorkflowDatabase();
-  const store = workflowStore(database, sqlite.databaseQueue({ lease: 1 }).workflows);
+  const store = workflowStore(database, sqlite.databaseQueue({ lease: 1_000 }).workflows);
   const run = <T>(work: (tx: { db: unknown }) => Promise<T>) => database.transaction((db) => work({ db }));
   const key = { workflow: "app.wf", runId: "x" };
   const action = { kind: "action", fn: "app.charge", step: "charge#1", inputHash: null, maxAttempts: 1 } as const;
@@ -380,7 +380,7 @@ test("a run with missing code waits for the newer registry without entering fail
   const start = define.mutation({ async handler(ctx) { await ctx.start(askOwner, undefined, { runId: "x" }); } });
   const other = define.workflow({ async handler() {} });
   const errors: { error: unknown; info: FailureInfo }[] = [];
-  const adapter = () => sqlite.outbox(dropSignals(), { lease: 60, backoff: (n) => n - 1 });
+  const adapter = () => sqlite.outbox(dropSignals(), { lease: 60_000, backoff: (n) => n - 1 });
   const newer = workflowApp(database, adapter(), { approvals: { askOwner, start } });
   const older = workflowApp(database, adapter(), { approvals: { other } }, {
     onError(error, info) { errors.push({ error, info }); },

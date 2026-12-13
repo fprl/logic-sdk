@@ -11,8 +11,8 @@ const MAX_BATCH_BYTES = 256_000;
 const MAX_MESSAGE_BYTES = 128_000;
 /** Cloudflare counts about this much metadata per message toward the limits. */
 const OVERHEAD_BYTES = 100;
-/** The longest `delaySeconds` Cloudflare takes, for a send and for a retry: 24 hours. */
-const MAX_DELAY = 86_400;
+/** Milliseconds Cloudflare can hold a message. */
+const MAX_DELAY = 86_400_000;
 const encoder = new TextEncoder();
 
 /**
@@ -27,7 +27,7 @@ export function cloudflareQueue(queue: QueueBinding | Readonly<Record<string, Qu
   return {
     name: one ? "cloudflareQueue(queue)" : `cloudflareQueue({ ${Object.keys(bindings).join(", ")} })`,
     retries: true, // handleQueue retries a message with a backoff
-    holds: { max: MAX_DELAY }, // delaySeconds, up to 24 hours
+    holds: { max: MAX_DELAY },
     ...(one ? {} : { queues: Object.keys(bindings) }),
     async deliver(jobs) {
       const byQueue = Map.groupBy(jobs, (job) => job.queue ?? "default");
@@ -62,4 +62,4 @@ function* batches(jobs: Job[]) {
   if (batch.length) yield batch;
 }
 
-const secondsUntil = (iso: string) => Math.min(MAX_DELAY, Math.max(0, Math.ceil((Date.parse(iso) - Date.now()) / 1000)));
+const secondsUntil = (iso: string) => Math.ceil(Math.min(MAX_DELAY, Math.max(0, Date.parse(iso) - Date.now())) / 1000);

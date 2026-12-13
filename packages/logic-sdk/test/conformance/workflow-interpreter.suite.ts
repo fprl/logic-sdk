@@ -50,7 +50,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
     });
 
     // https://github.com/get-convex/workflow/blob/70b88be23429aad822bc1c4284c3b225e1a468f5/src/client/stepContext.test.ts#L178-L209
-    check("replays the cached branch and keeps the original relative sleep deadline", async ({ app }) => {
+    both("replays the cached branch and keeps the original relative sleep deadline", async ({ app }) => {
       let current = "left";
       const read = query({ async handler() { return current; } });
       let entered = 0;
@@ -61,7 +61,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         entered++;
         const side = await ctx.run(read);
         try {
-          await ctx.sleep({ delay: 5 });
+          await ctx.sleep({ delay: 1_499.0004 });
         } catch {
           caught++;
         } finally {
@@ -75,8 +75,10 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         await t.as(scope).run(start);
         await t.jobs.drain();
         current = "right";
-        await t.jobs.drain({ until: at(4.999) });
+        await t.jobs.drain({ until: at(1.499) });
         expect([entered, caught, finalized]).toEqual([1, 0, 0]);
+        await t.jobs.drain({ until: at(1.5) });
+        expect([entered, caught, finalized]).toEqual([2, 0, 1]);
         await t.jobs.drain({ until: at(7.499) });
         expect([entered, caught, finalized]).toEqual([2, 0, 1]);
         expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "waiting" });
@@ -94,7 +96,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       const wf = workflow({ async handler(ctx) {
         const a = await ctx.run(next, undefined, { step: "a" });
         const b = await ctx.run(next, undefined, { step: "b" });
-        await ctx.sleep({ delay: 1 });
+        await ctx.sleep({ delay: 1_000 });
         const c = await ctx.run(next, undefined, { step: "a" });
         return [a, b, c];
       } });
@@ -113,7 +115,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       const wf = workflow({
         waits: { primary: decision, secondary: decision },
         async handler(ctx) {
-          const primary = await ctx.wait("primary", { step: "first", timeout: 5 });
+          const primary = await ctx.wait("primary", { step: "first", timeout: 5_000 });
           const secondary = await ctx.wait("secondary", { step: "second" });
           return [primary, secondary];
         },
@@ -167,11 +169,11 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
     // https://github.com/dbos-inc/dbos-transact-ts/blob/4a401f39e95322513bb3cb855913a4798d4188e4/tests/dbos.test.ts#L196-L216
     check("takes FIFO values once per occurrence and before a zero timeout", async ({ app }) => {
       const wf = workflow({ waits: { decision: payload }, async handler(ctx) {
-        await ctx.sleep({ delay: 1 });
+        await ctx.sleep({ delay: 1_000 });
         const first = await ctx.wait("decision", { timeout: 0 });
         const second = await ctx.wait("decision");
         const third = await ctx.wait("decision");
-        const fourth = await ctx.wait("decision", { timeout: 1 });
+        const fourth = await ctx.wait("decision", { timeout: 1_000 });
         return [first, second, third, fourth];
       } });
       const start = launch(wf);
@@ -239,8 +241,8 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
     // https://github.com/cloudflare/workers-sdk/blob/1cbe8475d29f83c91099b04ff8fafa5cfa5aa5b8/packages/workflows-shared/tests/engine.test.ts#L482-L583
     both("committed early resumes survive late delivery and equal or late resumes feed the next occurrence", async ({ app }) => {
       const wf = workflow({ waits: { decision: payload }, async handler(ctx) {
-        const first = await ctx.wait("decision", { timeout: 2.007 });
-        const second = await ctx.wait("decision", { timeout: 2 });
+        const first = await ctx.wait("decision", { timeout: 2_007 });
+        const second = await ctx.wait("decision", { timeout: 2_000 });
         return [first, second];
       } });
       const start = launch(wf);
@@ -297,8 +299,8 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       const wf = workflow({
         input: z.boolean(), waits: { decision: payload },
         async handler(ctx, sleeping) {
-          if (sleeping) await ctx.sleep({ delay: 10 });
-          else await ctx.wait("decision", { timeout: 10 });
+          if (sleeping) await ctx.sleep({ delay: 10_000 });
+          else await ctx.wait("decision", { timeout: 10_000 });
           continued++;
         },
       });
@@ -351,7 +353,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         return ctx.run(attempt, undefined, { attempts: 3 });
       } });
       const start = launch(wf);
-      await inTest(app({ approvals: { wf, start, earlier, attempt } }, { adapter: target.databaseQueue({ backoff: (n) => n }) }),
+      await inTest(app({ approvals: { wf, start, earlier, attempt } }, { adapter: target.databaseQueue({ backoff: (n) => n * 1000 }) }),
         async (t) => {
           await t.as(scope).run(start);
           await t.jobs.drain({ until: at(0.999) });
@@ -409,7 +411,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       const step = action({ input: z.string(), async handler(_ctx, value) { calls++; return value; } });
       const wf = workflow({ async handler(ctx) {
         const first = await ctx.run(step, input);
-        await ctx.sleep({ delay: 1 });
+        await ctx.sleep({ delay: 1_000 });
         return first;
       } });
       const start = launch(wf);
@@ -434,7 +436,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       const write = mutation({ async handler(ctx) { await effect("once", ctx.db); return "recorded"; } });
       const wf = workflow({ async handler(ctx) {
         const value = await ctx.run(write, undefined, { attempts: 2 });
-        await ctx.sleep({ delay: 1 });
+        await ctx.sleep({ delay: 1_000 });
         return value;
       } });
       const start = launch(wf);
@@ -559,7 +561,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       const prefix = query({ async handler() { prefixes++; } });
       const wf = workflow({ waits: { decision: payload }, async handler(ctx) {
         await ctx.run(prefix);
-        await ctx.sleep({ delay: 1 });
+        await ctx.sleep({ delay: 1_000 });
         const options: { unstableInput?: true } = fixed ? { unstableInput: true } : {};
         const pending = ctx.run(charge, "changed", options);
         options.unstableInput = true;
@@ -684,7 +686,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         if (cancelled.length === 1) throw new Error("roll back the first cancellation");
       } });
       const start = launch(wf);
-      const registry = app({ approvals: { wf, start, write } }, { adapter: target.databaseQueue({ backoff: () => 1 }) });
+      const registry = app({ approvals: { wf, start, write } }, { adapter: target.databaseQueue({ backoff: () => 1_000 }) });
       await inTest(registry, async (t) => {
         await t.as(scope).run(start);
         await t.jobs.drain();
@@ -845,9 +847,9 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         const duration = target.databaseQueue().workflows.statements.addDelay;
         const broken = action({ async handler() { throw new Error("try again"); } });
         const wf = workflow({ async handler(ctx) {
-          const pending = kind === "sleep" ? ctx.sleep({ delay: 2 }) : ctx.run(broken, undefined, { attempts: 2 });
+          const pending = kind === "sleep" ? ctx.sleep({ delay: 2_000 }) : ctx.run(broken, undefined, { attempts: 2 });
           await entered.promise;
-          void ctx.sleep({ delay: 1 });
+          void ctx.sleep({ delay: 1_000 });
           released.resolve();
           await pending;
         } });
@@ -855,13 +857,13 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         const app = workflowApp({
           ...database,
           async query(client, statement, params) {
-            if (statement === duration && params[1] === "2") {
+            if (statement === duration && params[1] === "2000") {
               entered.resolve();
               await released.promise;
             }
             return database.query(client, statement, params);
           },
-        }, target.outbox(dropSignals(), { backoff: () => 2 }), { approvals: { wf, start, broken } }, { onError() {} });
+        }, target.outbox(dropSignals(), { backoff: () => 2_000 }), { approvals: { wf, start, broken } }, { onError() {} });
         await app.as(scope).run(start);
         await app.jobs.run({ kind: "workflow", id: "wake", workflow: "approvals.wf", runId: "x", queue: "default", attempts: 1 });
         expect(await app.workflows.get(wf, "x")).toMatchObject({ status: "failed", error: { reason: "misuse" } });
@@ -878,7 +880,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         const results: unknown[] = [];
         for (let i = 0; i < values.length; i++) results.push(await ctx.run(read, i));
         traces.push(results);
-        await ctx.sleep({ delay: 1 });
+        await ctx.sleep({ delay: 1_000 });
         return results[0];
       } });
       const start = launch(wf);
@@ -942,6 +944,33 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       });
     });
 
+    check("a run uses the explicit start scope through duplicate starts and resumes", async ({ app }) => {
+      const system = { who: "worker", role: "system" };
+      const read = query({ authorize: ({ role }) => role === "system", async handler(ctx) { return ctx.scope; } });
+      const wf = workflow({ waits: { decision: payload }, async handler(ctx) {
+        const before = await ctx.run(read);
+        const decision = await ctx.wait("decision");
+        return { before, after: await ctx.run(read), decision };
+      } });
+      const start = mutation({ input: z.boolean(), async handler(ctx, asSystem) {
+        return ctx.start(wf, undefined, { runId: "x", scope: asSystem ? system : ctx.scope });
+      } });
+      const send = resume(wf);
+      await inTest(app({ approvals: { wf, start, send, read } }), async (t) => {
+        const member = t.as(scope);
+        await expect(member.run(read)).rejects.toMatchObject({ kind: "forbidden" });
+        expect(await member.run(start, true)).toEqual({ runId: "x", existing: false });
+        await t.jobs.drain();
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "waiting", waitingFor: "decision" });
+        expect(await member.run(start, false)).toEqual({ runId: "x", existing: true });
+        expect(await member.run(send, { value: "yes" })).toBe("resumed");
+        await t.jobs.drain();
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({
+          status: "done", output: { before: system, after: system, decision: { value: "yes" } },
+        });
+      });
+    });
+
     check("the harness dispatches a registered step through stubs and action step IDs stay local", async ({ app }) => {
       const nested = action({ async handler(ctx) { return ctx.stepId; } });
       const remote = action({ async handler(ctx) {
@@ -961,7 +990,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       });
     });
 
-    check("invalid sleep and wait times fail the run without a timer", async ({ app }) => {
+    both("invalid sleep and wait times fail the run without a timer", async ({ app }) => {
       const invalid = [
         { delay: NaN }, { delay: Infinity }, { delay: -1 }, { delay: 1e20 }, { at: new Date(NaN) },
       ];
@@ -984,15 +1013,15 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
 
     check("drain reselects newly due workflow work before a later scheduled cancellation", async ({ app }) => {
       const wf = workflow({ async handler(ctx) {
-        await ctx.sleep({ delay: 1 });
-        await ctx.sleep({ delay: 1 });
+        await ctx.sleep({ delay: 1_000 });
+        await ctx.sleep({ delay: 1_000 });
         return "finished at two";
       } });
       const start = launch(wf);
       const cancel = mutation({ async handler(ctx) { return ctx.cancel(wf, "x"); } });
       const scene = mutation({ async handler(ctx) {
         await ctx.run(start);
-        ctx.schedule(cancel, undefined, { delay: 9 });
+        ctx.schedule(cancel, undefined, { delay: 9_000 });
       } });
       await inTest(app({ approvals: { wf, start, cancel, scene } }), async (t) => {
         await t.as(scope).run(scene);
@@ -1013,13 +1042,13 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       const wf = workflow({ async handler(ctx) {
         for (let i = 0; i < 100; i++) {
           await ctx.run(turn);
-          await ctx.sleep({ delay: 1 });
+          await ctx.sleep({ delay: 1_000 });
         }
         await ctx.run(turn);
       } });
       const start = launch(wf);
       const schedule = mutation({ async handler(ctx) {
-        for (let i = 0; i < 101; i++) ctx.schedule(sibling, undefined, { delay: 1 });
+        for (let i = 0; i < 101; i++) ctx.schedule(sibling, undefined, { delay: 1_000 });
       } });
       await inTest(app({ approvals: { wf, start, sibling, turn, schedule } }), async (t) => {
         const caller = t.as(scope);

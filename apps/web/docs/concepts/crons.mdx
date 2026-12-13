@@ -63,7 +63,7 @@ await registry.jobs.invoke(tasks.sendDigest);
 In tests, tick the clock with `t.jobs.tick`.
 
 ```ts
-await t.jobs.tick("2026-12-01T07:00:00Z");
+await t.jobs.tick(new Date("2026-12-01T07:00:00Z"));
 ```
 
 - **Tick test.** `t.jobs.tick(at)` runs due crons inline and throws on failure. Omit `at` to use the test clock.

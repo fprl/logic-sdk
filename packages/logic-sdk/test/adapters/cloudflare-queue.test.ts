@@ -1,7 +1,7 @@
 // cloudflareQueue: sends after commit, under Cloudflare's limits, with delaySeconds; failedJobs() beside it.
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { cloudflareQueue, handleQueue } from "../../src/cloudflare.ts";
 import { databaseQueue, drizzleAdapter, failedJobs, jobsSchema } from "../../src/drizzle/pg.ts";
 import { batchOf, createRegistry, emit, fakeQueue, happened, listener, modules } from "../support/cloudflare.ts";
@@ -27,15 +27,20 @@ test("a job over 128 KB fails the send with a clear error, reported after commit
 });
 
 test("delay: sent with delaySeconds; over Cloudflare's 24 hours, createRegistry says to put an outbox in front", async () => {
-  const later = listener({ event: () => happened, delay: 90, async handler() {} });
+  const later = listener({ event: () => happened, delay: 1_500, async handler() {} });
   const queue = fakeQueue();
   const registry = createRegistry({ modules: { x: { happened, emit, later } }, database: { adapter: memoryDatabase() }, jobs: { adapter: cloudflareQueue(queue), scope: { load: (_ctx, saved) => saved } } });
-  await registry.as({ actor: "ana" }).run(emit, { what: ["a"] });
-  expect(queue.sent[0]![0]!.delaySeconds).toBeOneOf([89, 90]);
+  setSystemTime(new Date("2026-01-01T00:00:00Z"));
+  try {
+    await registry.as({ actor: "ana" }).run(emit, { what: ["a"] });
+    expect(queue.sent[0]![0]!.delaySeconds).toBe(2);
+  } finally {
+    setSystemTime();
+  }
 
-  const tooLate = listener({ event: () => happened, delay: 90_000, async handler() {} });
+  const tooLate = listener({ event: () => happened, delay: 90_000_000, async handler() {} });
   expect(() => createRegistry({ modules: { x: { happened, emit, tooLate } }, database: { adapter: memoryDatabase() }, jobs: { adapter: cloudflareQueue(queue), scope: { load: (_ctx, saved) => saved } } })).toThrow(
-    /x\.tooLate waits 90000s; your jobs adapter, cloudflareQueue\(queue\), holds jobs for at most 86400s\. Use one that holds them longer, or a jobs table in front of it/,
+    /x\.tooLate waits 90000000 milliseconds; your jobs adapter, cloudflareQueue\(queue\), holds jobs for at most 86400000 milliseconds\. Use one that holds them longer, or a jobs table in front of it/,
   );
 });
 

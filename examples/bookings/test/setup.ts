@@ -46,7 +46,7 @@ export async function testRegistry(options: { jobs?: "inline" | "manual" } = {})
   const { registry } = await setup();
   const mailer = memoryMailer();
   const payments = memoryPayments();
-  const t = createTestRegistry(registry, { services: { mailer, payments }, now: "2026-06-01T09:00:00Z", ...options });
+  const t = createTestRegistry(registry, { services: { mailer, payments }, now: new Date("2026-06-01T09:00:00Z"), ...options });
 
   beforeEach(async () => {
     mailer.sent.length = 0;

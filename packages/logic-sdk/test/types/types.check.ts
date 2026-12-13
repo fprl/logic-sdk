@@ -190,8 +190,8 @@ mutation({ input: z.object({}), handler: async ({ emit }) => {
   emit(transforming, { at: new Date() });
 } });
 listener({ event: () => transforming, handler: async (_, { at }) => { const d: Date = at; void d; } });
-// key and unique get the payload the handler gets; a timeout is seconds
-listener({ event: () => ev, key: (p) => p.id, unique: (p) => p.id, timeout: 30, handler: async () => {} });
+// key and unique get the payload the handler gets; a timeout is in milliseconds
+listener({ event: () => ev, key: (p) => p.id, unique: (p) => p.id, timeout: 30_000, handler: async () => {} });
 listener({ event: () => transforming, key: (p) => p.at.toISOString(), handler: async () => {} });
 // failed: the handler's ctx and payload (parsed), then the error
 listener({ event: () => transforming, queue: "mail", handler: async () => {}, failed: async (ctx, { at }, error) => { const d: Date = at; const n: number = ctx.event.attempt; void d; void n; void error; } });
@@ -432,8 +432,8 @@ drizzleAdapter(bunSqlite({ client: new Database(":memory:") }));
   const queue = { async deliver() {} };
   // @ts-expect-error it takes the registry's database: nothing to pass
   databaseQueue(database);
-  databaseQueue({ lease: 60, runIn: "worker" });
-  outbox(queue, { lease: 60 });
+  databaseQueue({ lease: 60_000, runIn: "worker" });
+  outbox(queue, { lease: 60_000 });
   // @ts-expect-error behind an outbox, the queue's consumers run the jobs
   outbox(queue, { runIn: "worker" });
   // @ts-expect-error an outbox is in front of a queue
@@ -582,19 +582,19 @@ const approval = workflow({
     const metadata: { runId: string; name: string; createdAt: string } = ctx.workflow;
     const decision = await ctx.wait("decision");
     type Untimed = Assert<Equal<typeof decision, { approved: boolean }>>;
-    const timed = await ctx.wait("assigned", { timeout: 1, step: "assignment" });
+    const timed = await ctx.wait("assigned", { timeout: 1_000, step: "assignment" });
     type Timed = Assert<Equal<typeof timed, { user: number } | null>>;
     const stepResult: string = await ctx.run(stepAction);
     await ctx.run(stepAction, undefined, { step: "call", attempts: 2, unstableInput: true });
     await ctx.run(getOne, { id: "a" });
-    await ctx.sleep({ delay: 1 });
+    await ctx.sleep({ delay: 1_000 });
     await ctx.sleep({ at: new Date(), step: "tomorrow" });
     // @ts-expect-error a wait must be declared
     await ctx.wait("unknown");
     // @ts-expect-error sleep requires one time form
     await ctx.sleep({});
     // @ts-expect-error sleep cannot specify both time forms
-    await ctx.sleep({ delay: 1, at: new Date() });
+    await ctx.sleep({ delay: 1_000, at: new Date() });
     // @ts-expect-error a workflow is not a function step
     await ctx.run(emptyWorkflow);
     // @ts-expect-error scope cannot be overridden
@@ -765,16 +765,16 @@ const awaitPayment = workflow({
   input: bookingInput,
   waits: { paid: z.object({ chargeId: z.string() }) },
   async handler(ctx, { bookingId }) {
-    await ctx.sleep({ delay: 12 * 60 * 60 });
+    await ctx.sleep({ delay: 12 * 60 * 60 * 1000 });
     await ctx.run(remindToPay, { bookingId });
-    const paid: { chargeId: string } | null = await ctx.wait("paid", { timeout: 12 * 60 * 60 });
+    const paid: { chargeId: string } | null = await ctx.wait("paid", { timeout: 12 * 60 * 60 * 1000 });
     if (paid === null) await ctx.run(expire, { bookingId });
   },
 });
 const requestPayment = mutation({
   input: awaitPayment.input,
   async handler(ctx, { bookingId }) {
-    await ctx.start(awaitPayment, { bookingId }, { runId: bookingId });
+    await ctx.start(awaitPayment, { bookingId }, { runId: bookingId, scope: ctx.scope });
     return { id: bookingId };
   },
 });
@@ -788,12 +788,12 @@ mutation({
 });
 
 async function paymentWorkflowTest(guestScope: Scope, requestInput: Input<typeof requestPayment>) {
-  const t = createTestRegistry(workflowRegistry, { jobs: "manual", now: "2026-06-01T09:00:00Z" });
+  const t = createTestRegistry(workflowRegistry, { jobs: "manual", now: new Date("2026-06-01T09:00:00Z") });
   await t.begin();
   try {
     const { id: bookingId } = await t.as(guestScope).run(requestPayment, requestInput);
     t.stub(remindToPay, async () => {});
-    await t.jobs.drain({ until: "2026-06-01T21:00:00Z" });
+    await t.jobs.drain({ until: new Date("2026-06-01T21:00:00Z") });
     const run: WorkflowRun<Input<typeof awaitPayment>, void> | null =
       await t.registry.workflows.get(awaitPayment, bookingId);
   } finally {
@@ -815,7 +815,7 @@ function workflowHosts(binding: Parameters<typeof cloudflareQueue>[0], batch: Qu
     sqlite.workflowRunsTable, sqlite.workflowStepsTable, sqlite.workflowInboxTable,
   ];
   const stop = work(workflowRegistry, { concurrency: 5 });
-  void stop({ timeout: 30 });
+  void stop({ timeout: 30_000 });
   void handleQueue(workflowRegistry, batch);
   void handleScheduled(workflowRegistry, controller);
 }

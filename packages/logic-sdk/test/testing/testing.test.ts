@@ -8,7 +8,7 @@ import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 test("testing: rollback per test, stubs, recorded events, frozen time", async () => {
   const { registry, db } = setup();
-  const t = createTestRegistry(registry, { now: "2026-07-01T10:00:00Z", services: { log: [] } });
+  const t = createTestRegistry(registry, { now: new Date("2026-07-01T10:00:00Z"), services: { log: [] } });
   const app = t.as({ actor: "ana", locale: "es" }); // bound once, works in every test
   await t.begin();
   await app.run(items.add, { name: "inside" });
@@ -99,29 +99,29 @@ test("testing: without begin it says how to set up the hooks; begin twice names 
 
 test("testing: t.jobs.tick runs the crons due at a minute (default: the frozen now), and throws a failure", async () => {
   const { registry, ran } = cronSetup();
-  const t = createTestRegistry(registry, { now: "2026-11-23T09:00:00Z" });
+  const t = createTestRegistry(registry, { now: new Date("2026-11-23T09:00:00Z") });
   await t.begin();
   await expect(t.jobs.tick()).rejects.toThrow("smtp down"); // reports.broken
   expect(ran).toEqual(["weekly as system"]);
-  expect(await t.jobs.tick("2026-11-27T17:00:00Z")).toEqual(["reports.friday"]);
+  expect(await t.jobs.tick(new Date("2026-11-27T17:00:00Z"))).toEqual(["reports.friday"]);
   await t.rollback();
 });
 
 test("testing: t.jobs.perform(cron) runs that one cron, due or not, for a minute (default: the frozen now)", async () => {
   const { registry, ran, weekly, broken } = cronSetup();
-  const t = createTestRegistry(registry, { now: "2026-11-25T12:34:00Z" }); // a Wednesday: weekly isn't due
+  const t = createTestRegistry(registry, { now: new Date("2026-11-25T12:34:00Z") }); // a Wednesday: weekly isn't due
   await t.begin();
   expect(await t.jobs.perform(weekly)).toBe("done");
   expect(ran).toEqual(["weekly as system"]); // only this cron, not the others
   await expect(t.jobs.perform(broken, { attempt: 2 })).rejects.toThrow("smtp down");
   expect(() => t.jobs.perform(cron({ schedule: "* * * * *", scope: system, handler: async () => {} }))).toThrow(/cron that isn't registered/);
-  expect(() => t.jobs.perform(weekly, { at: "nope" })).toThrow(/needs a valid date/);
+  expect(() => t.jobs.perform(weekly, { at: new Date(NaN) })).toThrow(/needs a valid date/);
   await t.rollback();
 });
 
 test("testing: t.registry.jobs.invoke runs the cron inline, like a tick; failures throw, so nothing is kept to list", async () => {
   const { registry, ran, weekly, broken } = cronSetup();
-  const t = createTestRegistry(registry, { now: "2026-11-25T12:34:00Z" });
+  const t = createTestRegistry(registry, { now: new Date("2026-11-25T12:34:00Z") });
   await t.begin();
   await t.registry.jobs.invoke(weekly);
   expect(ran).toEqual(["weekly as system"]);
@@ -148,18 +148,18 @@ test("testing: drain runs each waiting job at the time it was due, so one that r
       await ctx.run(rearm);
     },
   });
-  const rearm = mutation({ async handler(ctx) { ctx.schedule(pulse, undefined, { delay: 3600 }); } });
+  const rearm = mutation({ async handler(ctx) { ctx.schedule(pulse, undefined, { delay: 3_600_000 }); } });
   const registry = createRegistry({ modules: { x: { pulse, rearm } }, database: { adapter: memoryDatabase() }, jobs: { adapter: { holds: true, async deliver() {} }, scope: { load: (_ctx, saved) => saved } } });
-  const t = createTestRegistry(registry, { now: "2026-07-01T10:00:00Z" });
+  const t = createTestRegistry(registry, { now: new Date("2026-07-01T10:00:00Z") });
   await t.begin();
   await t.as({ actor: "a", locale: "es" }).run(rearm);
   expect(t.jobs.scheduled.map(({ fn, runAt }) => ({ fn, runAt }))).toEqual([{ fn: "x.pulse", runAt: "2026-07-01T11:00:00.000Z" }]);
   await t.jobs.drain();
   expect(seen).toEqual([]);
-  await t.jobs.drain({ until: "2026-07-01T13:30:00Z" });
+  await t.jobs.drain({ until: new Date("2026-07-01T13:30:00Z") });
   expect(seen).toEqual(["11:00", "12:00", "13:00"]);
   expect(t.jobs.scheduled.map((j) => j.runAt)).toEqual(["2026-07-01T14:00:00.000Z"]);
-  await expect(t.jobs.drain({ until: "garbage" })).rejects.toThrow(/needs a valid date/);
+  await expect(t.jobs.drain({ until: new Date("garbage") })).rejects.toThrow(/needs a valid date/);
   await t.rollback();
 });
 

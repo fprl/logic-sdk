@@ -23,7 +23,7 @@ export interface WorkflowsSql {
   clock: string;
   /** (now, availableAt, deadline): eligibility facts at database precision. */
   clockFacts: string;
-  /** (now, seconds): derive a deadline or lease from that sample, returning null on overflow. */
+  /** (now, milliseconds): derive a deadline or lease from that sample, returning null on overflow. */
   addDelay: string;
   /** (now, epochMilliseconds): an absolute sleep is due now if its requested time has passed. */
   sleepAt: string;
@@ -81,7 +81,9 @@ export interface WorkflowsSql {
 
 export interface WorkflowCapability {
   readonly statements: WorkflowsSql;
+  /** Milliseconds before a run's lease expires. */
   readonly lease: number;
+  /** Milliseconds to wait after a failed step attempt. */
   readonly backoff: (attempt: number) => number;
 }
 

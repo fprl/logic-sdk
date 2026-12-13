@@ -35,7 +35,7 @@ CREATE INDEX IF NOT EXISTS logic_cron_runs_ran_at ON logic_cron_runs (ran_at);
 `;
 
 const mine = `id = ? AND receipt = ? AND status = 'pending'`;
-const inSeconds = `${now} + cast(? * 1000 as integer)`;
+const after = `${now} + cast(? as integer)`;
 /**
  * A row may run when it has started already (one per key: a retry backing off), or when no other open row of its key
  * started or came before it (`rowid`, the insert order). A failed row put back by `retry(id)` waits behind one that started.
@@ -131,9 +131,8 @@ const workflowStatements: WorkflowsSql = {
   clock: `SELECT ${workflowNow} AS now`,
   clockFacts: `WITH times(now, available_at, deadline) AS (VALUES (?, ?, ?))
     SELECT available_at <= now AS due, now < deadline AS before_deadline FROM times`,
-  addDelay: `WITH times(now, us) AS (VALUES (?, round(CAST(? AS REAL) * 1000000)))
-    SELECT CASE WHEN us <= (8640000000000000 - now) * 1000.0
-      THEN now + (CAST(us AS INTEGER) + 999) / 1000 END AS at FROM times`,
+  addDelay: `WITH times(now, delay) AS (VALUES (?, CAST(? AS NUMERIC)))
+    SELECT CASE WHEN delay <= 8640000000000000 - now THEN now + delay END AS at FROM times`,
   sleepAt: `SELECT max(?, ?) AS at`,
   loadReplay: `SELECT input, scope, depth, created_at FROM logic_workflow_runs WHERE ${ownedWorkflow}`,
   listSteps: `SELECT * FROM logic_workflow_steps WHERE ${workflowKey}`,
@@ -146,7 +145,7 @@ const workflowStatements: WorkflowsSql = {
     WHERE logic_workflow_runs.workflow = args.workflow AND logic_workflow_runs.run_id = args.run_id
       AND status IN ('waiting', 'running') AND available_at <= args.at RETURNING run_id`,
   extend: `
-    WITH sampled(at, duration) AS MATERIALIZED (VALUES (${workflowNow}, (CAST(round(? * 1000000) AS INTEGER) + 999) / 1000))
+    WITH sampled(at, duration) AS MATERIALIZED (VALUES (${workflowNow}, CAST(? AS INTEGER)))
     UPDATE logic_workflow_runs SET available_at = CASE WHEN (SELECT at FROM sampled) - claimed_at < 900000
       THEN (SELECT at + duration FROM sampled) ELSE available_at END
     WHERE ${ownedWorkflow} RETURNING (SELECT at FROM sampled) - claimed_at < 900000 AS extended`,
@@ -207,14 +206,14 @@ const statements: JobsSql = {
   sharedSweep: {
     lockDue: `WITH args(grace, queue, cutoff) AS (VALUES (?, ?, ?))
       SELECT id, available_at AS at, created_at AS created FROM logic_jobs, args
-      WHERE status = 'pending' AND available_at <= args.cutoff - cast(args.grace * 1000 as integer) AND ${firstOfKey}
+      WHERE status = 'pending' AND available_at <= args.cutoff - cast(args.grace as integer) AND ${firstOfKey}
         AND coalesce(nullif(args.queue, ''), coalesce(job ->> 'queue', 'default')) = coalesce(job ->> 'queue', 'default')
       ORDER BY available_at, created_at, rowid LIMIT 1`,
     claimLocked: `WITH args(token, lease, grace, job_id, at) AS (SELECT ?, ?, ?, ?, ${now})
       UPDATE logic_jobs SET attempts = attempts + 1, receipt = args.token, claimed_at = args.at,
-        available_at = args.at + cast(args.lease * 1000 as integer)
+        available_at = args.at + cast(args.lease as integer)
       FROM args WHERE id = args.job_id AND status = 'pending'
-        AND available_at <= args.at - cast(args.grace * 1000 as integer) AND ${firstOfKey}
+        AND available_at <= args.at - cast(args.grace as integer) AND ${firstOfKey}
       RETURNING job, attempts`,
   },
   // a waiting row with this key: a call replaces it (its id, job and time: Oban's `replace`), a unique delivery is
@@ -222,7 +221,7 @@ const statements: JobsSql = {
   // CONFLICT from a join's ON
   insert: `
     INSERT INTO logic_jobs (id, job, available_at, unique_key, order_key)
-    SELECT value ->> 'id', value -> 'job', coalesce(value ->> 'at', ${inSeconds}), value ->> 'unique', value ->> 'order'
+    SELECT value ->> 'id', value -> 'job', coalesce(value ->> 'at', ${after}), value ->> 'unique', value ->> 'order'
     FROM json_each(?) WHERE true ORDER BY json_each.key
     ON CONFLICT (unique_key) WHERE status = 'pending' and attempts = 0
     DO UPDATE SET id = excluded.id, job = excluded.job, available_at = excluded.available_at, last_error = NULL
@@ -231,26 +230,26 @@ const statements: JobsSql = {
   recordTicks: `INSERT INTO logic_cron_runs (id) SELECT value FROM json_each(?) WHERE true ON CONFLICT DO NOTHING RETURNING id`,
   pruneTicks: `DELETE FROM logic_cron_runs WHERE ran_at < ${now} - 86400000 RETURNING id`,
   claimNew: `
-    UPDATE logic_jobs SET attempts = 1, receipt = ?, claimed_at = ${now}, available_at = ${inSeconds}
+    UPDATE logic_jobs SET attempts = 1, receipt = ?, claimed_at = ${now}, available_at = ${after}
     WHERE id = ? AND attempts = 0 AND status = 'pending' AND ${firstOfKey} RETURNING id`,
   // no row locks to skip: SQLite has one writer at a time, and this statement is one write
   claimDue: `
-    UPDATE logic_jobs SET attempts = attempts + 1, receipt = ?, claimed_at = ${now}, available_at = ${inSeconds}
-    WHERE id = (SELECT id FROM logic_jobs WHERE status = 'pending' AND available_at <= ${now} - cast(? * 1000 as integer) AND ${firstOfKey}
+    UPDATE logic_jobs SET attempts = attempts + 1, receipt = ?, claimed_at = ${now}, available_at = ${after}
+    WHERE id = (SELECT id FROM logic_jobs WHERE status = 'pending' AND available_at <= ${now} - cast(? as integer) AND ${firstOfKey}
       AND coalesce(nullif(?, ''), coalesce(job ->> 'queue', 'default')) = coalesce(job ->> 'queue', 'default') ORDER BY available_at LIMIT 1)
     RETURNING job, attempts`,
   claimOne: `
-    UPDATE logic_jobs SET attempts = attempts + 1, receipt = ?, claimed_at = ${now}, available_at = ${inSeconds}
+    UPDATE logic_jobs SET attempts = attempts + 1, receipt = ?, claimed_at = ${now}, available_at = ${after}
     WHERE id = ? AND status = 'pending' AND available_at <= ${now}
     RETURNING job, attempts`,
   // due, or never tried and waiting only for its turn (not for a `delay`): no need to wait for a sweep
   claimNext: `
-    UPDATE logic_jobs SET attempts = attempts + 1, receipt = ?, claimed_at = ${now}, available_at = ${inSeconds}
+    UPDATE logic_jobs SET attempts = attempts + 1, receipt = ?, claimed_at = ${now}, available_at = ${after}
     WHERE id = (SELECT id FROM logic_jobs WHERE status = 'pending' AND order_key = ? AND (available_at <= ${now} OR (attempts = 0 AND job ->> 'runAt' IS NULL))
       AND ${firstOfKey} ORDER BY rowid LIMIT 1)
     RETURNING job, attempts`,
-  extend: `UPDATE logic_jobs SET available_at = ${inSeconds} WHERE ${mine} RETURNING id`,
-  backOff: `UPDATE logic_jobs SET available_at = ${inSeconds}, last_error = ?, claimed_at = NULL WHERE ${mine} RETURNING id`,
+  extend: `UPDATE logic_jobs SET available_at = ${after} WHERE ${mine} RETURNING id`,
+  backOff: `UPDATE logic_jobs SET available_at = ${after}, last_error = ?, claimed_at = NULL WHERE ${mine} RETURNING id`,
   markFailed: `UPDATE logic_jobs SET status = 'failed', last_error = ?, failed_at = ${now}, claimed_at = NULL WHERE ${mine} RETURNING id`,
   remove: `DELETE FROM logic_jobs WHERE ${mine} RETURNING id`,
   retry: `

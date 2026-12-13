@@ -191,7 +191,7 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
        * Once they're used, the job is `failed` (kept by `databaseQueue` and `outbox`, retried with `registry.jobs.retry(id)`).
        */
       attempts?: number;
-      /** Seconds after the event before the first try. Needs an adapter that holds jobs: `inProcess()` is refused. */
+      /** Milliseconds after the event before the first try. Needs an adapter that holds jobs: `inProcess()` is refused. */
       delay?: number;
       /**
        * Whether this event gets a job for this listener, like Laravel's `shouldQueue($event)`: false, and nothing is
@@ -221,7 +221,7 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
        */
       scope?: (payload: O) => ScopeOf<C>;
       /**
-       * Seconds a try may run, like Laravel's `$timeout`. Past it, `ctx.signal` aborts, no new `ctx.run` starts, and
+       * Milliseconds a try may run, like Laravel's `$timeout`. Past it, `ctx.signal` aborts, no new `ctx.run` starts, and
        * the try counts as failed (retried while `attempts` are left). JavaScript can't stop code mid-flight: a mutation
        * already running still commits.
        */
@@ -249,9 +249,9 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
       const { id, event, attempts, delay, when, key, unique, scope, timeout, queue, meta, handler, retry, failed } = def;
       checkAttempts("listener", attempts);
       if (delay !== undefined && !(Number.isFinite(delay) && delay >= 0))
-        throw new Error(`[logic-sdk] listener delay must be seconds, 0 or more (got ${delay}).`);
+        throw new Error(`[logic-sdk] listener delay must be milliseconds, 0 or more (got ${delay}).`);
       if (timeout !== undefined && !(Number.isFinite(timeout) && timeout > 0))
-        throw new Error(`[logic-sdk] listener timeout must be seconds, more than 0 (got ${timeout}).`);
+        throw new Error(`[logic-sdk] listener timeout must be milliseconds, more than 0 (got ${timeout}).`);
       // two jobs of one key with different values would be inserted in `unique` order (the lock order), not emit order
       if (key && unique) throw new Error("[logic-sdk] a listener takes key or unique, not both: key runs every job in order, unique drops the ones waiting.");
       // meta is checked against MetaOf<C> above and stored loose, like Fn.meta, for wrap and integrations
@@ -637,7 +637,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         const depth = frame.eventDepth + 1;
         if (depth > maxEventDepth) throw new Error(`[logic-sdk] ctx.start(${name}) exceeds maxEventDepth (${maxEventDepth}). Reduce the depth of the call chain.`);
         const raw = encodeWorkflowValue(input, `${name} input`);
-        const scope = canonical(storedScope(frame.scope, `${name} scope`));
+        const scope = canonical(storedScope(options?.scope ?? frame.scope, `${name} scope`));
         return async () => {
           client.check?.();
           if (workflow.input) await parseOwn(workflow.input, decodeWorkflowValue(raw), `${name} input`);
@@ -691,9 +691,10 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
             "[logic-sdk] ctx.schedule needs a function its module's index.ts exports: a scheduled call waits as a name, and a worker finds the code by it. " +
               "A private function runs only through ctx.run.",
           );
-        const seconds = at ? (at.getTime() - now().getTime()) / 1000 : (delay ?? NaN);
-        if (!Number.isFinite(seconds) || (!at && seconds < 0))
-          throw new Error(`[logic-sdk] ctx.schedule(${fnId}) needs an \`at\` date or a \`delay\` in seconds, 0 or more.`);
+        const time = now().getTime();
+        const duration = at ? at.getTime() - time : (delay ?? NaN);
+        if (!Number.isFinite(duration) || (!at && duration < 0))
+          throw new Error(`[logic-sdk] ctx.schedule(${fnId}) needs an \`at\` date or a \`delay\` in milliseconds, 0 or more.`);
         checkAttempts(`ctx.schedule(${fnId})`, attempts);
         checkRetries(`ctx.schedule(${fnId})`, attempts);
         checkQueue(`ctx.schedule(${fnId})`, queue);
@@ -702,8 +703,8 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
             throw new Error(`[logic-sdk] ctx.schedule(${fnId}) replaces a waiting call, but ${yours} can't replace one it already has. Use one that can (${ADAPTERS}).`);
         }
         // due now (no delay, or an `at` already past): runs after commit like a listener, no holding needed
-        const waits = seconds > 0;
-        if (waits) checkHold(`ctx.schedule(${fnId})`, seconds);
+        const waits = duration > 0;
+        if (waits) checkHold(`ctx.schedule(${fnId})`, duration);
         assertPlain(input, `${fnId} input`, "Scheduled calls wait as JSON: send an ISO string and let the schema turn it into a Date");
         const job: CallJob = {
           kind: "call",
@@ -714,7 +715,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
           attempts,
           depth: waits ? 0 : frame.eventDepth + 1, // due now, it's the next hop of this chain; a real wait starts a new one
         };
-        if (waits) job.runAt = new Date(now().getTime() + seconds * 1000).toISOString();
+        if (waits) job.runAt = new Date(time + duration).toISOString();
         if (queue) job.queue = queue;
         if (replace) {
           job.replace = true;

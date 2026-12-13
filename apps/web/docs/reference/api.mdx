@@ -5,6 +5,8 @@ description: Look up registry options, definers, callers, and context members.
 
 `init` types definitions and creates the registry factory.
 
+**All durations are in milliseconds. Times you pass are `Date` objects. Times the API returns are ISO strings.**
+
 ## `init`
 
 ```ts
@@ -128,10 +130,10 @@ Each definer's `id` accepts ASCII letters, digits, `_`, and `-`. It defaults to 
 | Listener | `event` | Required. Returns the event definition. |
 | Listener | `when` | Sync payload filter. Default accepts all. |
 | Listener | `scope` | Sync function of parsed payload. Default emitter scope. |
-| Listener | `delay` | Seconds before first attempt. Default 0. |
+| Listener | `delay` | Milliseconds before the first attempt. Default 0. |
 | Listener | `key` | Value for ordered delivery. Exclusive with `unique`. |
 | Listener | `unique` | Value for dropping later jobs while one waits. |
-| Listener | `timeout` | Seconds per attempt. Aborts `ctx.signal`. |
+| Listener | `timeout` | Milliseconds per attempt. Aborts `ctx.signal`. |
 | Cron | `schedule` | Required five-field schedule. |
 | Cron | `timezone` | IANA time zone. Default UTC. |
 | Cron | `scope` | Required whole scope. |
@@ -153,9 +155,9 @@ Workflow inputs, scope, step results, and outputs use plain data. Use JSON value
 | Call | Result |
 |---|---|
 | `ctx.run(fn, input?, options?)` | Runs a registered query, mutation, or action step. Replay uses its recorded result or error. |
-| `ctx.sleep({ delay, step? })` | Waits for a number of seconds. |
+| `ctx.sleep({ delay, step? })` | Waits for a duration in milliseconds. |
 | `ctx.sleep({ at, step? })` | Waits until a `Date`. |
-| `ctx.wait(name, { timeout?, step? }?)` | Returns the named wait's parsed value. With a timeout in seconds, it can return `null`. |
+| `ctx.wait(name, { timeout?, step? }?)` | Returns the named wait's parsed value. A timed wait can return `null` on expiry. |
 
 `ctx.workflow` has `runId`, `name`, and `createdAt`. Use `ctx.error` to raise an app error.
 
@@ -171,7 +173,7 @@ Call the first three operations in a mutation. They share its transaction.
 
 | Call | Result |
 |---|---|
-| `ctx.start(workflow, input?, { runId? }?)` | Returns `{ runId, existing }`. Omit `runId` for a UUID. |
+| `ctx.start(workflow, input?, { runId?, scope? }?)` | Returns `{ runId, existing }`. Omit `runId` for a UUID. |
 | `ctx.resume(workflow, runId, { wait, value })` | Returns `"resumed"`, `"kept"`, `"finished"`, or `"missing"`. The selected wait schema defines the type of `value`. |
 | `ctx.cancel(workflow, runId)` | Returns `true` if the run changed to cancelled. |
 | `registry.workflows.get(workflow, runId)` | Returns a `WorkflowRun` or `null`. |
@@ -179,7 +181,9 @@ Call the first three operations in a mutation. They share its transaction.
 | `registry.workflows.cancel(workflow, runId)` | Cancels a run with the same rules as `ctx.cancel`. |
 | `registry.workflows.prune({ before })` | Deletes done and cancelled runs that finished before the `Date`. Returns the count. |
 
-Pass `undefined` as the input to set a run ID for a workflow without input. Use `registry.definitions.workflows` to read the registered definitions and their IDs.
+Pass `undefined` as the input to set options for a workflow without input.
+Pass `scope` to replace the caller's whole scope. An existing run keeps its first scope.
+Use `registry.definitions.workflows` to read the registered definitions and their IDs.
 
 Test `run.status` before you read state fields. Done runs expose `output`. Failed runs expose `error`. Waiting runs expose `waitingFor` and `deadline`.
 

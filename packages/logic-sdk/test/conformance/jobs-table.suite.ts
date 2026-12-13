@@ -123,7 +123,7 @@ export function jobsTableSuite(name: string, target: Target, { withWorkflow = fa
       const reindex = listener({
         event: () => changed,
         unique: (p) => p.product,
-        delay: 60,
+        delay: 60_000,
         async handler(_ctx, { product }) {
           ran.push(`reindex ${product}`);
           await holds.get(product);
@@ -222,7 +222,7 @@ export function jobsTableSuite(name: string, target: Target, { withWorkflow = fa
       } while (cursor);
       expect(seen).toEqual(all.jobs.map((j) => j.id));
 
-      await as({ who: "ana" }).run(book, { at: "July 9", delay: 3600 }); // a waiting row
+      await as({ who: "ana" }).run(book, { at: "July 9", delay: 3_600_000 }); // a waiting row
       const waiting = (await rows()).find((r) => r.status === "pending")!;
       expect(await registry.jobs.forget(String(waiting.id))).toBe(false); // never touched
       expect(await registry.jobs.forget("x.nightly@20261123T0300Z")).toBe(true);
@@ -475,8 +475,8 @@ export function jobsTableSuite(name: string, target: Target, { withWorkflow = fa
 
     test("a scheduled call waits, and a newer one with its input replaces it", async () => {
       const { registry, as, book, ran } = await app();
-      await as.run(book, { at: "July 9", delay: 3600 });
-      await as.run(book, { at: "July 9", delay: 7200 }); // moved
+      await as.run(book, { at: "July 9", delay: 3_600_000 });
+      await as.run(book, { at: "July 9", delay: 7_200_000 }); // moved
       expect(await rows()).toHaveLength(1);
       expect(await registry.jobs.sweep()).toMatchObject({ done: 0 }); // not due
       await makeDue();
@@ -565,9 +565,9 @@ export function jobsTableSuite(name: string, target: Target, { withWorkflow = fa
 
     test("outbox: a delay longer than the queue holds gets no signal, and the sweep runs it when it's due", async () => {
       const sent: Job[] = [];
-      const { registry, as, book, ran } = await app(() => target.outbox({ holds: { max: 60 }, async deliver(jobs) { sent.push(...jobs); } }));
-      await as.run(book, { at: "soon", delay: 30 });
-      await as.run(book, { at: "later", delay: 3600 });
+      const { registry, as, book, ran } = await app(() => target.outbox({ holds: { max: 60_000 }, async deliver(jobs) { sent.push(...jobs); } }));
+      await as.run(book, { at: "soon", delay: 30_000 });
+      await as.run(book, { at: "later", delay: 3_600_000 });
       expect(sent.map((job) => job.kind === "call" && job.input)).toEqual([{ at: "soon" }]);
       await makeDue();
       expect(await registry.jobs.sweep()).toMatchObject({ done: 2 });

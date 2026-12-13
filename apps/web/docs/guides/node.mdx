@@ -32,13 +32,14 @@ import { registry } from "./registry";
 const stop = work(registry, { concurrency: 5 });
 
 process.on("SIGTERM", async () => {
-  await stop({ timeout: 30 });
+  await stop({ timeout: 30_000 });
   process.exit(0);
 });
 ```
 
 - **Slots.** `concurrency` defaults to 1. Give the pool `concurrency + 1` connections for job work and lease renewal.
-- **Polling.** An idle slot waits `pollEvery` seconds, default 2. A local commit wakes it. When a sweep throws, the slot doubles the wait, up to 30 seconds, and calls the worker's `onError`.
+- **Polling.** An idle slot waits 2 seconds by default. Set `pollEvery` in milliseconds. A local commit wakes the slot.
+  When a sweep throws, the slot doubles the wait up to 30 seconds and calls `onError`.
 - **Queues.** List `queues` in priority order to dedicate a process to selected queues. Omit the list to run all queues.
 - **Workflows.** Keep a worker on the `"default"` queue. A start, resume, or retry can wake the worker. The sweep advances sleeps, wait deadlines, and retries. It also recovers lost wakes and expired leases.
 - **Ticks.** The worker starts them every minute. It reports and skips the next minute when ten ticks remain in progress.

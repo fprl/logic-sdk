@@ -29,7 +29,7 @@ export async function handleQueue(registry: { jobs: Pick<Jobs, "run"> }, batch: 
       message.ack();
     } catch {
       // already reported to onError. databaseQueue's curve, so a listener's tries aren't spent back to back.
-      message.retry({ delaySeconds: Math.ceil(defaultBackoff(message.attempts)) });
+      message.retry({ delaySeconds: Math.ceil(defaultBackoff(message.attempts) / 1000) });
     }
   }
 }

@@ -117,8 +117,8 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       const job = action({ input: z.string(), async handler(_ctx, label) { seen.push(label); } });
       const seed = mutation({ async handler(ctx) {
         await ctx.start(wf);
-        await ctx.schedule(job, "urgent", { delay: 1, queue: "urgent" });
-        await ctx.schedule(job, "default", { delay: 1 });
+        await ctx.schedule(job, "urgent", { delay: 1_000, queue: "urgent" });
+        await ctx.schedule(job, "default", { delay: 1_000 });
       } });
       const adapter = target.databaseQueue({ runIn: "worker" });
       let clock = +at(1);
@@ -192,7 +192,7 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       const start = mutation({ input: z.string(), async handler(ctx, runId) { return ctx.start(wf, undefined, { runId }); } });
       const registry = app({ approvals: { wf, start } }, { adapter: target.databaseQueue({ runIn: "worker" }) });
       for (const runId of ["1", "2", "3", "4"]) await registry.as(scope).run(start, runId);
-      const stop = work(registry, { pollEvery: 60, concurrency: 1 });
+      const stop = work(registry, { pollEvery: 60_000, concurrency: 1 });
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
@@ -281,9 +281,9 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       const wf = workflow({ async handler(ctx) { order.push(`workflow:${ctx.workflow.runId}`); } });
       const seed = mutation({ async handler(ctx) {
         for (const value of ["one", "two", "three"]) ctx.emit(incoming, { value });
-        ctx.schedule(slower, undefined, { delay: 1, queue: "slower" });
-        ctx.schedule(replaced, undefined, { delay: 1, replace: true });
-        ctx.schedule(replaced, undefined, { delay: 2, replace: true });
+        ctx.schedule(slower, undefined, { delay: 1_000, queue: "slower" });
+        ctx.schedule(replaced, undefined, { delay: 1_000, replace: true });
+        ctx.schedule(replaced, undefined, { delay: 2_000, replace: true });
         for (const runId of ["1", "2", "3"]) await ctx.start(wf, undefined, { runId });
       } });
       const adapter = target.outbox(dropSignals());

@@ -10,9 +10,9 @@ export const awaitPayment = workflow({
   input: bookingInput,
   waits: { paid: z.object({ chargeId: z.string() }) },
   async handler(ctx, { bookingId }) {
-    await ctx.sleep({ delay: 12 * 60 * 60 });
+    await ctx.sleep({ delay: 12 * 60 * 60 * 1000 });
     await ctx.run(remindToPay, { bookingId });
-    const paid = await ctx.wait("paid", { timeout: 12 * 60 * 60 });
+    const paid = await ctx.wait("paid", { timeout: 12 * 60 * 60 * 1000 });
     if (paid === null) await ctx.run(expire, { bookingId });
   },
 });

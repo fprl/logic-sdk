@@ -55,7 +55,7 @@ test("after the machine slept, it ticks the current minute, not a backlog", () =
 test("each slot claims back to back while there are jobs, then waits pollEvery before looking again", async () => {
   jest.useFakeTimers({ now: new Date("2026-11-23T09:00:00Z") });
   const { registry, claims } = fake({ jobs: 5 });
-  const stop = work(registry, { concurrency: 2, pollEvery: 2 });
+  const stop = work(registry, { concurrency: 2, pollEvery: 2_000 });
   await flush();
   expect(claims()).toBe(7); // five jobs, then each of the two slots found none
   jest.advanceTimersByTime(1_999);
@@ -83,7 +83,7 @@ test("while claims throw (the database is down), each is reported and the slot w
   };
   const quiet = console.error;
   console.error = () => {};
-  const stop = work(registry, { pollEvery: 2, onError: (error) => {
+  const stop = work(registry, { pollEvery: 2_000, onError: (error) => {
     errors.push(error);
     throw new Error("pager down");
   } });
@@ -93,8 +93,8 @@ test("while claims throw (the database is down), each is reported and the slot w
       jest.advanceTimersByTime(30_000);
     }
     await flush();
-    const waits = at.slice(1).map((t, i) => (t - at[i]!) / 1000);
-    expect(waits.slice(0, 5)).toEqual([4, 8, 16, 30, 30]);
+    const waits = at.slice(1).map((t, i) => t - at[i]!);
+    expect(waits.slice(0, 5)).toEqual([4_000, 8_000, 16_000, 30_000, 30_000]);
     expect(errors).toHaveLength(at.length);
   } finally {
     console.error = quiet;
@@ -142,7 +142,7 @@ test("a wake during an empty sweep skips the poll delay", async () => {
     async sweep() {
       return ++claims === 1 ? first.promise : none;
     },
-  } }, { pollEvery: 60 });
+  } }, { pollEvery: 60_000 });
   try {
     wake(1);
     first.resolve(none);
@@ -156,7 +156,7 @@ test("a wake during an empty sweep skips the poll delay", async () => {
 test("stop() finishes when an in-flight sweep returns no work", async () => {
   jest.useFakeTimers();
   const sweeping = Promise.withResolvers<typeof none>();
-  const stop = work({ jobs: { attach: () => () => {}, tick: async () => [], sweep: () => sweeping.promise } }, { pollEvery: 60 });
+  const stop = work({ jobs: { attach: () => () => {}, tick: async () => [], sweep: () => sweeping.promise } }, { pollEvery: 60_000 });
   let stopped = false;
   const stopping = stop().then(() => { stopped = true; });
   sweeping.resolve(none);
@@ -170,7 +170,7 @@ test("stop() gives up on stuck work after its timeout, so a shutdown can't hang"
   const registry = { jobs: { attach: () => () => {}, tick: async () => [], sweep: () => new Promise<typeof none>(() => {}) } }; // a job that never returns
   const stop = work(registry);
   let stopped = false;
-  const stopping = stop({ timeout: 5 }).then(() => void (stopped = true));
+  const stopping = stop({ timeout: 5_000 }).then(() => void (stopped = true));
   jest.advanceTimersByTime(4_999);
   await flush();
   expect(stopped).toBe(false);
@@ -220,7 +220,7 @@ test("queues: work() hands its queues to attach and to every claim, and stop() d
       },
     },
   };
-  const stop = work(registry, { queues: ["mail", "default"], pollEvery: 60 });
+  const stop = work(registry, { queues: ["mail", "default"], pollEvery: 60_000 });
   await flush();
   await stop();
   expect(attached).toEqual([["mail", "default"]]);
