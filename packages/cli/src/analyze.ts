@@ -270,20 +270,9 @@ function registryModules({ read, resolve }: Reader, { declOf }: ModuleGraph, roo
   const modules: Source["modules"] = {};
   const moduleListDirs: string[] = [];
   walk(read(registryFile).program, (n) => {
-    if (n.type !== "CallExpression" || calleeName(n) !== "createRegistry") return;
+    if (n.type !== "Property" || n.computed || idName(n.key) !== "modules") return;
     let file = registryFile;
-    let options = unwrap(n.arguments[0]);
-    if (options?.type === "Identifier") {
-      const decl = declOf(file, options.name);
-      if (!decl) return;
-      file = decl.file;
-      const variable = topConsts(read(file).program).find(({ d }) => d.id?.name === decl.local);
-      options = unwrap(variable?.d.init);
-    }
-    if (options?.type !== "ObjectExpression") return;
-
-    const property = options.properties.find((p: Node) => p.type === "Property" && !p.computed && idName(p.key) === "modules");
-    let object = unwrap(property?.value);
+    let object = unwrap(n.value);
     if (object?.type === "Identifier") {
       const decl = declOf(file, object.name);
       if (!decl) return;

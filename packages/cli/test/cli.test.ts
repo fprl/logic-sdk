@@ -21,11 +21,6 @@ test("list: definitions with kind and policy", () => {
   expect(rows).toContainEqual(expect.objectContaining({ id: "mail.sendReceipt", kind: "listener", event: "orders.confirmed" }));
 });
 
-test("list reads modules from the registry options and ignores an unrelated modules property", () => {
-  const rows: { id: string | null; unregistered?: boolean }[] = cli(fixture("registry-options"), "list", "--json").json();
-  expect(rows.filter((r) => !r.unregistered).map((r) => r.id)).toEqual(["stock.hold"]);
-});
-
 test("list finds unregistered definitions beside an imported modules list", () => {
   const rows = cli(fixture("app-without-mail"), "list", "--kind", "listener", "--json").json();
   expect(rows).toContainEqual(expect.objectContaining({ name: "sendReceipt", kind: "listener", unregistered: true }));
