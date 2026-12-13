@@ -140,6 +140,18 @@ describe("workflow registry", () => {
     expect(() => createRegistry({ modules, database, jobs: { adapter } })).toThrow(/jobs\.scope\.load/);
   });
 
+  test("workflow operators require SQL and a jobs adapter with the workflows capability", async () => {
+    const adapter = { ...inProcess(), workflows: databaseQueue().workflows };
+    const { query: _query, ...withoutSql } = sql;
+    for (const registry of [
+      createRegistry({ modules: {}, database }),
+      createRegistry({ modules: {}, database: { adapter: withoutSql }, jobs: { adapter, scope } }),
+    ]) {
+      for (const operator of ["get", "cancel"] as const)
+        await expect(registry.workflows[operator]("approvals.askOwner", "x")).rejects.toThrow(/database\.adapter.*jobs\.adapter.*workflows/);
+    }
+  });
+
   test("the test adapter preserves workflow and queue capabilities for a queue-restricted registry", async () => {
     const adapter = { ...outbox(queue), queues: ["default", "urgent"] as const };
     const registry = createRegistry({ modules, database, jobs: { adapter, scope, queues: ["urgent"] } });

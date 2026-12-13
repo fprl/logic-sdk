@@ -481,6 +481,8 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
       throw new Error("[logic-sdk] Set jobs.scope.load to restore the scope for each workflow turn.");
   }
   const store = workflows.length ? workflowStore(sql!, jobsAdapter.workflows!) : undefined;
+  const operatorStore = store ?? (sql && jobsAdapter.workflows ? workflowStore(sql, jobsAdapter.workflows) : undefined);
+  const noOperatorStore = "[logic-sdk] Set database.adapter to a SQL adapter with interactive transactions. Set jobs.adapter to an adapter with the workflows capability.";
   const workflowClock = () => o.now?.().getTime() ?? null;
   if (jobScope?.store && !jobScope.load) throw new Error("[logic-sdk] jobs.scope has store but no load. Jobs run as a scope, so rebuild it from what store saved.");
   // a job any adapter but inProcess() keeps runs as a scope saved earlier: rebuild it, or its roles are the ones from
@@ -981,25 +983,27 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     },
     definitions: { functions, events, listeners, crons, errors, workflows },
     workflows: {
-      async get<I, O>(workflow: WorkflowDef<I, O>, runId: string) {
-        const name = workflowId(workflow);
-        return store!.get({ db: sql!.db }, { workflow: name, runId }) as Promise<WorkflowRun<I, O> | null>;
+      async get<I, O>(workflow: WorkflowDef<I, O> | string, runId: string) {
+        if (!operatorStore) throw new Error(noOperatorStore);
+        const name = typeof workflow === "string" ? workflow : workflowId(workflow);
+        return operatorStore.get({ db: sql!.db }, { workflow: name, runId }) as Promise<WorkflowRun<I, O> | null>;
       },
       async retry(workflow, runId) {
         const name = workflowId(workflow);
-        const retried = await sql!.transaction((db) => store!.retry({ db }, { workflow: name, runId }, workflowClock));
+        const retried = await sql!.transaction((db) => operatorStore!.retry({ db }, { workflow: name, runId }, workflowClock));
         if (retried) await afterCommit([], [workflowWake(name, runId)], undefined);
         return retried;
       },
       async cancel(workflow, runId) {
-        const name = workflowId(workflow);
-        return sql!.transaction((db) => store!.cancel({ db }, { workflow: name, runId }, workflowClock));
+        if (!operatorStore) throw new Error(noOperatorStore);
+        const name = typeof workflow === "string" ? workflow : workflowId(workflow);
+        return sql!.transaction((db) => operatorStore.cancel({ db }, { workflow: name, runId }, workflowClock));
       },
       async prune({ before }) {
         const cutoff = before.getTime();
         if (Number.isNaN(cutoff)) throw new Error(`[logic-sdk] workflows.prune({ before }) needs a valid date (got ${String(before)}).`);
-        if (!store) return 0;
-        return sql!.transaction((db) => store.prune({ db }, cutoff));
+        if (!operatorStore) return 0;
+        return sql!.transaction((db) => operatorStore.prune({ db }, cutoff));
       },
     },
     idOf,

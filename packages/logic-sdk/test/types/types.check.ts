@@ -741,7 +741,10 @@ async function workflowOperators(ctx: WorkflowCtx) {
   const def = workflowRegistry.definitions.workflows[0]?.workflow;
   const workflows: Workflows = workflowRegistry.workflows;
   const runId = "approval";
-  const run: WorkflowRun<string, number> | null = await workflows.get(approval, runId);
+  const byId = await workflows.get("x.y", runId);
+  type RunById = Assert<Equal<typeof byId, WorkflowRun<unknown, unknown> | null>>;
+  const run = await workflows.get(approval, runId);
+  type RunByDefinition = Assert<Equal<typeof run, WorkflowRun<string, number> | null>>;
   const address = { runId };
   // @ts-expect-error run operators take the run ID as a string
   await workflows.get(approval, address);
@@ -762,6 +765,8 @@ async function workflowOperators(ctx: WorkflowCtx) {
     run.error;
   }
   const retried: boolean = await workflows.retry(approval, runId);
+  // @ts-expect-error retry requires a workflow definition
+  await workflows.retry("x.y", runId);
   const cancelled: boolean = await workflows.cancel(approval, runId);
   const pruned: number = await workflows.prune({ before: new Date() });
   await workflowRegistry.jobs.sweep();
