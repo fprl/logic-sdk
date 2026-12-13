@@ -1,5 +1,13 @@
 # logic-sdk
 
+## 0.10.2
+
+### Patch Changes
+
+- 593bc0f: `DrizzleDb` supports Postgres drivers with interactive transactions, including postgres.js, node-postgres and PGlite. For relational queries, use `DrizzleDb<DrizzlePgDatabase<typeof relations>>`.
+- Updated dependencies [593bc0f]
+  - @logic-sdk/cli@0.7.2
+
 ## 0.10.1
 
 ### Patch Changes
