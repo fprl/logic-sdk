@@ -66,6 +66,7 @@ Change the entry file to change platforms. Your modules stay the same: see [one 
 
 - **One transaction across modules.** A failure anywhere rolls back everything.
 - **Events after commit.** Listeners run as jobs, with retries, only after the data is saved.
+- **Durable workflows.** Steps that sleep for days, wait for people and continue after a restart, in your own database.
 - **Policies on every call.** `authorize` runs for a route, an AI agent, a job and a nested call alike.
 - **Typed errors.** Declare each error once. Callers switch on its code.
 - **Any schema library.** Zod, Valibot, ArkType or any other Standard Schema library types the inputs, outputs and events.

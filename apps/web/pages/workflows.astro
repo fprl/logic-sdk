@@ -1,0 +1,145 @@
+---
+import PageLayout from "blume/components/layout/PageLayout.astro";
+import data from "blume:data";
+import Button from "../components/landing/Button.astro";
+import Code from "../components/landing/Code.astro";
+import Picker from "../components/landing/Picker.astro";
+import Section from "../components/landing/Section.astro";
+import SectionHead from "../components/landing/SectionHead.astro";
+import Surface from "../components/landing/Surface.astro";
+import Tabs from "../components/landing/Tabs.astro";
+import { benefits, examples, scenarios } from "../components/workflows/data";
+
+const { config } = data;
+const guide = "/docs/concepts/workflows";
+const bookings = "https://github.com/fprl/logic-sdk/tree/main/examples/bookings";
+---
+
+<PageLayout
+  analytics={config.analytics}
+  appleIcon={config.appleIcon}
+  banner={config.banner}
+  clientData={{ config: data.config, navigation: data.navigation, page: { route: "/workflows", title: "Workflows" } }}
+  favicon={config.favicon}
+  fontCssVars={data.fontCssVars}
+  logo={config.logo}
+  navigation={data.navigation}
+  ogEnabled={config.og.enabled}
+  page={{ title: "Workflows | Logic SDK", description: "Workflows that sleep, wait for people and continue after a restart, in the database you already have." }}
+  searchEnabled={config.search.enabled}
+  site={{ title: config.title, description: config.description }}
+  siteUrl={config.site}
+  themeMode={config.theme.mode}
+  ui={data.ui}
+>
+  <main data-home>
+    <section class="px-4 pt-16 pb-8 sm:px-6 sm:pt-28">
+      <div class="mx-auto flex max-w-6xl flex-wrap items-end justify-between gap-x-16 gap-y-8">
+        <div class="flex flex-auto flex-col gap-5 lg:flex-1">
+          <p class="text-subtitle font-semibold text-muted-foreground">Workflows</p>
+          <h1 class="text-headline font-semibold text-balance">Workflows that wait for days.<br /><span class="text-faint">In the database you already have.</span></h1>
+        </div>
+        <div class="flex max-w-md flex-col gap-6 pb-1">
+          <p class="text-lede text-muted-foreground">A workflow sleeps, waits for a person or a webhook, and continues after a restart. Its steps are the functions you already wrote.</p>
+          <div class="flex flex-wrap items-center gap-2">
+            <Button href={guide}>Read the guide</Button>
+            <Button href={bookings} variant="ghost">See the bookings example</Button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <Section id="examples" tabs>
+      <SectionHead
+        title="Build anything with it."
+        lede="An AI agent that retries its model calls. A payment that expires. An owner who answers next week. One handler, written top to bottom."
+      />
+      <Picker label="Build" items={examples} more={{ label: "See the API", href: "/docs/reference/api" }} />
+    </Section>
+
+    <Section id="restart" tabs>
+      <SectionHead
+        title="Watch a run survive a restart."
+        lede="The bookings example holds a guest's dates for 24 hours. Pick what happens next."
+      />
+      <Surface>
+        <div class="border-b border-border p-2">
+          <Tabs label="Scenario" items={scenarios.map((scenario) => scenario.label)} />
+        </div>
+        {scenarios.map((scenario, i) => (
+          <div role="tabpanel" aria-label={scenario.label} data-panel={i} hidden={i !== 0}>
+            <ol class="p-2">
+              {scenario.steps.map(({ title, sub, tag, result }, j) => (
+                <li class="relative flex items-start gap-3 px-3 py-2">
+                  <span
+                    aria-hidden="true"
+                    class:list={[
+                      "mt-0.5 grid size-4 shrink-0 place-items-center rounded-full text-micro",
+                      result === "fail" ? "bg-red-600 text-white" : tag === "waiting" ? "bg-foreground text-background" : "text-foreground",
+                    ]}
+                  >{j + 1}</span>
+                  {j < scenario.steps.length - 1 && <span aria-hidden="true" class="absolute top-7 -bottom-2 left-5 w-px bg-border" />}
+                  <span class="flex min-w-0 flex-1 flex-col">
+                    <span class:list={["font-mono text-caption/5", result === "skip" && "line-through"]}>{title}</span>
+                    <span class="text-caption text-muted-foreground">
+                      {sub.split("`").map((part, k) => k % 2 ? <code class="font-mono">{part}</code> : part)}
+                    </span>
+                  </span>
+                  <span class:list={["shrink-0 text-caption/5", result === "fail" ? "text-red-600 dark:text-red-400" : "text-muted-foreground"]}>{tag}</span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        ))}
+      </Surface>
+    </Section>
+
+    <Section id="database">
+      <SectionHead title="No workflow service. Your database runs it." />
+      <div class="grid gap-4 md:grid-cols-2">
+        {benefits.map(({ title, text, code }) => (
+          <article class="flex min-w-0 flex-col gap-3 rounded-2xl border border-border bg-card p-5">
+            <h3 class="text-heading font-semibold">{title}</h3>
+            <p class="text-subtitle text-muted-foreground">
+              {text.split("`").map((part, i) => i % 2 ? <code class="font-mono">{part}</code> : part)}
+            </p>
+            <div class="mt-auto rounded-xl bg-hover p-4">
+              <Code lines={code} />
+            </div>
+          </article>
+        ))}
+      </div>
+    </Section>
+
+    <Section>
+      <div class="flex flex-col gap-4">
+        <h2 class="text-section font-semibold text-balance">Start with one workflow.</h2>
+        <p class="max-w-2xl text-lede text-muted-foreground">Add the tables, write a handler, and start it from a mutation.</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <Button href={guide}>Read the guide</Button>
+        <Button href={bookings} variant="ghost">See the bookings example</Button>
+      </div>
+    </Section>
+  </main>
+
+  <footer slot="footer" class="px-4 py-8 sm:px-6">
+    <div class="mx-auto flex max-w-6xl flex-wrap justify-between gap-4 border-t border-border pt-6 text-caption text-muted-foreground">
+      <span>© 2026 Franco Romano Losada · <a href="https://github.com/fprl/logic-sdk/blob/main/LICENSE" class="hover:text-foreground">MIT license</a></span>
+      <nav aria-label="Footer" class="flex gap-4">
+        <a href="/docs" class="hover:text-foreground">Docs</a>
+        <a href="/docs/reference/glossary" class="hover:text-foreground">Glossary</a>
+        <a href="https://github.com/fprl/logic-sdk" class="hover:text-foreground">GitHub</a>
+        <a href="https://www.npmjs.com/package/logic-sdk" class="hover:text-foreground">npm</a>
+      </nav>
+    </div>
+  </footer>
+</PageLayout>
+
+<script>
+  import { setUpGlide } from "../components/landing/glide";
+  import { setUpTabs } from "../components/landing/tabs";
+
+  setUpTabs();
+  setUpGlide();
+</script>

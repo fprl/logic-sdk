@@ -79,6 +79,37 @@ A wait takes the oldest inbox value for its name. For example, checkout can subm
 
 Cancellation ends a waiting, running, or failed run and clears its inbox. An action that the worker already admitted can still call its provider. The staff cancellation mutation also releases the booking's dates.
 
+## Change a workflow
+
+A run can sleep for days while you deploy new code. Its next turn replays the new handler against its journal. The SDK finds each recorded step by its name and count, such as `remindToPay#1`. The name is the `step` option, or else the function's ID, the wait's name or `sleep`.
+
+| Change | What a parked run does |
+|---|---|
+| Add a step after the point where the run waits | It runs the new step when it gets there. |
+| Add a step with a new function before that point | It runs the step at its next turn, before it continues. The step must be safe out of order. |
+| Delete a step | It ignores the step's record. |
+| Change a sleep or a timeout | A recorded sleep or wait keeps its deadline. New sleeps and waits use the new value. |
+| Change the input of a recorded step | It fails with reason `diverged`. If the new input means the same thing, give that call `unstableInput: true`. |
+| Run another function at a recorded step | It fails with reason `diverged`. |
+| Reorder calls to one function, or add one | The counts move, so it can fail with reason `diverged`. Give a call its own `step` name when it means something different. |
+| Rename a function that a recorded step ran | Without a `step` name, the step runs again. Keep function IDs while runs are open. |
+
+For a larger change, export a new workflow for new runs. Keep the old export until its runs end.
+
+### Delete a workflow
+
+A worker that finds a run of a workflow it doesn't have waits one lease, then tries again. It reports "isn't a registered workflow" to `onError` each time. During a deploy, this leaves a new workflow's runs to the workers with the new code.
+
+1. Cancel the open runs with `registry.workflows.cancel`. Your rows hold their run IDs.
+2. Deploy.
+3. Delete the export.
+
+If you deleted the export first, add it back with the same ID and an empty handler. Then cancel the runs.
+
+### Read your own rows
+
+Pages read your rows, not runs. Use the row's ID as the `runId`, so the mutation that changes the row can resume the run. `registry.workflows.get` is for operators and tests.
+
 ## Failures and limits
 
 Use `registry.workflows.get` to read the run's status. Failed runs have an [error reason](/docs/reference/errors#workflow-failures). After you fix the cause, use `registry.workflows.retry`. Only a failed run accepts a retry. The retry preserves successful steps.
