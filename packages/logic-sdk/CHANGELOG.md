@@ -1,5 +1,12 @@
 # logic-sdk
 
+## 0.10.3
+
+### Patch Changes
+
+- 792e724: `registry.workflows.get` and `cancel` take a workflow's ID as well as its definition, so you can cancel the runs of a workflow you deleted. `prune` works after the last workflow is gone.
+- @logic-sdk/cli@0.7.2
+
 ## 0.10.2
 
 ### Patch Changes
