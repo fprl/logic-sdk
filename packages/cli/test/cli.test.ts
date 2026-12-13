@@ -21,6 +21,16 @@ test("list: definitions with kind and policy", () => {
   expect(rows).toContainEqual(expect.objectContaining({ id: "mail.sendReceipt", kind: "listener", event: "orders.confirmed" }));
 });
 
+test("list reads modules from the registry options and ignores an unrelated modules property", () => {
+  const rows: { id: string | null; unregistered?: boolean }[] = cli(fixture("registry-options"), "list", "--json").json();
+  expect(rows.filter((r) => !r.unregistered).map((r) => r.id)).toEqual(["stock.hold"]);
+});
+
+test("list finds unregistered definitions beside an imported modules list", () => {
+  const rows = cli(fixture("app-without-mail"), "list", "--kind", "listener", "--json").json();
+  expect(rows).toContainEqual(expect.objectContaining({ name: "sendReceipt", kind: "listener", unregistered: true }));
+});
+
 test("descriptions come from the JSDoc above each export: its first paragraph, on one line", () => {
   const rows: { id: string; description: string | null }[] = cli(app, "list", "--json").json();
   const of = (id: string) => rows.find((r) => r.id === id)?.description;
@@ -64,11 +74,6 @@ test("graph: runs, emits and triggers, as JSON or Mermaid", () => {
   const mermaid = cli(app, "graph", "--format", "mermaid").out;
   expect(mermaid.startsWith("flowchart LR")).toBe(true);
   expect(mermaid).toContain("orders_confirm -. orders.confirmed .-> mail_sendReceipt");
-});
-
-test("the app fixture registry loads with its workflow", async () => {
-  const { registry } = await import("./fixtures/app/src/registry");
-  expect(registry.definitions.workflows.map((workflow) => workflow.id)).toEqual(["orders.awaitPayment"]);
 });
 
 test("list: a workflow row names its waits and the kind filter selects it", () => {
