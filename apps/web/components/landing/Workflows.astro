@@ -1,0 +1,16 @@
+---
+// Workflows: pick a use case, and see one handler that sleeps, waits for people and continues after a restart.
+import Picker from "./Picker.astro";
+import Section from "./Section.astro";
+import SectionHead from "./SectionHead.astro";
+import { workflowExamples } from "./data";
+---
+
+<Section id="workflows" tabs>
+  <SectionHead
+    title="Wait for days. Pick up after a restart."
+    lede="A workflow sleeps, waits for a person or a webhook, and continues after a crash. Each step is a function you already wrote. Its runs stay in your database, next to your data."
+  />
+  <Picker label="Build" items={workflowExamples} more={{ label: "Read the workflows guide", href: "/docs/concepts/workflows" }} />
+  <p class="text-subtitle text-muted-foreground">A restart replays the run from its journal. A finished step returns its saved result and does not run again.</p>
+</Section>

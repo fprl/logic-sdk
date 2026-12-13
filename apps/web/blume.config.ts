@@ -53,7 +53,6 @@ export default defineConfig({
   },
   navigation: {
     actions: [
-      { href: "/workflows", label: "Workflows" },
       { href: "/docs", label: "Docs" },
       { href: "https://github.com/fprl/logic-sdk/tree/main/examples", label: "Examples" },
       { href: "https://github.com/fprl/logic-sdk", label: "GitHub" },
