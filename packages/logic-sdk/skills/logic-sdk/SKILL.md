@@ -94,7 +94,7 @@ Use a workflow for ordered steps that must continue after a pause or restart. Us
 
 1. Export `workflow({ input, waits, async handler(ctx, input) { ... } })` from the module.
 2. Export each query, mutation, or action that the workflow calls.
-3. Add the workflow tables from `logic-sdk/drizzle/pg` or `logic-sdk/drizzle/sqlite`.
+3. Export `workflowRunsTable`, `workflowStepsTable` and `workflowInboxTable` from your schema, next to `jobsTable`. Import them from `logic-sdk/drizzle/pg` or `logic-sdk/drizzle/sqlite`.
 4. Use `databaseQueue()` or `outbox(cloudflareQueue(env.JOBS))` with `jobs.scope.load`.
 
 In a mutation, start with `ctx.start(awaitPayment, input, { runId })`. Pass `scope` in the options to replace the caller's whole scope. A duplicate start with the same input keeps the first scope. Resume with `ctx.resume(awaitPayment, runId, { wait: "paid", value: { chargeId } })`. Cancel with `ctx.cancel(awaitPayment, runId)`. Guard each call with the app's policy and record rules.
