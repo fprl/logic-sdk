@@ -17,8 +17,10 @@ export interface Config {
   /** Who and where: actor, account, locale... Must be JSON-serializable (it travels with events). */
   scope: object;
   /**
-   * Your database's type: `DrizzleDb<Db>`, or your own `ReadWrite<Reader, Tx>`. Queries get the reader, mutations the
-   * transaction. A plain type is what both get.
+   * Use `DrizzleDb` with an interactive Postgres driver.
+   * For relational queries, use `DrizzleDb<DrizzlePgDatabase<typeof relations>>`.
+   * Use `ReadWrite<Reader, Tx>` to give queries a reader and mutations a transaction.
+   * A plain type gives both the same database type.
    */
   db?: unknown;
   /** Side-effecting services (mailer, payments...). Only actions and listeners receive them. */
@@ -35,7 +37,7 @@ export interface Config {
 }
 export type ScopeOf<C extends Config> = C["scope"];
 declare const READ_WRITE: unique symbol;
-/** A database type with two sides: what queries get and what mutations get. `DrizzleDb<Db>` is one. Type only. */
+/** A database type with a reader for queries and a transaction for mutations. */
 export interface ReadWrite<Reader, Tx> {
   readonly [READ_WRITE]: { reader: Reader; tx: Tx };
 }

@@ -10,7 +10,7 @@
   "overrides": [
     {
       "files": [
-        "examples/*/src/**"
+        "examples/bookings/src/**"
       ],
       "rules": {
         "no-restricted-imports": [
@@ -24,6 +24,31 @@
                   "!../*/index.ts"
                 ],
                 "message": "Import other modules through their index (import * as bookings from \"../bookings\"), never their files."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["examples/shop/src/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "../*/*",
+                  "!**/logic/*",
+                  "!**/shop/*",
+                  "**/logic/*/*",
+                  "!../*/index",
+                  "!../*/index.ts",
+                  "!**/logic/*/index",
+                  "!**/logic/*/index.ts"
+                ],
+                "message": "Import other modules through their index, never their files."
               }
             ]
           }

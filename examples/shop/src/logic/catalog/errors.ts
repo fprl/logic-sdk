@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { error } from "../logic";
+import { error } from "../init";
 
 /** Not enough left. */
 export const outOfStock = error({ kind: "conflict", details: z.object({ sku: z.string() }), message: "$sku is out of stock" });

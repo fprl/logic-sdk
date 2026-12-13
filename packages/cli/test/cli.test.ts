@@ -5,7 +5,8 @@ import { expect, test } from "bun:test";
 
 // The real entry point: the `logic-sdk` command from the main package, which loads this CLI.
 const bin = fileURLToPath(new URL("../../logic-sdk/bin/logic-sdk.js", import.meta.url));
-const app = fileURLToPath(new URL("../../../examples/bookings", import.meta.url));
+const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
+const app = fixture("app"); // policies, a run across modules, an event with emitters and listeners, a cron
 
 /** Runs the built CLI with Node, piped, the way a script or an agent would. */
 function cli(cwd: string, ...args: string[]) {
@@ -15,103 +16,109 @@ function cli(cwd: string, ...args: string[]) {
 
 test("list: definitions with kind and policy", () => {
   const rows = cli(app, "list", "--json").json();
-  expect(rows).toContainEqual(expect.objectContaining({ id: "bookings.confirm", kind: "mutation", authorize: "staff" }));
-  expect(rows).toContainEqual(expect.objectContaining({ id: "availability.hold", kind: "mutation", authorize: null }));
-  expect(rows).toContainEqual(expect.objectContaining({ id: "tasks.prepareStay", kind: "listener", event: "bookings.confirmed" }));
+  expect(rows).toContainEqual(expect.objectContaining({ id: "orders.confirm", kind: "mutation", authorize: "staff" }));
+  expect(rows).toContainEqual(expect.objectContaining({ id: "stock.hold", kind: "mutation", authorize: null }));
+  expect(rows).toContainEqual(expect.objectContaining({ id: "mail.sendReceipt", kind: "listener", event: "orders.confirmed" }));
+});
+
+test("list finds unregistered definitions beside an imported modules list", () => {
+  const rows = cli(fixture("app-without-mail"), "list", "--kind", "listener", "--json").json();
+  expect(rows).toContainEqual(expect.objectContaining({ name: "sendReceipt", kind: "listener", unregistered: true }));
 });
 
 test("descriptions come from the JSDoc above each export: its first paragraph, on one line", () => {
   const rows: { id: string; description: string | null }[] = cli(app, "list", "--json").json();
   const of = (id: string) => rows.find((r) => r.id === id)?.description;
-  expect(of("availability.hold")).toEqual("Reserve a date range on a property's calendar"); // not the "Internal…" paragraph below it
-  expect(of("enquiries.winOnBooking")).toEqual("Mark the enquiry won when its booking is confirmed"); // listeners too
-  expect(cli(app, "show", "availability.hold", "--json").json().description).toEqual("Reserve a date range on a property's calendar");
-  expect(cli(app, "show", "enquiries.winOnBooking").out).toContain("Mark the enquiry won when its booking is confirmed");
+  expect(of("stock.hold")).toEqual("Hold stock for an order"); // not the "Internal…" paragraph below it
+  expect(of("mail.sendReceipt")).toEqual("Email the customer a receipt when their order is confirmed"); // listeners too
+  expect(cli(app, "show", "stock.hold", "--json").json().description).toEqual("Hold stock for an order");
+  expect(cli(app, "show", "mail.sendReceipt").out).toContain("Email the customer a receipt when their order is confirmed");
 });
 
 test("list filters by module and kind", () => {
-  const ids = cli(app, "list", "--module", "bookings", "--kind", "mutation", "--json").json().map((r: { id: string }) => r.id);
-  expect(ids.sort()).toEqual(["bookings.(private) confirmPaid", "bookings.cancel", "bookings.confirm", "bookings.expire", "bookings.remindToPay", "bookings.request"]);
+  const ids = cli(app, "list", "--module", "orders", "--kind", "mutation", "--json").json().map((r: { id: string }) => r.id);
+  expect(ids.sort()).toEqual(["orders.(private) confirmPaid", "orders.cancelPayment", "orders.confirm", "orders.recordPayment", "orders.startPayment"]);
 });
 
 test("show: schemas from the registry, edges from the source (through this module's helpers too)", () => {
-  const fn = cli(app, "show", "bookings.confirm", "--json").json();
-  expect(fn.input.properties.bookingId).toMatchObject({ type: "string", format: "uuid" });
+  const fn = cli(app, "show", "orders.confirm", "--json").json();
+  expect(fn.input.properties.orderId).toMatchObject({ type: "string", format: "uuid" });
   expect(fn.output.properties).not.toHaveProperty("accountId");
-  expect(cli(app, "show", "bookings.request", "--json").json().runs).toContain("availability.hold");
-  expect(fn.emits).toEqual(["bookings.confirmed"]);
-  expect(fn.calledBy).toEqual([]);
-  expect(cli(app, "show", "bookings.(private) confirmPaid", "--json").json()).toMatchObject({ private: true, calledBy: ["bookings.checkout"] });
-  expect(fn.at).toMatchObject({ file: "src/bookings/mutations.ts" });
+  expect(fn.runs).toEqual(["stock.hold"]); // in confirmOrder(ctx, id), a data.ts helper
+  expect(fn.emits).toEqual(["orders.confirmed"]);
+  expect(fn.calledBy).toEqual(["orders.awaitPayment"]);
+  expect(cli(app, "show", "orders.(private) confirmPaid", "--json").json()).toMatchObject({ private: true, calledBy: ["orders.checkout"] });
+  expect(fn.at).toMatchObject({ file: "src/orders/mutations.ts" });
 });
 
 test("show an event: who emits it and who listens", () => {
-  expect(cli(app, "show", "bookings.confirmed", "--json").json()).toEqual({
-    id: "bookings.confirmed",
-    module: "bookings",
+  expect(cli(app, "show", "orders.confirmed", "--json").json()).toEqual({
+    id: "orders.confirmed",
+    module: "orders",
     name: "confirmed",
-    emittedBy: ["bookings.confirm", "bookings.(private) confirmPaid"],
-    listeners: ["enquiries.winOnBooking", "tasks.prepareStay"],
+    emittedBy: ["orders.confirm", "orders.(private) confirmPaid"],
+    listeners: ["mail.alertStaff", "mail.sendReceipt"],
   });
 });
 
 test("graph: runs, emits and triggers, as JSON or Mermaid", () => {
   const { edges } = cli(app, "graph", "--format", "json").json();
-  expect(edges).toContainEqual({ from: "bookings.checkout", to: "bookings.(private) confirmPaid", type: "runs" });
-  expect(edges).toContainEqual({ from: "bookings.confirm", to: "bookings.confirmed", type: "emits" });
-  expect(edges).toContainEqual({ from: "bookings.confirmed", to: "tasks.prepareStay", type: "triggers" });
+  expect(edges).toContainEqual({ from: "orders.checkout", to: "orders.(private) confirmPaid", type: "runs" });
+  expect(edges).toContainEqual({ from: "orders.confirm", to: "orders.confirmed", type: "emits" });
+  expect(edges).toContainEqual({ from: "orders.confirmed", to: "mail.sendReceipt", type: "triggers" });
   const mermaid = cli(app, "graph", "--format", "mermaid").out;
   expect(mermaid.startsWith("flowchart LR")).toBe(true);
-  expect(mermaid).toContain("bookings_confirm -. bookings.confirmed .-> tasks_prepareStay");
+  expect(mermaid).toContain("orders_confirm -. orders.confirmed .-> mail_sendReceipt");
 });
 
 test("list: a workflow row names its waits and the kind filter selects it", () => {
   const rows = cli(app, "list", "--kind", "workflow", "--json").json();
-  expect(rows).toEqual([expect.objectContaining({ id: "bookings.awaitPayment", kind: "workflow", authorize: null })]);
+  expect(rows).toEqual([expect.objectContaining({ id: "orders.awaitPayment", kind: "workflow", authorize: null })]);
   const output = cli(app, "list", "--kind", "workflow").out;
   expect(output).toContain("waits for paid");
-  expect(output).toContain("Remind an unpaid guest");
+  expect(output).toContain("Confirm an order when its payment arrives");
 });
 
 test("show: a workflow has a source, input, wait schemas and step targets", () => {
-  const wf = cli(app, "show", "bookings.awaitPayment", "--json").json();
+  const wf = cli(app, "show", "orders.awaitPayment", "--json").json();
   expect(wf).toMatchObject({
     kind: "workflow",
-    module: "bookings",
-    at: { file: "src/bookings/workflows.ts" },
-    input: { properties: { bookingId: { type: "string", format: "uuid" } } },
+    module: "orders",
+    at: { file: "src/orders/workflows.ts" },
+    input: { properties: { orderId: { type: "string", format: "uuid" } } },
     waits: { paid: { properties: { chargeId: { type: "string" } } } },
-    runs: ["bookings.remindToPay", "bookings.expire"],
+    runs: ["orders.confirm"],
   });
-  const output = cli(app, "show", "bookings.awaitPayment").out;
-  for (const part of ["src/bookings/workflows.ts", "bookingId", "paid", "chargeId", "bookings.expire"]) {
+  const output = cli(app, "show", "orders.awaitPayment").out;
+  for (const part of ["src/orders/workflows.ts", "orderId", "paid", "chargeId", "orders.confirm"]) {
     expect(output).toContain(part);
   }
 });
 
 test("graph: workflow steps and callers appear in text, JSON and Mermaid", () => {
-  const id = "bookings.awaitPayment";
-  const { nodes, edges } = cli(app, "graph", "--module", "bookings", "--format", "json").json();
+  const id = "orders.awaitPayment";
+  const { nodes, edges } = cli(app, "graph", "--module", "orders", "--format", "json").json();
   expect(nodes).toContainEqual({ id, kind: "workflow" });
   expect(edges).toEqual(expect.arrayContaining([
-    { from: id, to: "bookings.remindToPay", type: "runs" },
-    { from: "bookings.request", to: id, type: "starts" },
-    { from: "bookings.(private) confirmPaid", to: id, type: "resumes" },
-    { from: "bookings.cancel", to: id, type: "cancels" },
+    { from: id, to: "orders.confirm", type: "runs" },
+    { from: "orders.startPayment", to: id, type: "starts" },
+    { from: "orders.recordPayment", to: id, type: "resumes" },
+    { from: "orders.cancelPayment", to: id, type: "cancels" },
   ]));
-  const plain = cli(app, "graph", "--module", "bookings").out;
-  const mermaid = cli(app, "graph", "--module", "bookings", "--format", "mermaid").out;
-  for (const verb of ["starts", "resumes", "cancels"]) {
+  const plain = cli(app, "graph", "--module", "orders").out;
+  const mermaid = cli(app, "graph", "--module", "orders", "--format", "mermaid").out;
+  for (const [caller, verb] of [["startPayment", "starts"], ["recordPayment", "resumes"], ["cancelPayment", "cancels"]]) {
     expect(plain).toContain(verb + " " + id);
-    expect(mermaid).toContain("-->|" + verb + "| bookings_awaitPayment");
+    expect(mermaid).toContain(`orders_${caller} -->|${verb}| orders_awaitPayment`);
   }
-  expect(mermaid).toContain("bookings_awaitPayment --> bookings_remindToPay");
+  expect(plain).toContain("runs orders.confirm");
+  expect(mermaid).toContain("orders_awaitPayment --> orders_confirm");
 });
 
 test("mistakes are usage errors (exit 2) with a suggestion", () => {
   const r = cli(app, "show", "confirm", "--json");
   expect(r.code).toBe(2);
-  expect(r.json().error).toMatchObject({ code: "unknown-name", fix: expect.stringContaining("bookings.confirm") });
+  expect(r.json().error).toMatchObject({ code: "unknown-name", fix: expect.stringContaining("orders.confirm") });
   expect(cli(app, "list", "--nope").code).toBe(2);
 });
 
@@ -124,8 +131,6 @@ test("outside an app: a clear error, exit 1", () => {
 test("piped output has no color codes", () => {
   expect(cli(app, "list").out).not.toContain("\x1b[");
 });
-
-const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
 
 test("a module can be a single file, definers can have any name, and explicit ids are what the CLI shows and links", () => {
   // found in source by export name, reported by id
@@ -283,17 +288,16 @@ test("show: config keys a function reads, through this module's helpers too", ()
 });
 
 test("crons: list shows the schedule; show what its handler runs; the function lists the cron as its caller", () => {
-  const shop = fileURLToPath(new URL("../../../examples/shop", import.meta.url));
-  expect(cli(shop, "list", "--kind", "cron", "--json").json()).toEqual([
+  expect(cli(app, "list", "--kind", "cron", "--json").json()).toEqual([
     expect.objectContaining({ id: "orders.sendDigest", kind: "cron", schedule: "0 8 * * 1-5", timezone: "Europe/Madrid" }),
   ]);
-  const shown = cli(shop, "show", "orders.sendDigest").out;
+  const shown = cli(app, "show", "orders.sendDigest").out;
   expect(shown).toContain("0 8 * * 1-5");
   expect(shown).toMatch(/runs\s+orders\.toShip/);
-  expect(cli(shop, "show", "orders.sendDigest", "--json").json().runs).toEqual(["orders.toShip"]);
-  expect(cli(shop, "show", "orders.toShip", "--json").json().calledBy).toContain("orders.sendDigest");
-  expect(cli(shop, "graph").out).toMatch(/sendDigest\s+cron\s+at 0 8 \* \* 1-5/);
-  expect(cli(shop, "graph", "--format", "json").json().edges).toContainEqual({ from: "orders.sendDigest", to: "orders.toShip", type: "runs" });
+  expect(cli(app, "show", "orders.sendDigest", "--json").json().runs).toEqual(["orders.toShip"]);
+  expect(cli(app, "show", "orders.toShip", "--json").json().calledBy).toContain("orders.sendDigest");
+  expect(cli(app, "graph").out).toMatch(/sendDigest\s+cron\s+at 0 8 \* \* 1-5/);
+  expect(cli(app, "graph", "--format", "json").json().edges).toContainEqual({ from: "orders.sendDigest", to: "orders.toShip", type: "runs" });
 });
 
 // ── env files ────────────────────────────────────────────────────────────────

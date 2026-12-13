@@ -1,5 +1,5 @@
-import { sql, type SQL } from "drizzle-orm";
-import { bigserial, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { sql, type AnyRelations, type EmptyRelations, type SQL } from "drizzle-orm";
+import { bigserial, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, type PgAsyncDatabase, type PgQueryResultHKT } from "drizzle-orm/pg-core";
 import type { StoredJob, ReadWrite, SqlDatabase, WorkflowFailure, WorkflowRunStatus } from "../core/types.ts";
 import type { StepKind, StepStatus } from "../core/workflows.ts";
 import { causes } from "../core/errors.ts";
@@ -25,11 +25,16 @@ export type DrizzleReader<Db> = Omit<
   "insert" | "update" | "delete" | "execute" | "transaction" | "batch" | "refreshMaterializedView"
 >;
 
+/** Any Postgres Drizzle database with interactive transactions, whatever the driver. `R`: your relations, for `ctx.db.query`. */
+export type DrizzlePgDatabase<R extends AnyRelations = EmptyRelations> = PgAsyncDatabase<PgQueryResultHKT, R>;
+
 /**
- * Your database in `Config`: `db: DrizzleDb<Db>`, where `type Db = typeof db`. Queries get a `DrizzleReader`, mutations
- * the transaction.
+ * Your database in `Config`: `db: DrizzleDb`. Queries get a `DrizzleReader`, mutations the transaction. It takes any
+ * Postgres driver with interactive transactions, so tests can use PGlite and production postgres.js. With relational
+ * queries (`ctx.db.query`), pass your relations: `DrizzleDb<DrizzlePgDatabase<typeof relations>>`.
+ * `DrizzleDb<typeof db>` pins one driver's types, such as its raw results.
  */
-export type DrizzleDb<Db extends Transactional> = ReadWrite<DrizzleReader<DrizzleTx<Db>>, DrizzleTx<Db>>;
+export type DrizzleDb<Db extends Transactional = DrizzlePgDatabase> = ReadWrite<DrizzleReader<DrizzleTx<Db>>, DrizzleTx<Db>>;
 
 /**
  * Use a Drizzle database for mutations. Needs a driver with async interactive transactions: node-postgres, postgres.js,

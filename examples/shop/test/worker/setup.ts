@@ -1,15 +1,23 @@
 import { readFile } from "node:fs/promises";
-import { PGlite } from "@electric-sql/pglite";
-import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
+import postgres from "postgres";
 
-/** A throwaway Postgres for the Workers tests, speaking the wire protocol on 127.0.0.1:5443. */
+const databaseName = "shop_workers_test";
+const url = process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL) : undefined;
+if (url) url.pathname = `/${databaseName}`;
+export const workersDatabaseUrl = url?.toString();
+
+/** Create a fresh database for Worker tests that commit writes. */
 export default async function setup() {
-  const db = await PGlite.create();
-  await db.exec(await readFile("src/db/migrate.sql", "utf8"));
-  const server = new PGLiteSocketServer({ db, port: 5443, maxConnections: 10 });
-  await server.start();
+  const admin = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => {} });
+  await admin`drop database if exists ${admin(databaseName)} with (force)`;
+  await admin`create database ${admin(databaseName)}`;
+
+  const db = postgres(workersDatabaseUrl!, { max: 1, onnotice: () => {} });
+  await db.unsafe(await readFile("src/db/migrate.sql", "utf8")).simple();
+  await db.end();
+
   return async () => {
-    await server.stop();
-    await db.close();
+    await admin`drop database if exists ${admin(databaseName)} with (force)`;
+    await admin.end();
   };
 }

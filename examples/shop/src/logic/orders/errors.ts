@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { error } from "../logic";
+import { error } from "../init";
 
 /** More items than `config.orders.maxItems`. */
 export const tooManyItems = error({

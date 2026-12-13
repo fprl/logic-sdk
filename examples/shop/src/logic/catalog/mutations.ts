@@ -1,6 +1,6 @@
 import { and, eq, gte, sql } from "drizzle-orm";
 import { z } from "zod";
-import { mutation } from "../logic";
+import { mutation } from "../init";
 import { outOfStock, unknownProduct } from "./errors";
 import { products } from "./schema";
 

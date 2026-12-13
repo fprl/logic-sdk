@@ -1,6 +1,6 @@
 import { z } from "zod";
 import * as catalog from "../catalog";
-import { mutation } from "../logic";
+import { mutation } from "../init";
 import { signedIn, staff } from "../policies";
 import { canCancel, findOrder, setStatus } from "./data";
 import { alreadyCancelled, notPlaced, tooManyItems } from "./errors";
@@ -23,13 +23,14 @@ export const place = mutation({
     const lines = await ctx.run(catalog.reserve, { items: input.items });
     const total = lines.reduce((sum, line) => sum + line.price * line.quantity, 0);
 
-    const [order] = await ctx.db
+    const rows = await ctx.db
       .insert(orders)
       .values({ customerId: ctx.scope.user.id, items: lines, total, createdAt: ctx.now() })
       .returning();
+    const order = rows[0]!; // one row in, one row back
 
-    ctx.emit(placed, { orderId: order!.id, customerId: order!.customerId, total });
-    return order!;
+    ctx.emit(placed, { orderId: order.id, customerId: order.customerId, total });
+    return order;
   },
 });
 

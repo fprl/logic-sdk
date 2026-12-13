@@ -13,7 +13,7 @@ Follow this exactly. Every module looks the same.
 
 ```
 src/
-  logic.ts       export const { query, mutation, action, event, listener, cron, createRegistry } = init<Config>();   // Config's db: DrizzleDb<Db>, so queries can't write
+  logic.ts       export const { query, mutation, action, event, listener, cron, createRegistry } = init<Config>();   // Config's db: DrizzleDb, so queries can't write (with relations: DrizzleDb<DrizzlePgDatabase<typeof relations>>)
   policies.ts    Scope type and policies: sync type guards over scope (anyone, member, admin)
   registry.ts    createRegistry({ modules: { bookings, ... } })   // only what this init() defined: another's is a type error
   rpc.ts         export const router = { bookings: { confirm: toORPCProcedure(bookings.confirm) } }   // the API: only what's listed is reachable
@@ -31,6 +31,8 @@ src/
 ```
 
 New module: create the folder, then add one line to `createRegistry({ modules })` in `src/registry.ts`.
+
+An app on several hosts keeps these files in `src/logic/`, with `init.ts` in place of `logic.ts` and `modules.ts` (`export const modules = { bookings, ... }`) in place of `registry.ts`. Each host builds its own registry from `modules` in its own file, such as `src/shop/node.ts` (see `examples/shop`).
 
 ## Writing a function
 

@@ -1,8 +1,8 @@
-import * as catalog from "../catalog";
-import * as orders from "../orders";
+import * as catalog from "../logic/catalog";
+import * as orders from "../logic/orders";
 import { buy, cancel } from "./actions";
 import { Assistant } from "./assistant";
-import { caller } from "./caller";
+import { caller } from "../shop/next";
 
 export const dynamic = "force-dynamic";
 

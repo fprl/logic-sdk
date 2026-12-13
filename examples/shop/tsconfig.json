@@ -4,6 +4,7 @@
     "types": ["node", "next", "@cloudflare/vitest-plugin/types"],
     "jsx": "preserve",
     "allowJs": true,
+    "allowImportingTsExtensions": true,
     "incremental": true,
     "plugins": [{ "name": "next" }]
   },

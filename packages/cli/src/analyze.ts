@@ -204,12 +204,12 @@ export function analyze(projectRoot: string, registryPath: string): Source {
   const root = realpathSync(projectRoot);
   const registryFile = realpathSync(registryPath);
   const reader = createReader(root);
-  const modules = registryModules(reader, root, registryFile);
   const graph = moduleGraph(reader);
+  const { modules, moduleListDirs } = registryModules(reader, graph, root, registryFile);
   const { prepared, privateIds, unregistered } = collectDefinitions(modules, graph);
   const { fns, privates } = followHandlers(prepared, privateIds);
   const reached = new Set(prepared.flatMap((m) => [...m.files.keys()]));
-  return { modules, fns, privates, unregistered: [...unregistered, ...unreachedDefinitions(registryFile, modules, reached, reader.read, graph)] };
+  return { modules, fns, privates, unregistered: [...unregistered, ...unreachedDefinitions(registryFile, moduleListDirs, modules, reached, reader.read, graph)] };
 }
 
 // ── Reading files ────────────────────────────────────────────────────────────
@@ -265,28 +265,40 @@ function parseFile(root: string, file: string) {
 
 // ── The registry ─────────────────────────────────────────────────────────────
 
-/** registry.ts: `import * as bookings from "./bookings"` + `modules: { bookings, ... }`. */
-function registryModules({ read, resolve }: Reader, root: string, registryFile: string): Source["modules"] {
-  const reg = read(registryFile);
-  const namespaces: Record<string, string> = {};
-  for (const s of reg.program.body)
-    if (s.type === "ImportDeclaration" && s.specifiers[0]?.type === "ImportNamespaceSpecifier") {
-      const entry = resolve(registryFile, s.source.value);
-      if (entry) namespaces[s.specifiers[0].local.name] = entry;
-    }
+/** Read the registry's inline or imported modules object. */
+function registryModules({ read, resolve }: Reader, { declOf }: ModuleGraph, root: string, registryFile: string) {
   const modules: Source["modules"] = {};
-  walk(reg.program, (n) => {
-    if (n.type !== "Property" || n.key?.name !== "modules" || n.value?.type !== "ObjectExpression") return;
-    for (const p of n.value.properties) {
-      const entry = p.value?.type === "Identifier" ? namespaces[p.value.name] : undefined;
-      if (p.key?.name && entry) modules[p.key.name] = { entry };
+  const moduleListDirs: string[] = [];
+  walk(read(registryFile).program, (n) => {
+    if (n.type !== "Property" || n.computed || idName(n.key) !== "modules") return;
+    let file = registryFile;
+    let object = unwrap(n.value);
+    if (object?.type === "Identifier") {
+      const decl = declOf(file, object.name);
+      if (!decl) return;
+      file = decl.file;
+      const variable = topConsts(read(file).program).find(({ d }) => d.id?.name === decl.local);
+      object = unwrap(variable?.d.init);
+    }
+    if (object?.type !== "ObjectExpression") return;
+    moduleListDirs.push(dirname(file));
+
+    const namespaces: Record<string, string> = {};
+    for (const statement of read(file).program.body)
+      if (statement.type === "ImportDeclaration" && statement.specifiers[0]?.type === "ImportNamespaceSpecifier") {
+        const entry = resolve(file, statement.source.value);
+        if (entry) namespaces[statement.specifiers[0].local.name] = entry;
+      }
+    for (const prop of object.properties) {
+      const entry = prop.value?.type === "Identifier" ? namespaces[prop.value.name] : undefined;
+      if (prop.key?.name && entry) modules[prop.key.name] = { entry };
     }
   });
   if (!Object.keys(modules).length)
     throw new ParseError(
-      `Couldn't find the modules in ${relative(root, registryFile)}. Expected createRegistry({ modules: { bookings, ... } }) with each module imported as \`import * as bookings from "./bookings"\`.`,
+      `Couldn't find the modules in ${relative(root, registryFile)}. Use an inline or imported modules object with namespace imports such as \`import * as bookings from "./bookings"\`.`,
     );
-  return modules;
+  return { modules, moduleListDirs };
 }
 
 // ── Exports ──────────────────────────────────────────────────────────────────
@@ -595,11 +607,11 @@ function follow(helpers: Helpers, node: unknown, file: File, ctx: ReturnType<typ
 // ── Unreached files ──────────────────────────────────────────────────────────
 
 /**
- * Definitions in files no module reaches, in the registry's folder and each module's: a forgotten
+ * Definitions in files no module reaches, beside the registry, its module list or a module: a forgotten
  * `export * from "./listeners"`. Like Trigger.dev's `dirs`, without tests: what they define is never registered on
  * purpose. A symlinked file is read where it really lives, and with a TypeScript registry, `.js` files are build output.
  */
-function unreachedDefinitions(registryFile: string, modules: Source["modules"], reached: Set<string>, read: Read, { kindOfCall }: ModuleGraph): Unregistered[] {
+function unreachedDefinitions(registryFile: string, moduleListDirs: string[], modules: Source["modules"], reached: Set<string>, read: Read, { kindOfCall }: ModuleGraph): Unregistered[] {
   const unregistered: Unregistered[] = [];
   const folderOf = (entry: string) => (/^index\.[^.]+$/.test(basename(entry)) ? dirname(entry) : entry.replace(/\.[^./]+$/, ""));
   // nearest first: a module nested in another's folder takes its own files
@@ -607,7 +619,7 @@ function unreachedDefinitions(registryFile: string, modules: Source["modules"], 
     .map(([mod, { entry }]) => ({ mod, folder: folderOf(entry) + sep }))
     .sort((a, b) => b.folder.length - a.folder.length);
   const skipped = /\.[mc]?tsx?$/.test(registryFile) ? /\.(test|spec)\.|\.d\.[mc]?ts$|\.[mc]?jsx?$/ : /\.(test|spec)\.|\.d\.[mc]?ts$/;
-  const roots = [dirname(registryFile), ...Object.values(modules).map((m) => dirname(m.entry))]
+  const roots = [dirname(registryFile), ...moduleListDirs, ...Object.values(modules).map((m) => dirname(m.entry))]
     .filter((dir, i, all) => all.indexOf(dir) === i && !all.some((other) => dir.startsWith(other + sep)));
   const scan = (dir: string): void => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {

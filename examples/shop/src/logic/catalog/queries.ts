@@ -1,6 +1,6 @@
 import { asc } from "drizzle-orm";
 import { z } from "zod";
-import { query } from "../logic";
+import { query } from "../init";
 import { anyone } from "../policies";
 import { Product, products } from "./schema";
 

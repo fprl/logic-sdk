@@ -144,11 +144,11 @@ export const proofTest = [
 export const callers = [
   {
     label: "Hono API",
-    file: "src/http.ts",
+    file: "src/api.ts",
     note: "A refusal becomes HTTP 409, catalog.outOfStock",
     code: [
       "// the middleware binds the caller: shop.as(scope)",
-      "app.post(\"/orders\", async (c) => {",
+      "api.post(\"/orders\", async (c) => {",
       "  const order = await c.var.caller.run(orders.place, await c.req.json());",
       "  return c.json(order, 201);",
       "});",
@@ -193,7 +193,7 @@ export const callers = [
     note: "Your own CLI or a one-off task",
     code: [
       "// bun scripts/order.ts",
-      "const ana = shop.as({ user: { id: \"ana\", role: \"customer\" } });",
+      "const ana = shop.as({ kind: \"user\", user: { id: \"ana\", role: \"customer\" } });",
       "const order = await ana.run(orders.place, {",
       "  items: [{ sku: \"mug\", quantity: 1 }],",
       "});",
@@ -264,7 +264,7 @@ export const cli = [
       "  \"kind\": \"mutation\",",
       "  \"authorize\": \"signedIn\",",
       "  \"input\": { \"type\": \"object\", \"properties\": { \"items\": { ... } } },",
-      "  \"at\": { \"file\": \"src/orders/mutations.ts\", \"line\": 11 },",
+      "  \"at\": { \"file\": \"src/logic/orders/mutations.ts\", \"line\": 11 },",
       "  \"runs\": [\"catalog.reserve\"],",
       "  \"emits\": [\"orders.placed\"],",
       "  \"failsWith\": [",
@@ -312,7 +312,7 @@ export const agentLoop = [
     step: "Edit",
     text: "The skill says where each piece goes. The check goes in the mutation, the error in errors.ts, its message typed from its details.",
     code: [
-      "// src/orders/errors.ts",
+      "// src/logic/orders/errors.ts",
       "export const tooManyItems = error({",
       "  details: z.object({ max: z.number() }),",
       "  message: (d) => `At most ${d.max} items per order`,",
@@ -407,7 +407,7 @@ export const jobSteps = [
   },
 ];
 
-/** Deploy: each host's entry file, with its imports. The routes and the registry are shared. */
+/** Deploy: each host's entry file, with its imports. The routes are shared. Each host has its own registry. */
 export const platforms = [
   {
     label: "Hono on Node",
@@ -415,9 +415,18 @@ export const platforms = [
     note: "DATABASE_URL · jobs in a Postgres table",
     code: [
       "import { serve } from \"@hono/node-server\";",
+      "import { Hono } from \"hono\";",
       "import { work } from \"logic-sdk/node\";",
-      "import { app } from \"./routes\"; // a middleware binds the caller",
-      "import { shop } from \"./shop\"; // your registry",
+      "import { api, scopeOf, type Api } from \"./api\"; // the same routes on every host",
+      "import { shop } from \"./shop/node\"; // this host's registry",
+      "",
+      "// one caller per request: the shop, and who is calling",
+      "const app = new Hono<Api>()",
+      "  .use((c, next) => {",
+      "    c.set(\"caller\", shop.as(scopeOf(c.req.header(\"x-user\"))));",
+      "    return next();",
+      "  })",
+      "  .route(\"/\", api);",
       "",
       "serve({ fetch: app.fetch, port: 3000 });",
       "",
@@ -434,9 +443,17 @@ export const platforms = [
     file: "src/worker.ts",
     note: "wrangler.jsonc · HYPERDRIVE, a JOBS queue, a one-minute cron trigger",
     code: [
+      "import { Hono } from \"hono\";",
       "import { handleQueue, handleScheduled } from \"logic-sdk/cloudflare\";",
-      "import { app } from \"./routes\"; // the same routes",
-      "import { shopFor } from \"./shop\"; // your registry, built from env",
+      "import { api, scopeOf, type Api } from \"./api\"; // the same routes",
+      "import { shopFor } from \"./shop/worker\"; // this host's registry, built from env",
+      "",
+      "const app = new Hono<Api & { Bindings: Env }>()",
+      "  .use((c, next) => {",
+      "    c.set(\"caller\", shopFor(c.env, c.executionCtx).as(scopeOf(c.req.header(\"x-user\"))));",
+      "    return next();",
+      "  })",
+      "  .route(\"/\", api);",
       "",
       "export default {",
       "  fetch: app.fetch,",
@@ -451,10 +468,10 @@ export const platforms = [
     note: "vercel.json · a schedule that runs /tick every minute",
     code: [
       "// Server Actions run your functions: no routes to write.",
-      "// src/app/shop.ts runs listeners after the response:",
+      "// src/shop/next.ts keeps listeners alive after the response:",
       "//   waitUntil: (promise) => after(() => promise)",
       "",
-      "import { shop } from \"../shop\";",
+      "import { shop } from \"../../shop/next\";",
       "",
       "export async function POST(request: Request) {",
       "  // checked with CRON_SECRET",

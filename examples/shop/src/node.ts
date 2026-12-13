@@ -1,18 +1,16 @@
 import { serve } from "@hono/node-server";
-import { drizzle } from "drizzle-orm/postgres-js";
-import { drizzleAdapter } from "logic-sdk/drizzle/pg";
+import { Hono } from "hono";
 import { work } from "logic-sdk/node";
-import postgres from "postgres";
-import { createApi } from "./http";
-import { createShop, settingsFrom } from "./registry";
+import { api, scopeOf, type Api } from "./api";
+import { shop } from "./shop/node";
 
-// Node: one shop and one pool for the whole process.
-const shop = createShop({
-  database: drizzleAdapter(drizzle({ client: postgres(process.env.DATABASE_URL ?? "postgres://postgres:postgres@localhost:5442/postgres") })),
-  settings: settingsFrom(process.env),
-});
-
-const app = createApi(() => shop);
+// One caller per request: the shop, and who is calling.
+const app = new Hono<Api>()
+  .use((c, next) => {
+    c.set("caller", shop.as(scopeOf(c.req.header("x-user"))));
+    return next();
+  })
+  .route("/", api);
 
 serve({ fetch: app.fetch, port: 3000 }, (info) => console.log(`http://localhost:${info.port}`));
 
