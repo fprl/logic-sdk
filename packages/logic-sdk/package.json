@@ -1,6 +1,6 @@
 {
   "name": "logic-sdk",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Queries, mutations, actions and events for TypeScript apps. Transactions, after-commit events and scopes, on any runtime.",
   "keywords": [
     "actions",
@@ -107,7 +107,7 @@
     "@orpc/server": ">=2.0.0-beta.51 <3",
     "drizzle-orm": ">=1.0.0-rc.6 <2",
     "ai": ">=7 <8",
-    "@logic-sdk/cli": ">=0.7.0 <0.8.0"
+    "@logic-sdk/cli": ">=0.7.1 <0.8.0"
   },
   "peerDependenciesMeta": {
     "@orpc/server": {
