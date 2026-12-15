@@ -562,7 +562,11 @@ export interface ActionCtx<C extends Config, S = ScopeOf<C>> extends BaseCtx<C, 
   services: ServicesOf<C>;
   /** Call any function: `await ctx.run(bookings.confirmPaid, { bookingId })`. Each mutation you run commits on its own. */
   run: Run<Kind, ScopeOf<C>>;
-  /** The caller's abort signal: pass it on, `fetch(url, { signal: ctx.signal })`. In a listener, aborted when its `timeout` runs out (else undefined: listeners outlive the request). */
+  /**
+   * The caller's abort signal. Pass it to `fetch(url, { signal: ctx.signal })`.
+   * In a listener, it aborts when its `timeout` runs out (otherwise undefined).
+   * In a workflow action step, it aborts when the turn ends, as it does when the run is cancelled or its worker loses it.
+   */
   signal: AbortSignal | undefined;
   /** Use this key for provider idempotency in an action step. Other action calls get `undefined`. */
   stepId: string | undefined;

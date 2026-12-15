@@ -89,6 +89,28 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       });
     });
 
+    check("a long turn hands off before starting its next step", async ({ app }) => {
+      let clock: (seconds: number) => void;
+      let calls = 0;
+      const slow = action({ async handler() {
+        if (++calls === 1) clock(601);
+      } });
+      const wf = workflow({ async handler(ctx) {
+        await ctx.run(slow);
+        await ctx.run(slow);
+      } });
+      const start = launch(wf);
+      await inTest(app({ approvals: { wf, start, slow } }), async (t, setClock) => {
+        clock = setClock;
+        await t.as(scope).run(start);
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "waiting" });
+        expect(calls).toBe(1);
+        await t.jobs.drain();
+        expect(await t.registry.workflows.get(wf, "x")).toMatchObject({ status: "done" });
+        expect(calls).toBe(2);
+      }, "inline");
+    });
+
     // https://github.com/cloudflare/workers-sdk/blob/1cbe8475d29f83c91099b04ff8fafa5cfa5aa5b8/packages/workflows-shared/tests/context.test.ts#L206-L250
     check("counts repeated names independently across intervening names and replay", async ({ app }) => {
       let calls = 0;
@@ -484,14 +506,14 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
     });
 
     // https://github.com/laravel/go-framework/blob/dd3169b0f6b76af4b5de96b4a7ca2f7c3ba928a8/workflows_test.go#L1454-L1501
-    check("cancelling an action turn fences both successful and failing late outcomes", async ({ app }) => {
+    check("cancelling an action turn fences both successful and failing late outcomes", async ({ app, query: sql, param, time }) => {
       let entered = Promise.withResolvers<void>();
       let release = Promise.withResolvers<void>();
-      let attempts = 0;
-      const remote = action({ input: z.boolean(), async handler(_ctx, fails) {
-        attempts++;
+      const aborted: (boolean | undefined)[] = [];
+      const remote = action({ input: z.boolean(), async handler(ctx, fails) {
         entered.resolve();
         await release.promise;
+        aborted.push(ctx.signal?.aborted);
         if (fails) throw new Error("late failure");
         return "late success";
       } });
@@ -502,7 +524,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       const start = mutation({ input: z.boolean(), async handler(ctx, fails) {
         return ctx.start(wf, fails, { runId: String(fails) });
       } });
-      await inTest(app({ approvals: { wf, start, remote } }), async (t) => {
+      await inTest(app({ approvals: { wf, start, remote } }, { adapter: target.databaseQueue({ lease: 90 }) }), async (t) => {
         for (const fails of [false, true]) {
           entered = Promise.withResolvers<void>();
           release = Promise.withResolvers<void>();
@@ -511,7 +533,11 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
           const running = t.jobs.drain();
           try {
             await Promise.race([entered.promise, running]);
+            // Past the 15-minute extension cap, a cancel still reaches the action.
+            await sql(`update logic_workflow_runs set claimed_at = ${time(1)} where run_id = ${param(2)}`, [+at(-901), runId], t.db);
+            await new Promise((resolve) => setTimeout(resolve, 60));
             expect(await t.registry.workflows.cancel(wf, runId)).toBe(true);
+            await running;
           } finally {
             release.resolve();
             await running;
@@ -519,7 +545,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
           expect(await t.registry.workflows.get(wf, runId)).toMatchObject({ status: "cancelled" });
         }
         await t.jobs.drain({ until: at(90) });
-        expect(attempts).toBe(2);
+        expect(aborted).toEqual([true, true]);
       });
     });
 
