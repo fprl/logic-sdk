@@ -811,8 +811,8 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         definition, errors, error: errorFor(job.workflow, [job.workflow]), idOf,
         load: (scope) => jobScope!.load!({ db: database?.db, config }, scope),
         parse: parseOwn,
-        invoke: (fn, input, scope, eventDepth, workflowStep) =>
-          invoke(fn, input, { scope, trail: [], eventDepth, queued, workflowStep }, ["query", "mutation", "action"]),
+        invoke: (fn, input, scope, eventDepth, { signal, ...workflowStep }) =>
+          invoke(fn, input, { scope, trail: [], eventDepth, queued, signal, workflowStep }, ["query", "mutation", "action"]),
       });
     },
     maxEventDepth,

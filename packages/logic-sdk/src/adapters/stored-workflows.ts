@@ -85,7 +85,7 @@ export interface WorkflowStore {
   lockDue(tx: WorkflowClient, cutoff: Timestamp): Promise<RunRow | undefined>;
   claimLocked(tx: WorkflowClient, row: RunRow, clock: WorkflowClock): Promise<OwnedRun | false>;
   claim(tx: WorkflowClient, key: RunKey, clock: WorkflowClock): Promise<OwnedRun | false>;
-  defer(tx: WorkflowClient, run: OwnedRun, clock: WorkflowClock): Promise<boolean>;
+  defer(tx: WorkflowClient, run: OwnedRun, clock: WorkflowClock, delay?: number): Promise<boolean>;
   extend(tx: WorkflowClient, run: OwnedRun, clock: WorkflowClock): Promise<boolean | Lost>;
   parkSleep(tx: WorkflowClient, run: OwnedRun, step: string, time: { delay: number; at?: never } | { at: Date; delay?: never }, clock: WorkflowClock, settlement?: Settlement): Promise<"parked" | Lost | Rejected | FailedRun>;
   parkWait(tx: WorkflowClient, run: OwnedRun, step: string, wait: string, timeout: number | undefined, clock: WorkflowClock, settlement?: Settlement): Promise<"parked" | Lost | Rejected | FailedRun | { value: object }>;
@@ -427,10 +427,10 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
       return row ? claimLocked(tx, row, clock) : false;
     },
 
-    async defer(tx, run, clock) {
+    async defer(tx, run, clock, delay = lease) {
       if (!await lockOwned(tx, run)) return false;
       const now = await nowOf(tx, clock);
-      return Boolean(await one(tx, statements.parkSleep, [await later(tx, now, lease), ...receiptOf(run)]));
+      return Boolean(await one(tx, statements.parkSleep, [await later(tx, now, delay), ...receiptOf(run)]));
     },
 
     async extend(tx, run, clock) {

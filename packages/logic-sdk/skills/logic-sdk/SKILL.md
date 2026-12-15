@@ -100,8 +100,10 @@ Use a workflow for ordered steps that must continue after a pause or restart. Us
 4. Use `databaseQueue()` or `outbox(cloudflareQueue(env.JOBS))` with `jobs.scope.load`.
 
 In a mutation, start with `ctx.start(awaitPayment, input, { runId })`. Pass `scope` in the options to replace the caller's whole scope. A duplicate start with the same input keeps the first scope. Resume with `ctx.resume(awaitPayment, runId, { wait: "paid", value: { chargeId } })`. Cancel with `ctx.cancel(awaitPayment, runId)`. Guard each call with the app's policy and record rules.
+An action step's `ctx.signal` aborts when the worker detects cancellation. Pass it to `fetch`.
 
 Each turn starts the handler from the first line. Replay uses recorded results and errors. Await each step before the next one.
+A turn starts no new `ctx.run` step after 10 minutes. The run continues in a new turn with a fresh lease. On Workers, one invocation still ends at the platform limit.
 
 - **Live reads between steps.** Use a query step for data that can change. Use a step for time and random values.
 - **Effects outside steps.** Use `ctx.run(fn, input)` for work with effects. The SDK commits mutation writes and their journal entry in one transaction.
