@@ -9,7 +9,7 @@ import { decideStep, type StepKind } from "./workflows.ts";
 
 export const endWorkflowTurn = Symbol("end workflow turn");
 
-// A turn starts no new step after this, so the step it starts keeps its lease before the 15-minute extension cap.
+// A turn starts no new `ctx.run` step after this, so the step it starts keeps its lease before the 15-minute extension cap.
 const TURN_BUDGET = 10 * 60 * 1000;
 
 export class WorkflowStorageError extends Error {
@@ -205,10 +205,6 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
         case "limit":
           return fail({ reason: "limit", step, message: "The run reached 1,000 steps. Split the work into separate runs." });
         default: {
-          if (!entry && (clock() ?? Date.now()) - started > TURN_BUDGET) {
-            await publish(() => tx((client) => store.defer(client, run, clock, 0)));
-            throw endWorkflowTurn;
-          }
           const result = await dispatch(entry);
           if (!entry && (!("error" in result) || errors.has(result.error))) entries++;
           return result;
@@ -329,6 +325,10 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
         const { name, attempts, unstableInput, id, inputHash } = args;
         return durable(name ?? id, async (step) => {
           return replay(step, fn.kind, (entry) => entry.fn === id && (unstableInput === true || entry.inputHash === inputHash), async (entry) => {
+            if (!entry && (clock() ?? Date.now()) - started > TURN_BUDGET) {
+              await publish(() => tx((client) => store.defer(client, run, clock, 0)));
+              throw endWorkflowTurn;
+            }
             const maxAttempts = entry?.maxAttempts ?? attempts;
             if (!entry && (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1))
               return { error: new Error(`[logic-sdk] Set attempts for workflow step ${step} to a positive integer.`) };

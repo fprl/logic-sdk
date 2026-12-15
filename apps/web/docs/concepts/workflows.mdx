@@ -114,7 +114,7 @@ After you fix the cause, use `registry.workflows.retry`. Only a failed run accep
 
 The journal holds up to 1,000 steps per run. Each start adds one level to the caller's event depth. Sleeps and retries keep that depth. Set `jobs.maxEventDepth` to change the default of eight.
 
-A turn starts no new step after 10 minutes. The run continues in a new turn.
+A turn calls no new function after 10 minutes. The run continues in a new turn with a new lease. On Workers, one invocation still ends at the platform limit.
 
 Use a [stored adapter](/docs/reference/adapters#workflows) and keep a worker that sweeps the default queue.
 
