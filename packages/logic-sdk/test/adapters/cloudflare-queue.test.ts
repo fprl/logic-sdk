@@ -104,6 +104,11 @@ test("cloudflareQueue alone keeps failed jobs in failedJobs(): listed, retried b
   expect(await registry.jobs.forget(jobs[1]!.id)).toBe(true);
   expect((await registry.jobs.failed()).jobs).toEqual([]);
 
+  // a consumer can pass its whole message: the message's own `fail` doesn't replace the store
+  const message = { attempt: 3, fail: () => {} };
+  expect(await registry.jobs.run(jobs[0]!, message)).toBe("failed");
+  expect((await registry.jobs.failed()).jobs).toHaveLength(1);
+
   // a store next to an adapter that keeps its own is refused
   expect(() =>
     createRegistry({

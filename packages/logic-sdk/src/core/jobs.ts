@@ -794,7 +794,7 @@ export function makeJobs(deps: JobsDeps) {
         return "done";
       }
 
-      return runJob(job, options);
+      return runJob(job, { attempt: options?.attempt }); // only the attempt: a whole message can have a `fail` of its own
     },
     async tick(at = now()) {
       const jobs = due(at);
