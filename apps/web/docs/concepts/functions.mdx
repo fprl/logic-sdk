@@ -3,7 +3,7 @@ title: Functions
 description: Define typed functions that run from a caller or another function.
 ---
 
-Define every function with `fn`. Its `handler` receives `ctx` and the parsed input.
+Define every function with `fn`. Its `handler` receives `ctx` and the parsed input. `authorize`, `input` and `output` are optional.
 
 <Diagram caption="A call checks the policy, then the input, before the handler runs.">
   <Flow>
@@ -17,27 +17,35 @@ Define every function with `fn`. Its `handler` receives `ctx` and the parsed inp
 
 ```ts twoslash
 import { init } from "logic-sdk";
+import type { DrizzlePgDatabase } from "logic-sdk/drizzle/pg";
+import { defineRelations } from "drizzle-orm";
+import { pgTable, uuid } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-const { fn } = init<{ scope: { accountId: string } }>();
-const get = fn({
-  input: z.object({ propertyId: z.uuid() }),
-  async handler() {
-    return { nightlyRate: 120 };
-  },
+const bookings = pgTable("bookings", {
+  id: uuid().primaryKey(),
+  accountId: uuid().notNull(),
 });
-const properties = { get };
+const relations = defineRelations({ bookings });
+type Scope = { accountId: string; role: "guest" | "staff" };
+const { fn } = init<{
+  scope: Scope;
+  db: DrizzlePgDatabase<typeof relations>;
+}>();
+const staff = (scope: Scope) => scope.role === "staff";
 // ---cut---
-/** Price a stay at the property's nightly rate. */
-export const priceStay = fn({
-  input: z.object({
-    propertyId: z.uuid(),
-    nights: z.number().int().positive(),
-  }),
-  async handler(ctx, { propertyId, nights }) {
-    const property = await ctx.run(properties.get, { propertyId });
+/** Get a booking. */
+export const get = fn({
+  input: z.object({ bookingId: z.uuid() }),
+  authorize: staff,
+  async handler(ctx, { bookingId }) {
+    const booking = await ctx.db.query.bookings.findFirst({
+      where: { id: bookingId, accountId: ctx.scope.accountId },
+    });
 
-    return { total: nights * property.nightlyRate };
+    if (!booking) throw ctx.error.notFound();
+
+    return booking;
   },
 });
 ```
@@ -84,29 +92,21 @@ A helper takes the same type, so it accepts `ctx.db` or a transaction.
 ```ts twoslash
 import { init } from "logic-sdk";
 import type { DrizzlePgDatabase } from "logic-sdk/drizzle/pg";
-import { and, eq } from "drizzle-orm";
+import { defineRelations } from "drizzle-orm";
 import { pgTable, text } from "drizzle-orm/pg-core";
 type Scope = { accountId: string };
 const bookings = pgTable("bookings", {
   id: text().primaryKey(),
   accountId: text().notNull(),
 });
+const relations = defineRelations({ bookings });
 // ---cut---
-type Config = { scope: Scope; db: DrizzlePgDatabase };
+type Config = { scope: Scope; db: DrizzlePgDatabase<typeof relations> };
 
 export const { fn } = init<Config>();
 
-async function lockBooking(
-  db: Config["db"],
-  { accountId, bookingId }: { accountId: string; bookingId: string },
-) {
-  const [booking] = await db
-    .select()
-    .from(bookings)
-    .where(and(eq(bookings.accountId, accountId), eq(bookings.id, bookingId)))
-    .for("update");
-
-  return booking;
+function findBooking(db: Config["db"], accountId: string, bookingId: string) {
+  return db.query.bookings.findFirst({ where: { id: bookingId, accountId } });
 }
 ```
 
