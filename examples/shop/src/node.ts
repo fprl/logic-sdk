@@ -9,6 +9,7 @@ import { shop } from "./shop/node";
 const app = new Hono<Api>()
   .use((c, next) => {
     c.set("caller", shop.as(scopeOf(c.req.header("x-user"))));
+
     return next();
   })
   .route("/", api);
@@ -18,6 +19,7 @@ serve({ fetch: app.fetch, port: 3000 }, (info) => console.log(`http://localhost:
 // in this process: it takes the jobs requests commit (they answer first), the crons in code (orders.sendDigest) every
 // minute, and what a crash, a retry or a delay left in the table
 const stop = work(shop);
+
 process.on("SIGTERM", async () => {
   await stop();
   process.exit(0);

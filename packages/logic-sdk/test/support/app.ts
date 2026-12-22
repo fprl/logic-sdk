@@ -53,6 +53,7 @@ export const add = fn({
       (tx.rows.items ??= []).push({ name });
       await emit(added, { name }, { db: tx });
       if (name === "boom") throw error(boom);
+
       return { name };
     });
   },
@@ -93,6 +94,7 @@ export const onAdded = listener({
   event: () => added,
   handler: async ({ services, event, scope }, { name }) => {
     if (name === "listener-fails") throw new Error("listener exploded");
+
     services.log.push(`added ${name} (${event.name}, ${scope.locale})`);
   },
 });
@@ -159,6 +161,7 @@ export function cronSetup(extra: FixtureOverrides = {}) {
     authorize: signedIn,
     async handler(ctx, { kind }) {
       if (kind === "broken") throw new Error("smtp down");
+
       ran.push(`${kind} as ${ctx.scope.actor}`);
     },
   });
@@ -195,6 +198,7 @@ export function scheduleSetup(extra: FixtureOverrides = {}) {
     input: z.object({ who: z.string() }),
     async handler(ctx, { who }) {
       if (who === "nobody") throw ctx.error.notFound();
+
       reminded.push(`${who} as ${ctx.scope.actor} in ${ctx.scope.locale}`);
     },
   });

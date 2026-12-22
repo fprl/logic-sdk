@@ -22,24 +22,35 @@ import type { DrizzlePgDatabase } from "logic-sdk/drizzle/pg";
 import { z } from "zod";
 
 type Scope = { user: { id: string } | null };
-type Services = { mailer: { send(mail: { orderId: string; idempotencyKey: string }): Promise<void> } };
+
+type Services = {
+  mailer: {
+    send(mail: { orderId: string; idempotencyKey: string }): Promise<void>;
+  };
+};
+
 export const { fn, event, listener, createRegistry } = init<{
   scope: Scope;
   db: DrizzlePgDatabase;
   services: Services;
 }>();
 
-export const orderPlaced = event({ payload: z.object({ orderId: z.string() }) });
+export const orderPlaced = event({
+  payload: z.object({ orderId: z.string() }),
+});
 
 export const placeOrder = fn({
   input: z.object({ items: z.array(Item).min(1) }),
   authorize: (scope) => scope.user !== null,
 
-  handler: (ctx, { items }) => ctx.db.transaction(async (tx) => {
-    const [order] = await tx.insert(orders).values({ items }).returning();
-    await ctx.emit(orderPlaced, { orderId: order!.id }, { db: tx });
-    return order!;
-  }),
+  async handler(ctx, { items }) {
+    return ctx.db.transaction(async (tx) => {
+      const [order] = await tx.insert(orders).values({ items }).returning();
+      await ctx.emit(orderPlaced, { orderId: order!.id }, { db: tx });
+
+      return order!;
+    });
+  },
 });
 
 export const sendReceipt = listener({
@@ -65,6 +76,7 @@ const registry = createRegistry({
 });
 
 const caller = registry.as({ user: { id: "ana" } });
+
 await caller.run(orders.placeOrder, { items });
 ```
 
@@ -84,16 +96,16 @@ Your modules stay the same on every host. Each host adds its registry and entry 
 
 ## Adapters
 
-| Import | For |
-|---|---|
-| `logic-sdk/drizzle/pg`, `logic-sdk/drizzle/sqlite` | The database, and jobs in a table |
-| `logic-sdk/postgres`, `logic-sdk/sqlite` | Jobs in a table, with any ORM |
-| `logic-sdk/cloudflare` | Cloudflare Queues and Cron Triggers |
-| `logic-sdk/node` | `work(registry)`: jobs and crons in a long-running process |
-| `logic-sdk/ai` | Your functions as AI SDK tools |
-| `logic-sdk/orpc` | Your functions as oRPC procedures |
-| `logic-sdk/fetch` | An error as an HTTP response |
-| `logic-sdk/testing` | Tests that roll back, with a fixed clock |
+| Import                                             | For                                                        |
+| -------------------------------------------------- | ---------------------------------------------------------- |
+| `logic-sdk/drizzle/pg`, `logic-sdk/drizzle/sqlite` | The database, and jobs in a table                          |
+| `logic-sdk/postgres`, `logic-sdk/sqlite`           | Jobs in a table, with any ORM                              |
+| `logic-sdk/cloudflare`                             | Cloudflare Queues and Cron Triggers                        |
+| `logic-sdk/node`                                   | `work(registry)`: jobs and crons in a long-running process |
+| `logic-sdk/ai`                                     | Your functions as AI SDK tools                             |
+| `logic-sdk/orpc`                                   | Your functions as oRPC procedures                          |
+| `logic-sdk/fetch`                                  | An error as an HTTP response                               |
+| `logic-sdk/testing`                                | Tests that roll back, with a fixed clock                   |
 
 ## CLI
 

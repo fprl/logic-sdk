@@ -17,6 +17,7 @@ export const amountDue = fn({
     const b = await findBooking(ctx.db, { accountId: ctx.scope.accountId, bookingId: input.bookingId });
     if (!b) throw ctx.error.notFound();
     if (b.status !== "pending") throw ctx.error(notPending, { status: b.status });
+
     return { total: b.total };
   },
 });
@@ -29,17 +30,20 @@ export const amountDue = fn({
 export const confirmPaid = fn({
   input: z.object({ bookingId: z.uuid(), chargeId: z.string() }),
   output: Booking,
-  handler: (ctx, input) =>
-    ctx.db.transaction(async (tx) => {
+  async handler(ctx, input) {
+    return ctx.db.transaction(async (tx) => {
       const key = { accountId: ctx.scope.accountId, bookingId: input.bookingId };
       const booking = await lockBooking(tx, key);
       if (!booking) throw ctx.error.notFound();
       if (booking.status !== "pending") throw ctx.error(notPending, { status: booking.status });
+
       const b = await setStatus(tx, { ...key, status: "confirmed" });
       await ctx.resume(awaitPayment, b.id, { wait: "paid", value: { chargeId: input.chargeId } }, { db: tx });
       await ctx.emit(confirmed, { bookingId: b.id, enquiryId: b.enquiryId, guestEmail: b.guestEmail }, { db: tx });
+
       return b;
-    }),
+    });
+  },
 });
 
 /**

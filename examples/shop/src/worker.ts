@@ -8,6 +8,7 @@ import { shopFor } from "./shop/worker";
 const app = new Hono<Api & { Bindings: Env }>()
   .use((c, next) => {
     c.set("caller", shopFor(c.env, c.executionCtx).as(scopeOf(c.req.header("x-user"))));
+
     return next();
   })
   .route("/", api);

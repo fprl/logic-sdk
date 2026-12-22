@@ -11,32 +11,36 @@ export const paymentReminder = event({ payload: z.object({ guestEmail: z.email()
 /** Request a payment reminder while the booking is pending. */
 export const remindToPay = fn({
   input: bookingInput,
-  handler: (ctx, { bookingId }) =>
-    ctx.db.transaction(async (tx) => {
+  async handler(ctx, { bookingId }) {
+    return ctx.db.transaction(async (tx) => {
       const booking = await lockBooking(tx, { accountId: ctx.scope.accountId, bookingId });
       if (!booking) throw ctx.error.notFound();
       if (booking.status !== "pending" || booking.remindedAt) return;
+
       await tx
         .update(bookings)
         .set({ remindedAt: ctx.now() })
         .where(and(eq(bookings.accountId, ctx.scope.accountId), eq(bookings.id, bookingId)));
 
       await ctx.emit(paymentReminder, { guestEmail: booking.guestEmail }, { db: tx });
-    }),
+    });
+  },
 });
 
 /** Release the dates for an unpaid booking. */
 export const expire = fn({
   input: bookingInput,
-  handler: (ctx, { bookingId }) =>
-    ctx.db.transaction(async (tx) => {
+  async handler(ctx, { bookingId }) {
+    return ctx.db.transaction(async (tx) => {
       const key = { accountId: ctx.scope.accountId, bookingId };
       const booking = await lockBooking(tx, key);
       if (!booking) throw ctx.error.notFound();
       if (booking.status !== "pending") return;
+
       await ctx.run(availability.release, { sourceId: bookingId }, { db: tx });
       await setStatus(tx, { ...key, status: "expired" });
-    }),
+    });
+  },
 });
 
 /** Remind an unpaid guest after 12 hours, then release the dates 12 hours after the reminder. */

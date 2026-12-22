@@ -19,20 +19,30 @@ Logic SDK holds the business logic of a TypeScript app: the layer between your r
 export const confirm = fn({
   input: z.object({ bookingId: z.uuid() }),
   authorize: staff,
-  handler: (ctx, { bookingId }) => ctx.db.transaction(async (tx) => {
-    const key = { accountId: ctx.scope.accountId, bookingId };
-    const booking = await lockBooking(tx, key);
-    if (!booking) throw ctx.error.notFound();
-    if (booking.status !== "pending") throw ctx.error(notPending, { status: booking.status });
-    const updated = await setStatus(tx, { ...key, status: "confirmed" });
-    await ctx.cancel(awaitPayment, updated.id, { db: tx });
-    await ctx.emit(confirmed, {
-      bookingId: updated.id,
-      enquiryId: updated.enquiryId,
-      guestEmail: updated.guestEmail,
-    }, { db: tx });
-    return updated;
-  }),
+  async handler(ctx, { bookingId }) {
+    return ctx.db.transaction(async (tx) => {
+      const key = { accountId: ctx.scope.accountId, bookingId };
+      const booking = await lockBooking(tx, key);
+      if (!booking) throw ctx.error.notFound();
+      if (booking.status !== "pending") {
+        throw ctx.error(notPending, { status: booking.status });
+      }
+
+      const updated = await setStatus(tx, { ...key, status: "confirmed" });
+      await ctx.cancel(awaitPayment, updated.id, { db: tx });
+      await ctx.emit(
+        confirmed,
+        {
+          bookingId: updated.id,
+          enquiryId: updated.enquiryId,
+          guestEmail: updated.guestEmail,
+        },
+        { db: tx },
+      );
+
+      return updated;
+    });
+  },
 });
 
 // a route, an agent, a job or a test: bind who calls, then run
@@ -52,11 +62,11 @@ await registry.as(scope).run(bookings.confirm, { bookingId });
 
 ## The four kinds
 
-| Kind | Use it for |
-|---|---|
-| `fn` | Read, write or call a service |
-| `listener` | React to an event |
-| `cron` | Work on a schedule |
+| Kind       | Use it for                         |
+| ---------- | ---------------------------------- |
+| `fn`       | Read, write or call a service      |
+| `listener` | React to an event                  |
+| `cron`     | Work on a schedule                 |
 | `workflow` | Steps that pause for hours or days |
 
 A transaction can roll back, and an email cannot come back. Emit an event in the transaction, and send the email in a listener.

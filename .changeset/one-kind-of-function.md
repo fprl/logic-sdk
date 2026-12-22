@@ -8,15 +8,19 @@
 export const cancel = fn({
   input: z.object({ bookingId: z.uuid() }),
   authorize: member,
-  handler: (ctx, { bookingId }) => ctx.db.transaction(async (tx) => {
-    const { accountId } = ctx.scope;
-    const booking = await lockBooking(tx, { accountId, bookingId });
-    if (!booking) throw ctx.error.notFound();
-    if (booking.status === "cancelled") return booking;
-    await ctx.run(availability.release, { sourceId: booking.id }, { db: tx });
-    await ctx.emit(cancelled, { bookingId }, { db: tx });
-    return setStatus(tx, { accountId, bookingId: booking.id, status: "cancelled" });
-  }),
+  async handler(ctx, { bookingId }) {
+    return ctx.db.transaction(async (tx) => {
+      const { accountId } = ctx.scope;
+      const booking = await lockBooking(tx, { accountId, bookingId });
+      if (!booking) throw ctx.error.notFound();
+      if (booking.status === "cancelled") return booking;
+
+      await ctx.run(availability.release, { sourceId: booking.id }, { db: tx });
+      await ctx.emit(cancelled, { bookingId }, { db: tx });
+
+      return setStatus(tx, { accountId, bookingId: booking.id, status: "cancelled" });
+    });
+  },
 });
 ```
 

@@ -126,6 +126,7 @@ const testJobs = (
     for (const job of jobs) {
       if (job.kind === "workflow") {
         if (mode !== "manual" && !draining()) await runner.run(job);
+
         continue;
       }
 
@@ -161,6 +162,7 @@ async function testMarkers(database: SqlDatabase, tx: unknown): Promise<NonNulla
     },
     async kept(events, jobs) {
       if (!events.length && !jobs.length) return { events, jobs };
+
       const rows = await database.query(tx, "SELECT id FROM logic_test_markers", []);
       const left = new Set(rows.map((row) => Number(row.id)));
       const isLeft = (id: string) => left.has(numbers.get(id)!);
@@ -183,6 +185,7 @@ function onlyPassed(services: object): object {
   return new Proxy(services, {
     get(target, key, receiver) {
       if (typeof key === "symbol" || key in target) return Reflect.get(target, key, receiver); // symbols: console.log reads them
+
       throw new Error(
         `[logic-sdk] services.${key} wasn't passed to createTestRegistry: pass it, createTestRegistry(registry, { services: { ${key} } }).`,
       );
@@ -195,6 +198,7 @@ function onlyPassed(services: object): object {
  *
  * ```ts
  * const t = createTestRegistry(registry);
+ *
  * beforeEach(() => t.begin());
  * afterEach(() => t.rollback());
  * ```
@@ -211,6 +215,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
   let now: (() => Date) | undefined;
   if (typeof fixed === "function") now = fixed;
   else if (fixed !== undefined) now = () => new Date(fixed.getTime());
+
   /** While `drain()` runs a job that waited, the time it was due: what `ctx.now()` reads then. */
   let travelled: number | undefined;
   let draining = false;
@@ -252,6 +257,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
       adapter: testJobs(options.jobs, registryOptions.jobs?.adapter, queued, scheduled, heldAt, clock, () => draining),
       onError(error, info) {
         if (info.outcome !== "discarded") failures.push(error);
+
         registryOptions.onError?.(error, info);
       },
     });
@@ -276,6 +282,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
 
   function throwFailures(state: Open<S, Mods, Cf, Sv, E>) {
     if (!state.failures.length) return;
+
     const [first] = state.failures.splice(0);
     throw first;
   }
@@ -381,6 +388,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
             let jobTime = Infinity;
             for (const item of [...state.queued, ...state.scheduled]) {
               if (!ordinary.has(item)) ordinary.set(item, createdIn);
+
               const at = state.heldAt.get(item)!;
               if (at <= cutoff && at < jobTime) {
                 job = item;
@@ -403,6 +411,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
             const run = due[0];
             const pickRun = run && run.ms <= jobTime;
             if (!job && !pickRun) return;
+
             lastRun = pickRun ? JSON.stringify([run.workflow, run.runId]) : undefined;
             const generation = lastRun === undefined ? ordinary.get(job!)! : runs.get(lastRun)!.generation;
             if (generation > 100) {
@@ -418,6 +427,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
             } else {
               if (job!.kind === "delivery") state.queued.splice(state.queued.indexOf(job!), 1);
               else state.scheduled.splice(state.scheduled.indexOf(job!), 1);
+
               await settle(state, () => state.registry.jobs.run(job!));
             }
           }

@@ -9,9 +9,18 @@ Authorization checks the scope before the handler runs and checks record access 
   <Flow>
     <Node title="Call" subtitle="Supplies the current scope" />
     <Fan>
-      <Node slot="from" title="authorize" subtitle="Checks only the scope" tone="accent" />
+      <Node
+        slot="from"
+        title="authorize"
+        subtitle="Checks only the scope"
+        tone="accent"
+      />
       <Node title="handler" subtitle="True allows the call" />
-      <Node title="forbidden" subtitle="Policy returns another value" tone="muted" />
+      <Node
+        title="forbidden"
+        subtitle="Policy returns another value"
+        tone="muted"
+      />
     </Fan>
   </Flow>
 </Diagram>
@@ -59,7 +68,11 @@ Keep [internal functions](/docs/concepts/functions#internal-functions) off the p
 Load through a helper that filters by the account ID from `ctx.scope`. For a missing or out-of-account record, throw `ctx.error.notFound()`. Apply the same account filter to writes.
 
 ```ts
-const booking = await lockBooking(tx, { accountId: ctx.scope.accountId, bookingId: input.bookingId });
+const booking = await lockBooking(tx, {
+  accountId: ctx.scope.accountId,
+  bookingId: input.bookingId,
+});
+
 if (!booking) throw ctx.error.notFound();
 if (!canCancel(ctx.scope.actor, booking)) throw ctx.error.deny();
 ```

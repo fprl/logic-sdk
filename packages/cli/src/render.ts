@@ -34,6 +34,7 @@ export function table(headers: string[], rows: string[][]): string {
   const used = widths.slice(0, -1).reduce((a, b) => a + b + 3, 0);
   const fit = (cell: string, i: number) => {
     if (i < headers.length - 1) return pad(cell, widths[i]!);
+
     const room = columns - used;
     return visible(cell) > room && room > 10 ? cell.slice(0, room - 1) + "…" : cell;
   };
@@ -50,8 +51,10 @@ export function shape(schema: JsonSchema | null, depth = 0): string {
   if (depth > 2) return "{…}";
   if (schema.enum) return schema.enum.map((v: unknown) => JSON.stringify(v)).join(" | ");
   if (schema.const !== undefined) return JSON.stringify(schema.const);
+
   const union = schema.anyOf ?? schema.oneOf;
   if (union) return union.map((s: JsonSchema) => shape(s, depth)).join(" | ");
+
   switch (schema.type) {
     case "object": {
       const required = new Set<string>(schema.required ?? []);

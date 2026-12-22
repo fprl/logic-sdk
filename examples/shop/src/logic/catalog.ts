@@ -15,6 +15,7 @@ export const outOfStock = error({
   details: z.object({ sku: z.string() }),
   message: "$sku is out of stock",
 });
+
 /** No product with that SKU. */
 export const unknownProduct = error({ details: z.object({ sku: z.string() }), message: "There's no $sku" });
 
@@ -22,7 +23,9 @@ export const unknownProduct = error({ details: z.object({ sku: z.string() }), me
 export const list = fn({
   authorize: anyone,
   output: z.array(Product),
-  handler: (ctx) => ctx.db.select().from(products).orderBy(asc(products.name)),
+  async handler(ctx) {
+    return ctx.db.select().from(products).orderBy(asc(products.name));
+  },
 });
 
 const Items = z.object({
@@ -41,8 +44,8 @@ const inLockOrder = <T extends { sku: string }>(items: T[]) => items.toSorted((a
  */
 export const reserve = fn({
   input: Items,
-  handler: (ctx, input) =>
-    ctx.db.transaction(async (tx) => {
+  async handler(ctx, input) {
+    return ctx.db.transaction(async (tx) => {
       const lines = [];
       for (const { sku, quantity } of inLockOrder(input.items)) {
         // The check and the write are one statement, so two buyers can't both take the last one
@@ -61,7 +64,8 @@ export const reserve = fn({
       }
 
       return lines;
-    }),
+    });
+  },
 });
 
 /**
@@ -71,13 +75,14 @@ export const reserve = fn({
  */
 export const release = fn({
   input: Items,
-  handler: (ctx, input) =>
-    ctx.db.transaction(async (tx) => {
+  async handler(ctx, input) {
+    return ctx.db.transaction(async (tx) => {
       for (const { sku, quantity } of inLockOrder(input.items)) {
         await tx
           .update(products)
           .set({ stock: sql`${products.stock} + ${quantity}` })
           .where(eq(products.sku, sku));
       }
-    }),
+    });
+  },
 });

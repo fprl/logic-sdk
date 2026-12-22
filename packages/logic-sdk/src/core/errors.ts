@@ -56,6 +56,7 @@ export const messageOf = (
   details: unknown,
 ): string | undefined => {
   if (typeof message === "function") return message(details);
+
   const values = (details ?? {}) as Record<string, unknown>;
   return message?.replace(/\$([A-Za-z_][A-Za-z0-9_]*)/g, (whole, key: string) =>
     key in values ? String(values[key]) : whole,
@@ -72,6 +73,7 @@ export function callerOf<S extends object, E>(
       return { ok: true, value: await run(fn, ...args) };
     } catch (error) {
       if (error instanceof AppError) return { ok: false, error };
+
       throw error;
     }
   };

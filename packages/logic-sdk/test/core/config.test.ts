@@ -25,6 +25,7 @@ const place = fn({
   async handler({ config, emit, error }, { items }) {
     seen.place = config;
     if (items > config.orders.maxItems) throw error(tooManyItems, { max: config.orders.maxItems });
+
     await emit(placed, { items });
     return { link: `${config.app.url}/orders/1` };
   },

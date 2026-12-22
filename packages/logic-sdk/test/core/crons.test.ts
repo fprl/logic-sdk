@@ -148,6 +148,7 @@ test("crons: invoke is a run now, its own job (`<cron>@<minute>-<uuid>`), throug
         retries: true,
         async deliver(jobs) {
           if (down.now) throw new Error("queue unavailable");
+
           sent.push(...jobs);
         },
       },

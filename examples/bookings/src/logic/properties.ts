@@ -20,6 +20,7 @@ export const get = fn({
       .where(and(eq(properties.accountId, ctx.scope.accountId), eq(properties.id, propertyId)));
 
     if (!p) throw ctx.error.notFound(); // "properties.notFound"
+
     return p;
   },
 });
@@ -34,13 +35,14 @@ export const create = fn({
   }),
   authorize: owner,
   output: Property,
-  handler: (ctx, input) =>
-    ctx.db.transaction(async (tx) => {
+  async handler(ctx, input) {
+    return ctx.db.transaction(async (tx) => {
       const [p] = await tx
         .insert(properties)
         .values({ ...input, accountId: ctx.scope.accountId })
         .returning();
 
       return p!;
-    }),
+    });
+  },
 });

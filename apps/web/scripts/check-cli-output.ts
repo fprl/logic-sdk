@@ -21,6 +21,7 @@ async function run(command: string) {
   ]);
 
   if (status !== 0) throw new Error(`bun run logic-sdk ${command} exited ${status}\n${stderr.trimEnd()}`);
+
   return stripVTControlCharacters(stdout).replace(/\r\n/g, "\n").replace(/\n$/, "");
 }
 
@@ -59,9 +60,11 @@ try {
     if (fence) {
       if (marker[1][0] !== fence[0] || marker[1].length < fence.length || marker[2].trim()) continue;
       if (command) blocks.set(command, { start, end: index });
+
       fence = "";
     } else {
       if (marker[1][0] === "`" && marker[2].includes("`")) continue;
+
       fence = marker[1];
       command = marker[2].match(/(?:^|\s)cli="([^"]+)"(?=\s|$)/)?.[1];
       start = index + 1;

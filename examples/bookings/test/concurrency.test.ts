@@ -29,6 +29,7 @@ test.runIf(Boolean(process.env.DATABASE_URL))(
       const outcomes = await Promise.allSettled(
         ["2026-07-01/2026-07-05", "2026-07-03/2026-07-07", "2026-07-04/2026-07-06"].map((r, i) => {
           const [checkIn, checkOut] = r.split("/") as [string, string];
+
           return as(null).run(bookings.request, { propertyId: p.id, checkIn, checkOut, guestEmail: `g${i}@x.com` });
         }),
       );
@@ -36,6 +37,7 @@ test.runIf(Boolean(process.env.DATABASE_URL))(
       const results = outcomes.map((o) => {
         if (o.status === "fulfilled") return "won";
         if (isAppError(o.reason)) return o.reason.code;
+
         return `raw ${sqlState(o.reason) ?? String(o.reason)}`;
       });
 

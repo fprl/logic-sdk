@@ -22,7 +22,10 @@ import { z } from "zod";
 
 const { fn } = init<{ scope: { accountId: string }; db: DrizzlePgDatabase }>();
 const anyone = () => true;
-declare function findBooking(db: DrizzlePgDatabase, key: { accountId: string; bookingId: string }): Promise<{ id: string; accountId: string } | undefined>;
+declare function findBooking(
+  db: DrizzlePgDatabase,
+  key: { accountId: string; bookingId: string },
+): Promise<{ id: string; accountId: string } | undefined>;
 // ---cut---
 /** Get a booking. */
 export const get = fn({
@@ -30,9 +33,14 @@ export const get = fn({
   authorize: anyone,
   output: z.object({ id: z.uuid() }),
   async handler(ctx, { bookingId }) {
-    const { db, scope: { accountId } } = ctx;
+    const {
+      db,
+      scope: { accountId },
+    } = ctx;
+
     const booking = await findBooking(db, { accountId, bookingId });
     if (!booking) throw ctx.error.notFound();
+
     return booking;
   },
 });

@@ -31,7 +31,9 @@ async function insertHold(db: Db, input: NewHold) {
   // Without it, two overlapping inserts deadlock inside the exclusion constraint instead of failing cleanly.
   await db.execute(sql`select pg_advisory_xact_lock(hashtext(${input.propertyId}))`);
   if ((await overlapping(db, input)).length) return undefined;
+
   const [h] = await db.insert(holds).values(input).returning(); // the exclusion constraint stays the final guarantee
+
   return h!;
 }
 
@@ -46,6 +48,7 @@ export const check = fn({
   output: z.object({ available: z.boolean() }),
   async handler(ctx, input) {
     const clashes = await overlapping(ctx.db, input);
+
     return { available: clashes.length === 0 };
   },
 });
@@ -64,22 +67,26 @@ const HoldInput = Range.and(
  */
 export const hold = fn({
   input: HoldInput,
-  handler: (ctx, input) =>
-    ctx.db.transaction(async (tx) => {
+  async handler(ctx, input) {
+    return ctx.db.transaction(async (tx) => {
       const h = await insertHold(tx, input);
       if (!h) throw ctx.error(datesUnavailable, { from: input.from, to: input.to });
+
       return h;
-    }),
+    });
+  },
 });
 
 /** Free every date held by a source (e.g. a cancelled booking) */
 export const release = fn({
   input: z.object({ sourceId: z.string() }),
-  handler: (ctx, input) =>
-    ctx.db.transaction(async (tx) => {
+  async handler(ctx, input) {
+    return ctx.db.transaction(async (tx) => {
       const freed = await tx.delete(holds).where(eq(holds.sourceId, input.sourceId)).returning();
+
       return { released: freed.length };
-    }),
+    });
+  },
 });
 
 /**
@@ -91,11 +98,13 @@ export const block = fn({
   input: Range.and(z.object({ reason: z.enum(["owner_block", "maintenance"]) })),
   authorize: owner,
   output: Hold,
-  handler: (ctx, input) =>
-    ctx.db.transaction(async (tx) => {
+  async handler(ctx, input) {
+    return ctx.db.transaction(async (tx) => {
       await ctx.run(properties.get, { propertyId: input.propertyId }, { db: tx }); // another account's property is notFound
       const h = await insertHold(tx, { ...input, sourceId: `${input.reason}:${ctx.scope.actor.id}` });
       if (!h) throw ctx.error(datesUnavailable, { from: input.from, to: input.to });
+
       return h;
-    }),
+    });
+  },
 });

@@ -232,6 +232,7 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
             ...database,
             async query(client, statement, params) {
               if (statement !== adapter.workflows.statements.clock) return database.query(client, statement, params);
+
               const sample = clock;
               clock = +at(3);
               return database.query(client, statement, [sample]);
@@ -352,6 +353,7 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       const wf = workflow({
         async handler() {
           if (++called === 4) finished.resolve();
+
           return true;
         },
       });

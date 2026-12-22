@@ -21,7 +21,9 @@ An application error is an `AppError` that a function throws for an expected fai
 import { init } from "logic-sdk";
 import { z } from "zod";
 
-const { error, fn, createRegistry } = init<{ scope: { actor: string | null } }>();
+const { error, fn, createRegistry } = init<{
+  scope: { actor: string | null };
+}>();
 // ---cut---
 export const minNights = error({
   details: z.object({ minNights: z.number(), nights: z.number() }),
@@ -32,12 +34,17 @@ export const priceStay = fn({
   input: z.object({ nights: z.number() }),
   async handler(ctx, { nights }) {
     if (nights < 3) throw ctx.error(minNights, { minNights: 3, nights });
+
     return { total: nights * 120 };
   },
 });
 
-const registry = createRegistry({ modules: { pricing: { minNights, priceStay } } });
+const registry = createRegistry({
+  modules: { pricing: { minNights, priceStay } },
+});
+
 const caller = registry.as({ actor: null });
+
 const result = await caller.try(priceStay, { nights: 2 });
 
 if (!result.ok) {

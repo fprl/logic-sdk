@@ -35,6 +35,7 @@ export async function ask(_: string | null, form: FormData) {
   });
 
   revalidatePath("/");
+
   return result.text;
 }
 
@@ -44,6 +45,7 @@ async function attempt(run: () => Promise<unknown>) {
     await run();
   } catch (error) {
     if (!isAppError(error)) throw error;
+
     redirect(`/?error=${encodeURIComponent(error.message)}`); // each error's own message
   }
 

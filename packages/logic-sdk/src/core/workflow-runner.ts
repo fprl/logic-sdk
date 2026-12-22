@@ -116,6 +116,7 @@ export async function runWorkflowTurn(run: WorkflowClaim, deps: TurnDeps): Promi
 
   const timer = setInterval(() => {
     if (extending) return;
+
     extending = sql
       .transaction((client) => store.extend(client, run, clock))
       .then(
@@ -173,6 +174,7 @@ export async function runWorkflowTurn(run: WorkflowClaim, deps: TurnDeps): Promi
     try {
       return await sql.transaction(async (client) => {
         if (closed) throw endWorkflowTurn;
+
         const outcome = await write(client);
         // The handler can detach while the SQL is in flight. Check again before committing its schedule.
         if (settlement.misuse && scheduled(outcome)) {
@@ -183,6 +185,7 @@ export async function runWorkflowTurn(run: WorkflowClaim, deps: TurnDeps): Promi
       });
     } catch (error) {
       if (error !== rollbackSchedule) throw error;
+
       return sql.transaction(write);
     }
   }
@@ -190,6 +193,7 @@ export async function runWorkflowTurn(run: WorkflowClaim, deps: TurnDeps): Promi
   try {
     const snapshot = await sql.transaction((client) => store.loadReplay(client, run));
     if (snapshot === "lost") return;
+
     let inherited = snapshot.journal.find((entry) => entry.status === "in_flight");
     const unknownOutcome = (step: string) =>
       fail({
@@ -216,6 +220,7 @@ export async function runWorkflowTurn(run: WorkflowClaim, deps: TurnDeps): Promi
       : { value: undefined };
 
     if ("error" in parsed) return await fail({ reason: "threw", message: diagnostic(parsed.error) });
+
     const journal = new Map(snapshot.journal.map((entry) => [entry.step, entry]));
     let entries = journal.size;
     const occurrences = new Map<string, number>();
@@ -256,12 +261,14 @@ export async function runWorkflowTurn(run: WorkflowClaim, deps: TurnDeps): Promi
 
       const result = await dispatch(entry);
       if (!entry && (!("error" in result) || errors.has(result.error))) entries++;
+
       return result;
     };
 
     function admit(timer?: string): boolean {
       if (closed) return false;
       if (!outstanding) return true;
+
       const attempted =
         timer === undefined ? "called ctx.step" : `started ${timer}#${(occurrences.get(timer) ?? 0) + 1}`;
 
@@ -282,6 +289,7 @@ export async function runWorkflowTurn(run: WorkflowClaim, deps: TurnDeps): Promi
         .then(() => perform(step))
         .then(async (result) => {
           if (settlement.misuse) await complete({ output: undefined });
+
           return result;
         });
 
@@ -291,6 +299,7 @@ export async function runWorkflowTurn(run: WorkflowClaim, deps: TurnDeps): Promi
           outstanding = undefined;
           if (settlement.misuse) return suspended;
           if ("error" in result) throw result.error;
+
           return result.value;
         },
         (error) => {
@@ -348,6 +357,7 @@ export async function runWorkflowTurn(run: WorkflowClaim, deps: TurnDeps): Promi
       );
 
       if (result === "backedOff") throw endWorkflowTurn;
+
       return replayError(step.step, error);
     };
 
@@ -369,6 +379,7 @@ export async function runWorkflowTurn(run: WorkflowClaim, deps: TurnDeps): Promi
 
         if (!admit()) return suspended;
         if ("error" in args) throw args.error;
+
         const { name, attempts = 3, unstableInput, id, inputHash } = args;
         return durable(name ?? id, async (step) => {
           return replay(
@@ -396,6 +407,7 @@ export async function runWorkflowTurn(run: WorkflowClaim, deps: TurnDeps): Promi
 
               inherited = undefined;
               if (closed) throw endWorkflowTurn;
+
               return invokeStep(fn, input, { ...call, reservationAttempt: reservation.attempt }, reservation.stepId);
             },
           );
@@ -404,6 +416,7 @@ export async function runWorkflowTurn(run: WorkflowClaim, deps: TurnDeps): Promi
       sleep(options) {
         const base = options.step ?? "sleep";
         if (!admit(base)) return suspended;
+
         const { at, delay } = options;
         const time = at === undefined ? { delay: delay } : { at: new Date(at.getTime()) };
         if (time.at === undefined ? !validDelay(time.delay) : Number.isNaN(time.at.getTime())) {
@@ -431,6 +444,7 @@ export async function runWorkflowTurn(run: WorkflowClaim, deps: TurnDeps): Promi
       wait(name, options) {
         const base = options?.step ?? name;
         if (!admit(base)) return suspended;
+
         const timeout = options?.timeout;
         if (timeout !== undefined && !validDelay(timeout)) {
           throw new Error("[logic-sdk] ctx.wait needs a `timeout` in milliseconds, 0 or more.");
@@ -450,6 +464,7 @@ export async function runWorkflowTurn(run: WorkflowClaim, deps: TurnDeps): Promi
               );
 
               if (result === "parked") throw endWorkflowTurn;
+
               return result;
             },
           ),
@@ -470,6 +485,7 @@ export async function runWorkflowTurn(run: WorkflowClaim, deps: TurnDeps): Promi
       const step = exit.error instanceof Error ? errors.get(exit.error) : undefined;
       const code = exit.error instanceof AppError ? exit.error.code : undefined;
       if (inherited) await unknownOutcome(inherited.step);
+
       await fail({
         reason: "threw",
         message: diagnostic(exit.error),

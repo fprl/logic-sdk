@@ -34,6 +34,7 @@ export function parseSchedule(expression: string): Schedule {
   const [minute = "", hour = "", day = "", month = "", weekday = ""] = parts;
   const weekdays = parseField(weekday, FIELDS.weekday, expression);
   if (weekdays.delete(7)) weekdays.add(0); // 7 is Sunday too
+
   return {
     minute: parseField(minute, FIELDS.minute, expression),
     hour: parseField(hour, FIELDS.hour, expression),
@@ -61,6 +62,7 @@ function parseField(part: string, field: Field, expression: string): Set<number>
     else if (/^\d+$/.test(token)) n = Number(token);
     else throw fail();
     if (!(n >= field.min && n <= field.max)) throw fail();
+
     return n;
   };
 
@@ -69,8 +71,10 @@ function parseField(part: string, field: Field, expression: string): Set<number>
     const [range = "", stepText, extra] = item.split("/");
     if (extra !== undefined || range === "") throw fail();
     if (stepText !== undefined && !/^\d+$/.test(stepText)) throw fail();
+
     const step = stepText === undefined ? 1 : Number(stepText);
     if (step < 1) throw fail();
+
     let from: number;
     let to: number;
     if (range === "*") [from, to] = [field.min, field.max];
@@ -79,6 +83,7 @@ function parseField(part: string, field: Field, expression: string): Set<number>
       if (more !== undefined) throw fail();
       // a step needs `*` or a range: `5/15` means different things in different crons
       if (b === undefined && stepText !== undefined) throw fail();
+
       from = value(a);
       to = b === undefined ? from : value(b);
       if (from > to) throw fail();

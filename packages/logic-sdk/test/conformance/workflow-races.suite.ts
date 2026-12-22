@@ -95,8 +95,10 @@ export function workflowRaceSuite(
             async query(client, text, params) {
               if (text === clock) return database.query(client, text, [+at(0)]);
               if (text !== extend) return database.query(client, text, params);
+
               const rows = await database.query(client, text, [renewAt, ...params.slice(1)]);
               if (rows[0]) extensions.set(client, Boolean(rows[0].extended));
+
               return rows;
             },
             async transaction(fn) {
@@ -109,6 +111,7 @@ export function workflowRaceSuite(
               });
 
               if (extended !== undefined) (extended ? renewed : capped).resolve();
+
               return result;
             },
           },
@@ -689,6 +692,7 @@ export function workflowRaceSuite(
         // The step is detached from the turn. Wait for its own delivery without a sweep.
         for (let i = 0; i < 100; i++) {
           if (received.length && !(await env.jobRows()).length) break;
+
           await Bun.sleep(10);
         }
 
@@ -707,6 +711,7 @@ export function workflowRaceSuite(
           async handler(ctx) {
             attempts.push(ctx.stepId);
             if (attempts.length === 1) throw new Error("retry");
+
             return "provider result";
           },
         });
@@ -831,6 +836,7 @@ export function workflowRaceSuite(
             });
 
             if (phase === "recover") throw new Error("provider unavailable");
+
             return attempts.length;
           },
         });
@@ -852,11 +858,13 @@ export function workflowRaceSuite(
           afterCommit({ reservations }) {
             admissions.push(...reservations.map((entry) => Number(entry.attempts)));
             if (phase !== "before" || !reservations.length) return;
+
             reserved = String(reservations[0]!.step_id);
             throw new Error("lost connection after admission");
           },
           beforeCommit({ steps }) {
             if (phase !== "after" || !steps.some((entry) => entry.status === "done")) return;
+
             recordInterrupted = true;
             throw new Error("lost connection before recording outcome");
           },
@@ -867,6 +875,7 @@ export function workflowRaceSuite(
             ...database,
             query(on, text, args) {
               if (recordInterrupted) return Promise.reject(new Error("connection lost"));
+
               return database.query(on, text, args);
             },
           },

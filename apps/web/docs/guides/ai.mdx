@@ -18,6 +18,7 @@ import { generateText, isStepCount } from "ai";
 import { toAITool } from "logic-sdk/ai";
 
 const caller = registry.as(await scopeFrom(request));
+
 const result = await generateText({
   model,
   prompt: "Confirm Ana's booking for July.",

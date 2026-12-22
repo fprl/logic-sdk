@@ -34,6 +34,7 @@ const checkedInput = (schema: NonNullable<PublishableFn["input"]>) =>
     async validate(value) {
       const checked = await schema["~standard"].validate(value);
       if (!checked.issues) return { success: true, value };
+
       const issues = describeIssues(checked.issues);
       return { success: false, error: new Error(`invalidInput ${JSON.stringify({ issues })}`) };
     },
@@ -46,6 +47,7 @@ const checkedInput = (schema: NonNullable<PublishableFn["input"]>) =>
  *
  * ```ts
  * const caller = registry.as(await scopeFrom(request));
+ *
  * await generateText({ model, prompt, tools: { confirmBooking: toAITool(caller, bookings.confirm) } });
  * ```
  *

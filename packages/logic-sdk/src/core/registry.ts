@@ -187,6 +187,7 @@ export function init<C extends Config & OnlyKnownKeys<C>>() {
       const { id, schedule, timezone, scope, attempts, queue, meta, handler, retry, failed } = def;
       parseSchedule(schedule);
       if (timezone !== undefined) assertTimeZone(timezone);
+
       checkAttempts("cron", attempts);
       // meta is checked against MetaOf<C> above and stored loose, like a listener's, for wrap and integrations
       return Object.freeze({
@@ -391,6 +392,7 @@ interface Frame {
 function mergeConfig(base: unknown, patch: unknown): unknown {
   if (patch === undefined) return base;
   if (!isPlainObject(base) || !isPlainObject(patch)) return patch;
+
   const keys = new Set([...Object.keys(base), ...Object.keys(patch)]);
   return Object.fromEntries([...keys].map((k) => [k, mergeConfig(base[k], patch[k])])); // fromEntries: `__proto__` stays a key
 }
@@ -434,6 +436,7 @@ export function describeModules(modules: Record<string, object>) {
   for (const [module, ns] of Object.entries(modules)) {
     for (const [name, value] of Object.entries(ns)) {
       if (!isBranded(value) || ids.has(value)) continue;
+
       const local = value.id ?? name;
       if (value.id !== undefined && (typeof value.id !== "string" || !/^[A-Za-z0-9_-]+$/.test(value.id))) {
         throw new Error(
@@ -583,8 +586,10 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
   async function parseInput(schema: Schema, value: unknown, id: string, nested: boolean) {
     const r = await schema["~standard"].validate(value);
     if (!r.issues) return r.value;
+
     const issues = describeIssues(r.issues);
     if (nested) throw new Error(`[logic-sdk] ${id} was run with invalid input: ${JSON.stringify(issues)}`);
+
     throw new AppError("invalid", `${id}.invalidInput`, { issues });
   }
 
@@ -592,6 +597,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
   async function parseOwn(schema: Schema, value: unknown, what: string) {
     const r = await schema["~standard"].validate(value);
     if (r.issues) throw new Error(`[logic-sdk] ${what} is invalid: ${JSON.stringify(describeIssues(r.issues))}`);
+
     return r.value;
   }
 
@@ -638,6 +644,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     const jobs = deliveriesOf(envelope, parsed);
     if (jobs.length) await jobsAdapter.enqueue?.(db, jobs);
     if (o.markers) await o.markers.write(db, envelope.id);
+
     outgoing.events.push(envelope);
     outgoing.jobs.push(...jobs);
     // a copy: changing it can't change what's delivered
@@ -686,6 +693,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     // due now (no delay, or an `at` already past): goes out with the call's other jobs, no holding needed
     const waits = duration > 0;
     if (waits) checkHold(`ctx.schedule(${fnId})`, duration);
+
     assertPlain(
       input,
       `${fnId} input`,
@@ -707,8 +715,10 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     if (replace) job.replace = true;
     if (fn.input) await parseOwn(fn.input, job.input, `${fnId} input`);
     if (!fitsDepth(job)) return;
+
     await jobsAdapter.enqueue?.(db, [job]);
     if (o.markers) await o.markers.write(db, job.id);
+
     outgoing.jobs.push(job);
   }
 
@@ -789,6 +799,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         const scope = canonical(storedScope(options?.scope ?? frame.scope, `${name} scope`));
         return workflowCall(options?.db, async (client) => {
           if (workflow.input) await parseOwn(workflow.input, decodeWorkflowValue(raw), `${name} input`);
+
           const result = await store!.start(
             client,
             { workflow: name, runId },
@@ -797,6 +808,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
           );
 
           if (!result.existing) outgoing.jobs.push(workflowWake(name, runId));
+
           return result;
         });
       },
@@ -816,6 +828,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
           const parsed = await parseOwn(schema, raw, `${name} wait "${wait}" value`);
           const result = await store!.resume(client, { workflow: name, runId }, wait, parsed, workflowClock);
           if (result === "resumed") outgoing.jobs.push(workflowWake(name, runId));
+
           return result;
         });
       },
@@ -861,6 +874,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
             const [job] = await sql!.query(db, statements.lockDue, [grace, queue, cutoff]);
             const run = queue === "" || queue === "default" ? await store.lockDue(db, cutoff) : undefined;
             if (!job && !run) continue;
+
             let chooseRun = !!run;
             if (job && run) {
               const [comparison] = await sql!.query(db, jobsAdapter.workflows!.statements.compareDue, [
@@ -912,8 +926,10 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     claimNext,
     async runWorkflow(job, queued) {
       if (!store) return "retrying";
+
       const run = "receipt" in job ? job : await sql!.transaction((db) => store.claim(db, job, workflowClock));
       if (!run) return;
+
       const definition = workflowByName.get(run.workflow);
       if (!definition) {
         const deferred = await sql!.transaction((db) => store.defer(db, run, workflowClock));
@@ -998,9 +1014,11 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
   async function afterCommit(emitted: Envelope[], jobs: Job[], queued: Job[] | undefined) {
     try {
       if (o.markers) ({ events: emitted, jobs } = await o.markers.kept(emitted, jobs));
+
       for (const e of emitted) o.record?.(e);
       if (!jobs.length) return;
       if (queued) return void queued.push(...jobs); // queued by a job: delivered once that job is settled
+
       const delivery = deliver(jobs);
       if (waitUntil) {
         try {
@@ -1028,6 +1046,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     workflows: {
       async get<I, O>(workflow: WorkflowDef<I, O> | string, runId: string) {
         if (!operatorStore) throw new Error(noOperatorStore);
+
         const name = typeof workflow === "string" ? workflow : workflowId(workflow);
         return operatorStore.get(sql!.db, { workflow: name, runId }) as Promise<WorkflowRun<I, O> | null>;
       },
@@ -1038,10 +1057,12 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         );
 
         if (retried) await afterCommit([], [workflowWake(name, runId)], undefined);
+
         return retried;
       },
       async cancel(workflow, runId) {
         if (!operatorStore) throw new Error(noOperatorStore);
+
         const name = typeof workflow === "string" ? workflow : workflowId(workflow);
         return sql!.transaction((db) => operatorStore.cancel(db, { workflow: name, runId }, workflowClock));
       },
@@ -1052,6 +1073,7 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
         }
 
         if (!operatorStore) return 0;
+
         return sql!.transaction((db) => operatorStore.prune(db, cutoff));
       },
     },

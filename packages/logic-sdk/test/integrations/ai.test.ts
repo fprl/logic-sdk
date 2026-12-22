@@ -34,6 +34,7 @@ const items = {
     async handler({ db, emit, error }, { name }) {
       if (name === "tiny") throw error(items.tooShort, { min: 5, got: 4 });
       if (name === "crash") throw new Error("connection refused at 10.0.0.3:5432");
+
       return db.transaction(async (tx) => {
         (tx.rows.items ??= []).push({ name });
         await emit(added, { name }, { db: tx });

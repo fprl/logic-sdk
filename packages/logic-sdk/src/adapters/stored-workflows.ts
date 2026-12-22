@@ -270,6 +270,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     clock: WorkflowClock,
   ): Promise<true | Lost> {
     if (!(await lockOwned(tx, run))) return "lost";
+
     return failOwned(tx, run, failure, clock);
   }
 
@@ -380,6 +381,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     settlement?: Settlement,
   ): Promise<"parked" | Lost | Rejected | FailedRun | { value: object }> {
     if (!(await lockOwned(tx, run))) return "lost";
+
     const unresolvedStep = await inFlight(tx, run);
     const entry = await getStep(tx, run, step);
     const room = !entry && (await hasRoom(tx, run));
@@ -400,6 +402,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
         const requested = timer.time.at.getTime();
         at = (await one<{ at: Timestamp }>(tx, statements.sleepAt, [now, requested]))!.at;
       } else at = await later(tx, now, timer.time.delay);
+
       await insertStep(tx, run, timerEntry(step, "sleep", null, "done", null), now, run.receipt);
       requireRow(await query(tx, statements.parkSleep, [at, ...receiptOf(run)]), "sleep");
       return "parked";
@@ -436,8 +439,10 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     settlement: Settlement,
   ): Promise<Recorded> {
     if (!(await lockOwned(tx, run))) return "lost";
+
     const entry = await getStep(tx, run, step.step);
     if (!entry) return "rejected";
+
     const attempts = entry.attempts;
     if (
       entry.status !== "in_flight" ||
@@ -451,6 +456,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     const retry = outcome.retryable === true && attempts < entry.max_attempts;
     let status: StepStatus = "done";
     if ("error" in outcome) status = retry ? "retry" : "error";
+
     const now = await nowOf(tx, clock);
 
     const result: StepOutcomeRow = {
@@ -478,10 +484,12 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
 
   async function claimLocked(tx: unknown, row: RunRow, clock: WorkflowClock): Promise<WorkflowClaim | false> {
     if (row.status !== "waiting" && row.status !== "running") return false;
+
     const target = { workflow: row.workflow, runId: row.run_id };
     const now = await nowOf(tx, clock);
     const facts = await timeFacts(tx, row, now);
     if (!facts.due) return false;
+
     const expiredWait = row.status === "waiting" && row.wait_step !== null;
     if (expiredWait && (row.deadline === null || facts.beforeDeadline)) {
       throw new Error(`[logic-sdk] invalid workflow run state for claim: ${row.status}`);
@@ -511,6 +519,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
       );
 
       if (!row) return "lost";
+
       const journal = await query<StepRow>(tx, statements.listSteps, keyOf(run));
       return {
         input: decodeWorkflowValue(row.input),
@@ -526,9 +535,11 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
       for (;;) {
         const inserted = await one(tx, statements.insertRun, [...keyOf(key), input, scope, args.depth, clock()]);
         if (inserted) return { runId: key.runId, existing: false };
+
         // Prune can win after a conflict and before this read finds the row.
         const row = await lock(tx, key);
         if (!row) continue;
+
         const storedInput = row.input === null ? null : canonical(JSON.parse(row.input));
         if (storedInput !== input) {
           throw new AppError("rejected", `${key.workflow}.differentInput`, undefined, {
@@ -545,6 +556,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
       const row = await lock(tx, key);
       if (!row) return "missing";
       if (row.status === "done" || row.status === "cancelled") return "finished";
+
       const matchesWait = row.waiting_for === wait;
       const entry = matchesWait ? await getStep(tx, key, row.wait_step!) : undefined;
       const now = await nowOf(tx, clock);
@@ -572,6 +584,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
 
     async defer(tx, run, clock, delay = lease) {
       if (!(await lockOwned(tx, run))) return false;
+
       const now = await nowOf(tx, clock);
       return Boolean(await one(tx, statements.parkSleep, [await later(tx, now, delay), ...receiptOf(run)]));
     },
@@ -595,6 +608,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
 
     async reserve(tx, run, step, clock, inheritedAttempt) {
       if (!(await lockOwned(tx, run))) return "lost";
+
       const entry = await getStep(tx, run, step.step);
       const spent = entry?.attempts ?? 0;
       if (entry?.status !== "in_flight" && (await inFlight(tx, run)) !== undefined) return "rejected";
@@ -636,6 +650,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
           run.receipt,
         );
       } else await updateStep(tx, run, entry, result, now, run.receipt);
+
       return { stepId, attempt };
     },
 
@@ -643,6 +658,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
 
     async complete(tx, run, completion, clock, settlement) {
       if (!(await lockOwned(tx, run))) return "lost";
+
       const unresolvedStep = await inFlight(tx, run);
       let invalidOutput = completion.failure;
       let output: string | null = null;
@@ -667,6 +683,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     async retry(tx, key, clock) {
       const row = await lock(tx, key);
       if (!row || row.status !== "failed") return false;
+
       const failure = readFailure(row.error!);
       const terminalError = failure.reason === "threw" && failure.step !== undefined;
       const now = await nowOf(tx, clock);
@@ -693,6 +710,7 @@ export function workflowStore(sql: SqlDatabase, { statements, lease, backoff }: 
     async cancel(tx, key, clock) {
       const row = await lock(tx, key);
       if (!row || row.status === "done" || row.status === "cancelled") return false;
+
       const now = await nowOf(tx, clock);
       requireRow(await query(tx, statements.cancel, [now, ...keyOf(key)]), "cancellation");
       await query(tx, statements.clearInbox, keyOf(key));

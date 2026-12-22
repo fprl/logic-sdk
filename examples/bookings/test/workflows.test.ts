@@ -6,7 +6,9 @@ import * as properties from "../src/logic/properties";
 import { scopeAs, testRegistry } from "./setup";
 
 const { t, mailer } = await testRegistry({ jobs: "manual" });
+
 const reminderAt = new Date("2026-06-01T21:00:00Z");
+
 const expiresAt = new Date("2026-06-02T09:00:00Z");
 
 async function requestBooking() {

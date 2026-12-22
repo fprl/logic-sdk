@@ -34,6 +34,7 @@ export async function handle(request: Request) {
     prefix: "/rpc",
     context: { caller: registry.as(await scopeFrom(request)) },
   });
+
   return response ?? new Response("Not found", { status: 404 });
 }
 ```
@@ -49,7 +50,9 @@ import { RPCLink } from "@orpc/client/fetch";
 import type { RouterClient } from "@orpc/server";
 
 const link = new RPCLink({ origin: location.origin, url: "/rpc" });
+
 const client: RouterClient<typeof router> = createORPCClient(link);
+
 const booking = await client.bookings.confirm({ bookingId });
 ```
 

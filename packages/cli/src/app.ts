@@ -42,6 +42,7 @@ function guarded<F extends object, A extends unknown[]>(
     } catch (error) {
       const known = error instanceof ParseError ? new CliError("unreadable-registry", error.message) : error;
       if (!(known instanceof CliError)) throw error;
+
       this.process.exitCode = USAGE.has(known.code) ? 2 : 1;
       if ("json" in flags && flags.json) {
         print(this, { error: { code: known.code, message: known.message, fix: known.fix ?? null } });
@@ -146,6 +147,7 @@ const list = buildCommand({
     );
 
     if (flags.json) return print(this, [...rows, ...unregistered.map((u) => ({ id: null, ...u, unregistered: true }))]);
+
     out(
       this,
       table(
@@ -200,8 +202,10 @@ const show = buildCommand<{ json?: boolean; envFile?: string[] }, [string], Cont
 
     if (flags.json) {
       if (fn) return print(this, plainFn(fn));
+
       const job = listener ?? cron ?? workflow;
       if (job) return print(this, plainJob(job));
+
       return print(this, event ?? error);
     }
 
@@ -228,11 +232,13 @@ const show = buildCommand<{ json?: boolean; envFile?: string[] }, [string], Cont
       if (fn.checks.length) row("checks", fn.checks.join(", "));
       if (fn.config.length) row("config", fn.config[0] === "*" ? "all of it (passed on whole)" : fn.config.join(", "));
       if (fn.runs.length) row("runs", fn.runs.map(runLabel).join(", "));
+
       for (const e of fn.emits) {
         row("emits", `${e.to} ${dim("→")} ${listenersOf(p, e.to).join(", ") || dim("no listeners")}`);
       }
 
       if (fn.schedules.length) row("schedules", fn.schedules.map((e) => e.to).join(", "));
+
       // its own errors, then what the functions it runs raise, one a line, then its built-ins
       const own = fn.failsWith.filter((x) => !x.via && !x.builtIn).map((x) => x.code);
       const builtIn = fn.failsWith.filter((x) => !x.via && x.builtIn).map((x) => x.code);
@@ -280,6 +286,7 @@ const show = buildCommand<{ json?: boolean; envFile?: string[] }, [string], Cont
 
       const waits = Object.entries(workflow.waits);
       if (!waits.length) row("waits", dim("none"));
+
       for (const [name, schema] of waits) row("wait", `${name} ${schema ? shape(schema) : dim("No JSON Schema")}`);
       if (workflow.runs.length) row("runs", workflow.runs.map((edge) => edge.to).join(", "));
     } else if (event) {
@@ -299,6 +306,7 @@ const show = buildCommand<{ json?: boolean; envFile?: string[] }, [string], Cont
       }
 
       if (job.schedules.length) row("schedules", job.schedules.map((e) => e.to).join(", "));
+
       for (const e of job.workflowCalls) row(e.type, e.to);
     }
 
@@ -335,6 +343,7 @@ const graph = buildCommand<{ module?: string; format: GraphFormat; envFile?: str
     };
 
     if (flags.format === "json") return print(this, graphJson(p, view));
+
     out(this, flags.format === "mermaid" ? graphMermaid(p, view) : graphText(p, view));
   }),
 });

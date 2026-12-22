@@ -9,7 +9,12 @@ Config holds the app's settings. Services hold clients that do external work.
   <Flow>
     <Node title="env" subtitle="Read at the entry" />
     <Fan>
-      <Node slot="from" title="createRegistry" subtitle="Receives config and services" tone="accent" />
+      <Node
+        slot="from"
+        title="createRegistry"
+        subtitle="Receives config and services"
+        tone="accent"
+      />
       <Node title="ctx.config" subtitle="Available in every handler" />
       <Node title="ctx.services" subtitle="Available in each handler" />
     </Fan>
@@ -20,7 +25,9 @@ Config holds the app's settings. Services hold clients that do external work.
 import { init } from "logic-sdk";
 
 declare const env: { MAX_ITEMS?: string };
-declare const mailer: { sendConfirmation: (bookingId: string) => Promise<void> };
+declare const mailer: {
+  sendConfirmation: (bookingId: string) => Promise<void>;
+};
 // ---cut---
 const { fn, createRegistry } = init<{
   scope: { actor: string | null };
@@ -52,12 +59,12 @@ export const registry = createRegistry({
 
 Choose where to store a flag by who needs it and when its value must be current.
 
-| Location | Use it for |
-| --- | --- |
-| Scope | A per-account or per-actor flag you resolve at the entry. Policies read flags here. |
-| Service | A flag from an external provider. Resolve it in a function, listener, or cron. |
-| Database | A flag that must be read with the rest of the transaction. Filter by account. |
-| Config | A flag shared by every caller that changes when you create a new registry. |
+| Location | Use it for                                                                          |
+| -------- | ----------------------------------------------------------------------------------- |
+| Scope    | A per-account or per-actor flag you resolve at the entry. Policies read flags here. |
+| Service  | A flag from an external provider. Resolve it in a function, listener, or cron.      |
+| Database | A flag that must be read with the rest of the transaction. Filter by account.       |
+| Config   | A flag shared by every caller that changes when you create a new registry.          |
 
 For a job to use the original scope flag, save it in `jobs.scope.store` and carry it through `load`. To use the current value, resolve it again in `load` or read it from a service in the listener.
 

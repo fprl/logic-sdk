@@ -8,6 +8,7 @@ try {
   cli = await import(CLI);
 } catch (error) {
   if (error?.code !== "ERR_MODULE_NOT_FOUND" || !String(error.message).includes(CLI)) throw error;
+
   console.error(`The logic-sdk CLI isn't installed in this project. Add it with:\n\n  npm i -D ${CLI}\n`);
   process.exit(1);
 }

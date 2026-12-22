@@ -10,7 +10,9 @@ import { asSystem } from "../src/logic/policies";
 import { ana, guest, leo, memoryMailer, sam, shop } from "./setup";
 
 const mailer = memoryMailer();
+
 const t = createTestRegistry(shop, { services: { mailer }, now: new Date("2026-12-01T10:00:00Z") });
+
 beforeEach(async () => {
   mailer.sent.length = 0;
   await t.begin();
@@ -169,6 +171,7 @@ test("sam:staff gets the staff scope", () => {
 
 const stock = async (sku: string) => {
   const products = await t.as(guest).run(catalog.list);
+
   return products.find((p) => p.sku === sku)!.stock;
 };
 

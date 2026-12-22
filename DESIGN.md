@@ -275,7 +275,9 @@ jobs: { adapter: outbox(cloudflareQueue(env.JOBS)), scope } // durable: rows, wi
 export const expireCarts = cron({
   schedule: "*/15 * * * *",
   scope: system,                                  // required: a cron has no caller, so it says who it runs as
-  handler: (ctx) => ctx.run(expireStale),         // a listener for the clock: each ctx.run checks its policy
+  async handler(ctx) {
+    return ctx.run(expireStale); // a listener for the clock: each ctx.run checks its policy
+  },
 });
 ```
 
@@ -332,7 +334,7 @@ export const report = listener({
   event: () => eventEmitted,
   attempts: 3,                                   // correctness: every adapter
   meta: { pgBoss: { queue: { deleteAfterSeconds: 60 } } },  // tuning: ignored by the others, and the result is still correct
-  handler: ...,
+  async handler(ctx, payload) { ... },
 });
 ```
 

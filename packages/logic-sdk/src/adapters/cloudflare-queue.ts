@@ -34,6 +34,7 @@ export function cloudflareQueue(queue: QueueBinding | Readonly<Record<string, Qu
       for (const [name, some] of byQueue) {
         const binding = bindings[name];
         if (!binding) throw new Error(`[logic-sdk] cloudflareQueue has no binding for queue ${JSON.stringify(name)}.`);
+
         for (const batch of batches(some)) await binding.sendBatch(batch);
       }
     },

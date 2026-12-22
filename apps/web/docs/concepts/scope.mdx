@@ -7,7 +7,11 @@ A scope is app-defined data such as the actor, account, and locale. Put booking 
 
 <Diagram caption="Nested calls inherit the caller's scope, and listeners use the emitter's scope by default.">
   <Flow>
-    <Node title="registry.as(scope)" subtitle="Binds the scope once" tone="accent" />
+    <Node
+      title="registry.as(scope)"
+      subtitle="Binds the scope once"
+      tone="accent"
+    />
     <Fan>
       <Node slot="from" title="ctx.scope" subtitle="Available in each call" />
       <Node title="ctx.run" subtitle="Inherits the current scope" />
@@ -21,10 +25,15 @@ import { init } from "logic-sdk";
 
 type Scope = { accountId: string; actor: string | null; locale: string };
 const { fn, createRegistry } = init<{ scope: Scope }>();
-const getLocale = fn({ handler: async (ctx) => ctx.scope.locale });
+const getLocale = fn({
+  async handler(ctx) {
+    return ctx.scope.locale;
+  },
+});
 const registry = createRegistry({ modules: { accounts: { getLocale } } });
 // ---cut---
 const caller = registry.as({ accountId: "a1", actor: null, locale: "es" });
+
 await caller.run(getLocale);
 ```
 

@@ -50,15 +50,18 @@ export function assertPlain(value: unknown, what: string, hint: string, allowUnd
     if (v === undefined && allowUndefined) return;
     if (typeof v === "number") {
       if (!Number.isFinite(v)) fail(String(v));
+
       return;
     }
 
     if (typeof v !== "object") return fail(`a ${typeof v}`);
     if (seen.has(v)) fail("a circular reference");
+
     seen.add(v);
     if (Array.isArray(v)) v.forEach((item, i) => check(item, `${path}[${i}]`));
     else {
       if (!isPlainObject(v)) fail(`a ${Reflect.get(v, "constructor")?.name ?? "class instance"}`);
+
       for (const [k, item] of Object.entries(v)) check(item, path ? `${path}.${k}` : k);
     }
 
@@ -75,6 +78,7 @@ export function assertPlain(value: unknown, what: string, hint: string, allowUnd
  */
 export function canonical(value: unknown): string {
   if (value === undefined) return "";
+
   return JSON.stringify(value, (_, v) =>
     isPlainObject(v)
       ? Object.fromEntries(
@@ -101,6 +105,7 @@ export const replaceKeyOf = (job: Job): string | undefined =>
 export async function storedUniqueKey(job: Job): Promise<string | undefined> {
   if (job.kind === "delivery") return job.unique;
   if (job.kind !== "call" || !job.replace) return undefined;
+
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical(job.input)));
   return `${job.fn}@${Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
@@ -155,6 +160,7 @@ const localWorkers = new WeakMap<JobsAdapter, Set<LocalWorker>>();
 const workerSet = (adapter: JobsAdapter) => {
   let set = localWorkers.get(adapter);
   if (!set) localWorkers.set(adapter, (set = new Set()));
+
   return set;
 };
 
@@ -172,6 +178,7 @@ export function workersOf(adapter: JobsAdapter): AdapterSetup["workers"] {
 /** The minute `at` falls in, and its stamp for a job id: `20261123T0900Z` (no `:`, which BullMQ rejects). */
 function minuteOf(at: Date, what: string) {
   if (Number.isNaN(at.getTime())) throw new Error(`[logic-sdk] ${what} needs a valid date (got ${String(at)}).`);
+
   const minute = new Date(Math.floor(at.getTime() / 60_000) * 60_000);
   return { minute, stamp: minute.toISOString().slice(0, 16).replaceAll(/[-:]/g, "") + "Z" };
 }
@@ -394,6 +401,7 @@ export function makeJobs(deps: JobsDeps) {
   /** Events and calls due now past the limit are dropped and reported. */
   function fitsDepth(item: Envelope | CallJob): boolean {
     if (item.depth <= maxEventDepth) return true;
+
     const source = "fn" in item ? item.fn : item.name;
     report(
       new Error(
@@ -408,6 +416,7 @@ export function makeJobs(deps: JobsDeps) {
   /** One delivery per listener of this event that its `when` lets through. */
   function deliveriesOf(e: Envelope, payload: unknown): Delivery[] {
     if (!fitsDepth(e)) return [];
+
     /** Its `when`, if any. A throw fails the emit, naming the listener. */
     const wants = (l: RegisteredListener) => {
       try {
@@ -424,6 +433,7 @@ export function makeJobs(deps: JobsDeps) {
     const valueOf = (l: RegisteredListener, option: "key" | "unique") => {
       const of = l.listener[option];
       if (!of) return undefined;
+
       let value: unknown;
       try {
         value = of(payload);
@@ -447,8 +457,10 @@ export function makeJobs(deps: JobsDeps) {
       const job = deliveryOf(l, e);
       const delay = l.listener.delay;
       if (delay) job.runAt = new Date(Date.parse(e.occurredAt) + delay).toISOString();
+
       const key = valueOf(l, "key");
       if (key) job.key = key;
+
       const scopeFor = l.listener.scope;
       if (scopeFor) {
         let scope: object;
@@ -465,6 +477,7 @@ export function makeJobs(deps: JobsDeps) {
       }
 
       if (l.listener.queue) job.queue = l.listener.queue;
+
       job.unique = valueOf(l, "unique");
       return job;
     });
@@ -487,6 +500,7 @@ export function makeJobs(deps: JobsDeps) {
   /** Who a stored job runs as: `jobs.scope.load` rebuilds it; null means discard it (reported). */
   async function scopeOf(job: Job, stored: object, attempt: number): Promise<object | null> {
     if (!jobScope?.load) return stored;
+
     // typed as never undefined, but `const [user] = await db.select()…; return user` compiles and is, for a deleted user
     const loaded = (await jobScope.load(loadCtx(), stored)) as object | null | undefined;
     if (loaded === undefined) {
@@ -581,6 +595,7 @@ export function makeJobs(deps: JobsDeps) {
           attempt < attempts && !(error instanceof StalePayload) && (!(error instanceof AppError) || retryApp(error));
 
         if (!retrying) return failed(error);
+
         report(error, { ...info, outcome: "retry" });
         throw error;
       }
@@ -598,8 +613,10 @@ export function makeJobs(deps: JobsDeps) {
     if (job.kind === "cron") {
       const c = cronById.get(job.cron);
       if (!c) return missing("cron", job.cron);
+
       const run: CronRun = { id: c.id, scheduledAt: job.scheduledAt, attempt };
       if (c.cron.retry) retryApp = c.cron.retry;
+
       const hook = c.cron.failed;
       if (hook) {
         afterFailed = (error) =>
@@ -621,9 +638,11 @@ export function makeJobs(deps: JobsDeps) {
     if (job.kind === "call") {
       const f = fnById.get(job.fn);
       if (!f) return missing("function", job.fn);
+
       return attemptOnce(async () => {
         const scope = await scopeOf(job, job.scope, attempt);
         if (!scope) return "discarded";
+
         await runAs(f.fn, job.input, scope, job.depth, queued, { id: job.id, attempt });
         return "done";
       });
@@ -631,10 +650,12 @@ export function makeJobs(deps: JobsDeps) {
 
     const l = listenerById.get(job.listener);
     if (!l) return missing("listener", job.listener);
+
     const { envelope } = job;
     const { timeout } = l.listener;
     const stop = timeout ? new AbortController() : undefined;
     if (l.listener.retry) retryApp = l.listener.retry;
+
     /** The payload as the listener reads it today, or why this job no longer fits it. */
     const current = async (): Promise<{ payload: unknown } | { stale: string }> => {
       // its listener's event now: one renamed without an `id`, or a listener moved to another event, leaves stale jobs
@@ -655,10 +676,12 @@ export function makeJobs(deps: JobsDeps) {
     if (hook) {
       afterFailed = async (error) => {
         if (error instanceof StalePayload) return;
+
         const stored = job.scope ?? envelope.scope;
         const scope = jobScope?.load ? await jobScope.load(loadCtx(), stored) : stored;
         const today = await current();
         if (!scope || "stale" in today) return;
+
         const ctxEvent: ListenerEvent = {
           id: envelope.id,
           name: envelope.name,
@@ -676,6 +699,7 @@ export function makeJobs(deps: JobsDeps) {
     return attemptOnce(async () => {
       const scope = await scopeOf(job, job.scope ?? envelope.scope, attempt);
       if (!scope) return "discarded";
+
       const handled = wrap(
         {
           id: l.id,
@@ -689,6 +713,7 @@ export function makeJobs(deps: JobsDeps) {
         async () => {
           const today = await current();
           if ("stale" in today) throw new StalePayload(today.stale);
+
           const { payload } = today;
           const ctxEvent: ListenerEvent = {
             id: envelope.id,
@@ -739,6 +764,7 @@ export function makeJobs(deps: JobsDeps) {
       if (replace) return latest.get(replace) === job;
       if (job.kind !== "delivery" || !job.unique) return true;
       if (unique.has(job.unique)) return false;
+
       unique.add(job.unique);
       return true;
     });
@@ -799,6 +825,7 @@ export function makeJobs(deps: JobsDeps) {
     async tick(at = now()) {
       const jobs = due(at);
       if (!jobs.length) return [];
+
       await enqueueAlone(jobs);
       await deliver(jobs);
       return jobs.map((job) => job.cron);
@@ -833,6 +860,7 @@ export function makeJobs(deps: JobsDeps) {
       // out of the store, back to the queue with a fresh set of tries; a hand-off that fails puts it back and throws
       const job = await failedStore.take(id);
       if (!job) return false;
+
       const queued: Job[] = [];
       try {
         await jobsAdapter.deliver([job], runnerInto(queued));
@@ -869,6 +897,7 @@ export function makeJobs(deps: JobsDeps) {
           let scope: object | undefined;
           if (job.kind === "call") scope = job.scope;
           else if (job.kind === "delivery") scope = job.scope ?? job.envelope.scope;
+
           return { id, kind: job.kind, source: infoOf(job).source, scope: scope as never, error, failedAt, job }; // scope is what `store` saved, typed by the caller
         }),
         cursor: page.cursor,

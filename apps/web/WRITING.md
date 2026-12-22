@@ -72,6 +72,7 @@ Diagrams are code (see `docs/reference/diagrams.mdx`). Rules:
 
 ## 5. Code that stays true
 
+- Use `async handler(ctx, input) { ... }` and method bodies for `failed`. Leave a blank line between steps, after multi-line statements and blocks, before a final return that follows other statements, and between top-level definitions.
 - Use `ts twoslash` for an example that compiles on its own. A type error fails the build. Hide the setup with `// ---cut---`. Readers hover names to see types; do not pin types with `^?` (the popup covers the text below it).
 - A fragment that cannot compile alone uses plain `ts`, and stays short.
 - Show real names from `examples/bookings` where possible (bookings, availability, properties).

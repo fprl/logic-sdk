@@ -43,7 +43,7 @@ function mask(text: string) {
   return text.replace(/[^\n]/g, " ");
 }
 
-function proseLines(source: string) {
+function proseLines(file: string, source: string) {
   const lines = source.split(/\r?\n/);
   const frontmatterEnd = /^---\s*$/.test(lines[0])
     ? lines.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.)\s*$/.test(line))
@@ -52,10 +52,16 @@ function proseLines(source: string) {
   let fence = "";
   const prose = lines.map((line, index) => {
     if (index <= frontmatterEnd) return "";
+
     const body = line.replace(/^(?:[ \t]*>[ \t]?)+/, "");
     const marker = body.match(fenceMarker);
     if (fence) {
       if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = "";
+      else if (/\bhandler:\s*(?:async\s+)?\(/.test(body)) {
+        console.error(`${file}:${index + 1}: Use async handler(ctx, input) { ... }`);
+        process.exitCode = 1;
+      }
+
       return "";
     }
 
@@ -66,6 +72,7 @@ function proseLines(source: string) {
     }
 
     if (/\{\/\* lint-ignore \*\/\}[ \t]*$/.test(body) || /^\s*:::[\w-]*/.test(body)) return "";
+
     return body;
   });
 
@@ -96,6 +103,7 @@ function lint(file: string, lines: string[]) {
     for (const end of text.matchAll(/[.!?]+(?=\s|["'’”)\]*_]|$)|$/g)) {
       const words = [...text.slice(start, end.index).matchAll(/[\p{L}\p{N}]+(?:[-'’][\p{L}\p{N}]+)*/gu)];
       if (words.length > 25) report(start + words[0].index, `Sentence has ${words.length} words (max 25)`);
+
       start = end.index + end[0].length;
     }
   }
@@ -111,6 +119,7 @@ function lint(file: string, lines: string[]) {
     // A new list item also ends the preceding list lead, which may end in a colon.
     if (!line.trim() || skipLength || marker) {
       if (paragraph) check(paragraph, start);
+
       paragraph = "";
     }
 
@@ -121,6 +130,7 @@ function lint(file: string, lines: string[]) {
     }
 
     if (!paragraph) start = index;
+
     paragraph += `${marker ? line.slice(marker[0].length) : line}\n`;
   }
 
@@ -129,5 +139,6 @@ function lint(file: string, lines: string[]) {
 
 for (const path of [...new Bun.Glob("**/*.mdx").scanSync({ cwd: docs })].sort()) {
   const file = join(docs, path);
-  lint(relative(root, file), proseLines(await Bun.file(file).text()));
+  const name = relative(root, file);
+  lint(name, proseLines(name, await Bun.file(file).text()));
 }

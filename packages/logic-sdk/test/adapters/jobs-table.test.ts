@@ -260,6 +260,7 @@ test("ctx.schedule replace: due now, it takes over the waiting row and runs once
     handler: (ctx, { delay, twice }) =>
       ctx.db.transaction(async (tx) => {
         if (twice) await ctx.schedule(remind, { bookingId: "b1" }, { delay: delay + 60_000, replace: true, db: tx });
+
         await ctx.schedule(remind, { bookingId: "b1" }, { delay, replace: true, db: tx });
       }),
   });

@@ -23,12 +23,14 @@ export async function setup() {
   const url = process.env.DATABASE_URL;
   if (url) {
     const db = postgresJs({ client: postgres(url, { onnotice: () => {} }) });
+
     return { db, registry: makeRegistry(db, { mailer: memoryMailer(), payments: memoryPayments() }) };
   }
 
   const pg = new PGlite({ extensions: { btree_gist } });
   await pg.exec(migration);
   const db = pglite({ client: pg });
+
   return { db, registry: makeRegistry(db, { mailer: memoryMailer(), payments: memoryPayments() }) };
 }
 

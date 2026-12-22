@@ -100,7 +100,9 @@ import { priceStay } from "./src/logic/pricing";
 import { registry } from "./src/logic/registry";
 
 const caller = registry.as({ currency: "EUR" });
+
 const price = await caller.run(priceStay, { nights: 3 });
+
 console.log(JSON.stringify(price));
 ```
 
@@ -144,6 +146,7 @@ import { registry } from "./src/logic/registry";
 import { priceStay } from "./src/logic/pricing";
 
 const t = createTestRegistry(registry);
+
 beforeEach(() => t.begin());
 afterEach(() => t.rollback());
 

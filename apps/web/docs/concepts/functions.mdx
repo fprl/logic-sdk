@@ -20,9 +20,13 @@ const properties = { get };
 // ---cut---
 /** Price a stay at the property's nightly rate. */
 export const priceStay = fn({
-  input: z.object({ propertyId: z.uuid(), nights: z.number().int().positive() }),
+  input: z.object({
+    propertyId: z.uuid(),
+    nights: z.number().int().positive(),
+  }),
   async handler(ctx, { propertyId, nights }) {
     const property = await ctx.run(properties.get, { propertyId });
+
     return { total: nights * property.nightlyRate };
   },
 });
@@ -34,18 +38,18 @@ Each function uses the same context type. Listeners and crons also use this cont
 
 {/* source: packages/logic-sdk/src/core/types.ts (Ctx) */}
 
-| Member | Purpose |
-|---|---|
-| `scope` | Who runs and where |
-| `config`, `services` | Settings and clients from the registry |
-| `db` | The registry's database or the transaction passed by the caller |
-| `error` | Create an expected error to throw |
-| `now()` | Read the clock that tests can set |
-| `signal` | Abort signal to pass to external operations |
-| `stepId` | Idempotency key in a workflow step |
-| `run` | Run another function |
-| `emit`, `schedule` | Emit an event or schedule a call |
-| `start`, `resume`, `cancel` | Control a workflow run |
+| Member                      | Purpose                                                         |
+| --------------------------- | --------------------------------------------------------------- |
+| `scope`                     | Who runs and where                                              |
+| `config`, `services`        | Settings and clients from the registry                          |
+| `db`                        | The registry's database or the transaction passed by the caller |
+| `error`                     | Create an expected error to throw                               |
+| `now()`                     | Read the clock that tests can set                               |
+| `signal`                    | Abort signal to pass to external operations                     |
+| `stepId`                    | Idempotency key in a workflow step                              |
+| `run`                       | Run another function                                            |
+| `emit`, `schedule`          | Emit an event or schedule a call                                |
+| `start`, `resume`, `cancel` | Control a workflow run                                          |
 
 See [context members](/docs/reference/api#context-members) for signatures.
 
@@ -73,15 +77,25 @@ import type { DrizzlePgDatabase } from "logic-sdk/drizzle/pg";
 import { and, eq } from "drizzle-orm";
 import { pgTable, text } from "drizzle-orm/pg-core";
 type Scope = { accountId: string };
-const bookings = pgTable("bookings", { id: text().primaryKey(), accountId: text().notNull() });
+const bookings = pgTable("bookings", {
+  id: text().primaryKey(),
+  accountId: text().notNull(),
+});
 // ---cut---
 type Config = { scope: Scope; db: DrizzlePgDatabase };
+
 export const { fn } = init<Config>();
 
-async function lockBooking(db: Config["db"], { accountId, bookingId }: { accountId: string; bookingId: string }) {
-  const [booking] = await db.select().from(bookings)
+async function lockBooking(
+  db: Config["db"],
+  { accountId, bookingId }: { accountId: string; bookingId: string },
+) {
+  const [booking] = await db
+    .select()
+    .from(bookings)
     .where(and(eq(bookings.accountId, accountId), eq(bookings.id, bookingId)))
     .for("update");
+
   return booking;
 }
 ```
