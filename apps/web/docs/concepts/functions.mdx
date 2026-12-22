@@ -3,7 +3,7 @@ title: Functions
 description: Define typed functions that run from a caller or another function.
 ---
 
-Define every function with `fn`. Its `handler` receives `ctx` and the parsed input.
+Define every function with `fn`. Its `handler` receives `ctx` and the parsed input. `authorize`, `input` and `output` are optional.
 
 <Diagram caption="A call checks the policy, then the input, before the handler runs.">
   <Flow>
@@ -17,27 +17,37 @@ Define every function with `fn`. Its `handler` receives `ctx` and the parsed inp
 
 ```ts twoslash
 import { init } from "logic-sdk";
+import type { DrizzlePgDatabase } from "logic-sdk/drizzle/pg";
+import { and, asc, eq, gte } from "drizzle-orm";
+import { pgTable, timestamp, uuid } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-const { fn } = init<{ scope: { accountId: string } }>();
-const get = fn({
-  input: z.object({ propertyId: z.uuid() }),
-  async handler() {
-    return { nightlyRate: 120 };
-  },
+type Scope = { accountId: string; role: "guest" | "staff" };
+const { fn } = init<{ scope: Scope; db: DrizzlePgDatabase }>();
+const staff = (scope: Scope) => scope.role === "staff";
+const bookings = pgTable("bookings", {
+  id: uuid().primaryKey(),
+  accountId: uuid().notNull(),
+  propertyId: uuid().notNull(),
+  checkIn: timestamp().notNull(),
 });
-const properties = { get };
 // ---cut---
-/** Price a stay at the property's nightly rate. */
-export const priceStay = fn({
-  input: z.object({
-    propertyId: z.uuid(),
-    nights: z.number().int().positive(),
-  }),
-  async handler(ctx, { propertyId, nights }) {
-    const property = await ctx.run(properties.get, { propertyId });
-
-    return { total: nights * property.nightlyRate };
+/** List a property's upcoming stays, the next one first. */
+export const upcoming = fn({
+  input: z.object({ propertyId: z.uuid() }),
+  authorize: staff,
+  async handler(ctx, { propertyId }) {
+    return ctx.db
+      .select()
+      .from(bookings)
+      .where(
+        and(
+          eq(bookings.accountId, ctx.scope.accountId),
+          eq(bookings.propertyId, propertyId),
+          gte(bookings.checkIn, ctx.now()),
+        ),
+      )
+      .orderBy(asc(bookings.checkIn));
   },
 });
 ```
