@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, sql } from "drizzle-orm";
+import { and, eq, gte, sql } from "drizzle-orm";
 import { createSelectSchema } from "drizzle-orm/zod";
 import { z } from "zod";
 
@@ -24,7 +24,7 @@ export const list = fn({
   authorize: anyone,
   output: z.array(Product),
   async handler(ctx) {
-    return ctx.db.select().from(products).orderBy(asc(products.name));
+    return ctx.db.query.products.findMany({ orderBy: { name: "asc" } });
   },
 });
 
@@ -56,7 +56,7 @@ export const reserve = fn({
           .returning();
 
         if (!product) {
-          const [known] = await tx.select().from(products).where(eq(products.sku, sku));
+          const known = await tx.query.products.findFirst({ where: { sku } });
           throw known ? ctx.error(outOfStock, { sku }) : ctx.error(unknownProduct, { sku });
         }
 

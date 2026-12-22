@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { createSelectSchema } from "drizzle-orm/zod";
 import { z } from "zod";
 
@@ -82,11 +82,10 @@ export const mine = fn({
   authorize: signedIn,
   output: z.array(Order.extend({ can: z.object({ cancel: z.boolean() }) })),
   async handler(ctx) {
-    const rows = await ctx.db
-      .select()
-      .from(orders)
-      .where(eq(orders.customerId, ctx.scope.user.id))
-      .orderBy(desc(orders.createdAt));
+    const rows = await ctx.db.query.orders.findMany({
+      where: { customerId: ctx.scope.user.id },
+      orderBy: { createdAt: "desc" },
+    });
 
     // The same rule cancel checks, so the UI shows the button only when it would work
     return rows.map((order) => ({ ...order, can: { cancel: canCancel(ctx.scope.user, order) } }));
@@ -98,9 +97,7 @@ export const toShip = fn({
   authorize: staffOrSystem,
   output: z.number(),
   async handler(ctx) {
-    const rows = await ctx.db.select({ id: orders.id }).from(orders).where(eq(orders.status, "placed"));
-
-    return rows.length;
+    return ctx.db.$count(orders, eq(orders.status, "placed"));
   },
 });
 

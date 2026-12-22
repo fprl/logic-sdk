@@ -1,4 +1,4 @@
-import { and, eq, gt, lt, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { createSelectSchema } from "drizzle-orm/zod";
 import { z } from "zod";
 
@@ -19,10 +19,9 @@ export const datesUnavailable = error({
 type NewHold = typeof holds.$inferInsert;
 
 async function overlapping(db: Db, { propertyId, from, to }: Pick<NewHold, "propertyId" | "from" | "to">) {
-  return db
-    .select()
-    .from(holds)
-    .where(and(eq(holds.propertyId, propertyId), lt(holds.from, to), gt(holds.to, from)));
+  return db.query.holds.findMany({
+    where: { propertyId, from: { lt: to }, to: { gt: from } },
+  });
 }
 
 /** The one way dates get held: `hold` (other modules) and `block` (owners) both go through here. */

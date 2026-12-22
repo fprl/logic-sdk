@@ -7,6 +7,7 @@ import { createTestRegistry } from "logic-sdk/testing";
 import postgres from "postgres";
 import { afterEach, beforeEach } from "vitest";
 
+import { relations } from "../src/db/relations";
 import type { Role, Scope } from "../src/logic/policies";
 import { makeRegistry } from "../src/logic/registry";
 import { memoryMailer, memoryPayments } from "../src/logic/services";
@@ -20,13 +21,13 @@ import { memoryMailer, memoryPayments } from "../src/logic/services";
 export async function setup() {
   const url = process.env.DATABASE_URL;
   if (url) {
-    const db = postgresJs({ client: postgres(url, { onnotice: () => {} }) });
+    const db = postgresJs({ client: postgres(url, { onnotice: () => {} }), relations });
 
     return { db, registry: makeRegistry(db, { mailer: memoryMailer(), payments: memoryPayments() }) };
   }
 
   const pg = new PGlite({ extensions: { btree_gist } });
-  const db = pglite({ client: pg });
+  const db = pglite({ client: pg, relations });
   await migrate(db, { migrationsFolder: "src/db/migrations" });
 
   return { db, registry: makeRegistry(db, { mailer: memoryMailer(), payments: memoryPayments() }) };
