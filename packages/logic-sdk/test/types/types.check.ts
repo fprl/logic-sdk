@@ -847,6 +847,7 @@ const stepAction = fn({
   async handler(ctx) {
     const key: string | undefined = ctx.stepId;
     if (key === undefined) return "ordinary";
+
     return key;
   },
 });
@@ -892,6 +893,7 @@ const approval = workflow({
     // @ts-expect-error workflow runs cannot be AI tools' callers
     toAITool(ctx, stepAction);
     if (!decision.approved) throw ctx.error(refused);
+
     return String(count);
   },
 });

@@ -13,18 +13,19 @@ description: Look up registry options, definers, callers, and context members.
 import { init } from "logic-sdk";
 type Config = { scope: { actor: string | null } };
 // ---cut---
-const { fn, event, listener, cron, workflow, error, createRegistry } = init<Config>();
+const { fn, event, listener, cron, workflow, error, createRegistry } =
+  init<Config>();
 ```
 
 {/* source: packages/logic-sdk/src/core/types.ts (Config) */}
 
-| Field | Type |
-|---|---|
-| `scope` | Required. App-defined scope. |
-| `db` | Your ORM's database type, which must also accept its transactions. |
-| `services` | Dependencies for functions, listeners, and crons. |
-| `config` | Plain settings for every `ctx`. |
-| `meta` | Metadata shape for functions, listeners, and crons. |
+| Field      | Type                                                               |
+| ---------- | ------------------------------------------------------------------ |
+| `scope`    | Required. App-defined scope.                                       |
+| `db`       | Your ORM's database type, which must also accept its transactions. |
+| `services` | Dependencies for functions, listeners, and crons.                  |
+| `config`   | Plain settings for every `ctx`.                                    |
+| `meta`     | Metadata shape for functions, listeners, and crons.                |
 
 ## `createRegistry`
 
@@ -32,19 +33,31 @@ Use the same `init` for the registry and its definitions.
 
 If `init` declares `db`, supply `database`. Supply `services` and `config` if their types require fields. Module keys prefix IDs.
 
-<AutoTypeTable path="../../packages/logic-sdk/src/core/types.ts" name="RegistryOptions" />
+<AutoTypeTable
+  path="../../packages/logic-sdk/src/core/types.ts"
+  name="RegistryOptions"
+/>
 
 By default, `wrap` runs `next()`, `onError` logs to `console.error`, and `now` reads the clock. Delivery starts when a call that did not receive a database ends. See the [delivery rules](/docs/concepts/jobs#delivery).
 
 ### Database options
 
-<AutoTypeTable path="../../packages/logic-sdk/src/core/types.ts" name="DatabaseOptions" />
+<AutoTypeTable
+  path="../../packages/logic-sdk/src/core/types.ts"
+  name="DatabaseOptions"
+/>
 
 ### Job options
 
-<AutoTypeTable path="../../packages/logic-sdk/src/core/types.ts" name="JobsOptions" />
+<AutoTypeTable
+  path="../../packages/logic-sdk/src/core/types.ts"
+  name="JobsOptions"
+/>
 
-<AutoTypeTable path="../../packages/logic-sdk/src/core/types.ts" name="JobScope" />
+<AutoTypeTable
+  path="../../packages/logic-sdk/src/core/types.ts"
+  name="JobScope"
+/>
 
 See [when `load` is required](/docs/concepts/jobs#scope).
 
@@ -52,22 +65,25 @@ See [when `load` is required](/docs/concepts/jobs#scope).
 
 {/* source: packages/logic-sdk/src/core/types.ts (Registry, Caller, RunArgs) */}
 
-| Member | Result |
-|---|---|
-| `registry.as(scope)` | A caller bound to the scope. |
-| `registry.definitions` | Registered definitions and their IDs. |
-| `registry.idOf(definition)` | Registered ID. Throws for unregistered definitions. |
-| `registry.jobs` | [Job operations](/docs/concepts/jobs#operations). |
-| `registry.workflows` | [Workflow operations](#workflow-operations). |
-| `caller.scope` | Bound scope. |
-| `caller.run(fn, input?, options?)` | Output or a thrown error. |
+| Member                             | Result                                                                              |
+| ---------------------------------- | ----------------------------------------------------------------------------------- |
+| `registry.as(scope)`               | A caller bound to the scope.                                                        |
+| `registry.definitions`             | Registered definitions and their IDs.                                               |
+| `registry.idOf(definition)`        | Registered ID. Throws for unregistered definitions.                                 |
+| `registry.jobs`                    | [Job operations](/docs/concepts/jobs#operations).                                   |
+| `registry.workflows`               | [Workflow operations](#workflow-operations).                                        |
+| `caller.scope`                     | Bound scope.                                                                        |
+| `caller.run(fn, input?, options?)` | Output or a thrown error.                                                           |
 | `caller.try(fn, input?, options?)` | `{ ok: true, value }` or `{ ok: false, error }`. Unexpected exceptions still throw. |
 
 Omit input only if its type permits `undefined`.
 
 ### Call options
 
-<AutoTypeTable path="../../packages/logic-sdk/src/core/types.ts" name="RunOptions" />
+<AutoTypeTable
+  path="../../packages/logic-sdk/src/core/types.ts"
+  name="RunOptions"
+/>
 
 ## Context members
 
@@ -75,20 +91,20 @@ A function, listener, and cron share the same `Ctx<Config>` members. Listeners a
 
 {/* source: packages/logic-sdk/src/core/types.ts (Ctx, ListenerCtx, CronCtx, DbOptions) */}
 
-| Member | Result |
-|---|---|
-| `scope`, `config` | The caller's scope and the app's plain settings. |
-| `error`, `now()` | Raise app errors and get the current time. |
-| `db` | The database or transaction as `Config["db"]` when declared. |
-| `services` | The app's clients and other dependencies. |
-| `signal` | The caller's abort signal, the listener's timeout signal, or the workflow turn's signal. |
-| `stepId` | The provider idempotency key in a workflow step. Otherwise `undefined`. |
-| `run(fn, input?, options?)` | Runs a function. Options accept `scope`, `signal`, and `db`. |
-| `emit(event, payload, { db }?)` | Queues an event. Resolves to `{ id, name, payload, occurredAt }`. |
-| `schedule(fn, input, options)` | Queues a scheduled call. Options include `db`. Resolves to `void`. |
-| `start`, `resume`, `cancel` | [Workflow operations](#workflow-operations). |
-| `event` (listener only) | `id`, `name`, parsed `payload`, `occurredAt`, and `attempt`. |
-| `cron` (cron only) | `id`, `scheduledAt`, and `attempt`. |
+| Member                          | Result                                                                                   |
+| ------------------------------- | ---------------------------------------------------------------------------------------- |
+| `scope`, `config`               | The caller's scope and the app's plain settings.                                         |
+| `error`, `now()`                | Raise app errors and get the current time.                                               |
+| `db`                            | The database or transaction as `Config["db"]` when declared.                             |
+| `services`                      | The app's clients and other dependencies.                                                |
+| `signal`                        | The caller's abort signal, the listener's timeout signal, or the workflow turn's signal. |
+| `stepId`                        | The provider idempotency key in a workflow step. Otherwise `undefined`.                  |
+| `run(fn, input?, options?)`     | Runs a function. Options accept `scope`, `signal`, and `db`.                             |
+| `emit(event, payload, { db }?)` | Queues an event. Resolves to `{ id, name, payload, occurredAt }`.                        |
+| `schedule(fn, input, options)`  | Queues a scheduled call. Options include `db`. Resolves to `void`.                       |
+| `start`, `resume`, `cancel`     | [Workflow operations](#workflow-operations).                                             |
+| `event` (listener only)         | `id`, `name`, parsed `payload`, `occurredAt`, and `attempt`.                             |
+| `cron` (cron only)              | `id`, `scheduledAt`, and `attempt`.                                                      |
 
 Await all six methods that accept `db`. Pass `{ db: tx }` to each method inside a transaction. `caller.run` and `caller.try` start outside a transaction and take no `db` option.
 
@@ -100,69 +116,69 @@ Each definer's `id` accepts ASCII letters, digits, `_`, and `-`. It defaults to 
 
 {/* source: packages/logic-sdk/src/core/types.ts (Def) */}
 
-| Field | Value |
-|---|---|
-| `handler` | Required. Async `(ctx, input)`. |
-| `input` | Input schema. Omit for a function without input. |
-| `output` | Output schema. Omit to return the handler's value unchanged. |
+| Field       | Value                                                                                                                 |
+| ----------- | --------------------------------------------------------------------------------------------------------------------- |
+| `handler`   | Required. Async `(ctx, input)`.                                                                                       |
+| `input`     | Input schema. Omit for a function without input.                                                                      |
+| `output`    | Output schema. Omit to return the handler's value unchanged.                                                          |
 | `authorize` | Sync policy. A type guard narrows `ctx.scope`. [Publish only with a policy](/docs/concepts/authorization#publishing). |
-| `meta` | Metadata typed by `init`. |
+| `meta`      | Metadata typed by `init`.                                                                                             |
 
 ### `event` and `error`
 
 {/* source: packages/logic-sdk/src/core/registry.ts (init) */}
 
-| Definer | Field | Value |
-|---|---|---|
-| `event` | `payload` | Required schema. |
-| `error` | `kind` | Any kind except `invalid`. Defaults to `rejected`. |
-| `error` | `details` | Sync schema. The error carries the parsed details. |
+| Definer | Field     | Value                                                                          |
+| ------- | --------- | ------------------------------------------------------------------------------ |
+| `event` | `payload` | Required schema.                                                               |
+| `error` | `kind`    | Any kind except `invalid`. Defaults to `rejected`.                             |
+| `error` | `details` | Sync schema. The error carries the parsed details.                             |
 | `error` | `message` | String with optional `$field` or function of parsed details. Defaults by kind. |
-| `error` | `meta` | Error metadata. |
+| `error` | `meta`    | Error metadata.                                                                |
 
 ### `listener` and `cron`
 
 {/* source: packages/logic-sdk/src/core/registry.ts (init, CronDef) */}
 
-| Definer | Field | Value |
-|---|---|---|
-| Both | `handler` | Required. Async `(ctx, payload)` or, for a cron, `(ctx)`. |
-| Both | `attempts` | Total attempts. Default 1. |
-| Both | `queue` | Declared queue. Default `default`. |
-| Both | `meta` | Metadata typed by `init`. |
-| Both | `retry` | Sync predicate for application errors. Default `conflict`. |
-| Both | `failed` | Async `(ctx, payload, error)` or, for a cron, `(ctx, error)`. |
-| Listener | `event` | Required. Returns the event definition. |
-| Listener | `when` | Sync payload filter. Default accepts all. |
-| Listener | `scope` | Sync function of parsed payload. Default emitter scope. |
-| Listener | `delay` | Milliseconds before the first attempt. Default 0. |
-| Listener | `key` | Value for ordered delivery. Exclusive with `unique`. |
-| Listener | `unique` | Value for dropping later jobs while one waits. |
-| Listener | `timeout` | Milliseconds per attempt. Aborts `ctx.signal`. |
-| Cron | `schedule` | Required five-field schedule. |
-| Cron | `timezone` | IANA time zone. Default UTC. |
-| Cron | `scope` | Required whole scope. |
+| Definer  | Field      | Value                                                         |
+| -------- | ---------- | ------------------------------------------------------------- |
+| Both     | `handler`  | Required. Async `(ctx, payload)` or, for a cron, `(ctx)`.     |
+| Both     | `attempts` | Total attempts. Default 1.                                    |
+| Both     | `queue`    | Declared queue. Default `default`.                            |
+| Both     | `meta`     | Metadata typed by `init`.                                     |
+| Both     | `retry`    | Sync predicate for application errors. Default `conflict`.    |
+| Both     | `failed`   | Async `(ctx, payload, error)` or, for a cron, `(ctx, error)`. |
+| Listener | `event`    | Required. Returns the event definition.                       |
+| Listener | `when`     | Sync payload filter. Default accepts all.                     |
+| Listener | `scope`    | Sync function of parsed payload. Default emitter scope.       |
+| Listener | `delay`    | Milliseconds before the first attempt. Default 0.             |
+| Listener | `key`      | Value for ordered delivery. Exclusive with `unique`.          |
+| Listener | `unique`   | Value for dropping later jobs while one waits.                |
+| Listener | `timeout`  | Milliseconds per attempt. Aborts `ctx.signal`.                |
+| Cron     | `schedule` | Required five-field schedule.                                 |
+| Cron     | `timezone` | IANA time zone. Default UTC.                                  |
+| Cron     | `scope`    | Required whole scope.                                         |
 
 ### `workflow`
 
-| Field | Value |
-|---|---|
-| `id` | Stable local ID. The default is the export name. |
-| `input` | Optional schema for start input. |
-| `output` | Optional schema for the handler's result. |
-| `waits` | Map of wait names to schemas that parse plain objects. |
+| Field     | Value                                                                    |
+| --------- | ------------------------------------------------------------------------ |
+| `id`      | Stable local ID. The default is the export name.                         |
+| `input`   | Optional schema for start input.                                         |
+| `output`  | Optional schema for the handler's result.                                |
+| `waits`   | Map of wait names to schemas that parse plain objects.                   |
 | `handler` | Required async function. It receives `WorkflowCtx` and the parsed input. |
 
 Workflow inputs, scope, step results, and outputs use plain data. Use JSON values and plain objects. A function with no result can return `undefined`.
 
 ### Workflow context
 
-| Call | Result |
-|---|---|
-| `ctx.step(fn, input?, { attempts?, step?, unstableInput? }?)` | Runs a registered function step. Replay uses its recorded result or error. |
-| `ctx.sleep({ delay, step? })` | Waits for a duration in milliseconds. |
-| `ctx.sleep({ at, step? })` | Waits until a `Date`. |
-| `ctx.wait(name, { timeout?, step? }?)` | Returns the named wait's parsed value. A timed wait can return `null` on expiry. |
+| Call                                                          | Result                                                                           |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `ctx.step(fn, input?, { attempts?, step?, unstableInput? }?)` | Runs a registered function step. Replay uses its recorded result or error.       |
+| `ctx.sleep({ delay, step? })`                                 | Waits for a duration in milliseconds.                                            |
+| `ctx.sleep({ at, step? })`                                    | Waits until a `Date`.                                                            |
+| `ctx.wait(name, { timeout?, step? }?)`                        | Returns the named wait's parsed value. A timed wait can return `null` on expiry. |
 
 `ctx.workflow` has `runId`, `name`, and `createdAt`. Use `ctx.error` to raise an app error. The workflow context has no `db`.
 
@@ -177,15 +193,15 @@ A step function gets `ctx.stepId` for provider idempotency. Other calls get `und
 
 The first three operations use a database from their options or from the caller that passed it. Otherwise each opens its own transaction.
 
-| Call | Result |
-|---|---|
-| `ctx.start(workflow, input?, { runId?, scope?, db? }?)` | Returns `{ runId, existing }`. Omit `runId` for a UUID. |
+| Call                                                    | Result                                                                                                             |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `ctx.start(workflow, input?, { runId?, scope?, db? }?)` | Returns `{ runId, existing }`. Omit `runId` for a UUID.                                                            |
 | `ctx.resume(workflow, runId, { wait, value }, { db }?)` | Returns `"resumed"`, `"kept"`, `"finished"`, or `"missing"`. The selected wait schema defines the type of `value`. |
-| `ctx.cancel(workflow, runId, { db }?)` | Returns `true` if the run changed to cancelled. |
-| `registry.workflows.get(workflow \| id, runId)` | Returns a `WorkflowRun<I, O>` or `null`. With an ID, `I` and `O` are `unknown`. |
-| `registry.workflows.retry(workflow, runId)` | Returns `true` if the run failed and the SDK queued it for retry. |
-| `registry.workflows.cancel(workflow \| id, runId)` | Cancels a run with the same rules as `ctx.cancel`. |
-| `registry.workflows.prune({ before })` | Deletes done and cancelled runs that finished before the `Date`. Returns the count. |
+| `ctx.cancel(workflow, runId, { db }?)`                  | Returns `true` if the run changed to cancelled.                                                                    |
+| `registry.workflows.get(workflow \| id, runId)`         | Returns a `WorkflowRun<I, O>` or `null`. With an ID, `I` and `O` are `unknown`.                                    |
+| `registry.workflows.retry(workflow, runId)`             | Returns `true` if the run failed and the SDK queued it for retry.                                                  |
+| `registry.workflows.cancel(workflow \| id, runId)`      | Cancels a run with the same rules as `ctx.cancel`.                                                                 |
+| `registry.workflows.prune({ before })`                  | Deletes done and cancelled runs that finished before the `Date`. Returns the count.                                |
 
 Use a SQL database adapter and a jobs adapter with the workflows capability for `get`, `retry` and `cancel`.
 
@@ -199,13 +215,13 @@ Test `run.status` before you read state fields. Done runs expose `output`. Faile
 
 {/* source: packages/logic-sdk/src/core/types.ts */}
 
-| Type | Result |
-|---|---|
-| `Input<typeof fn>` | Input for a function, workflow, or schema before validation. |
-| `Output<typeof fn>` | Output for a function, workflow, or schema. |
-| `AppErrorOf<typeof registry>` | Error union typed by code. |
-| `CallerOf<typeof registry>` | Caller with the registry's scope and errors. |
-| `EventOf<typeof registry>` | Union of `{ name, payload }` with unparsed payload types. |
+| Type                          | Result                                                       |
+| ----------------------------- | ------------------------------------------------------------ |
+| `Input<typeof fn>`            | Input for a function, workflow, or schema before validation. |
+| `Output<typeof fn>`           | Output for a function, workflow, or schema.                  |
+| `AppErrorOf<typeof registry>` | Error union typed by code.                                   |
+| `CallerOf<typeof registry>`   | Caller with the registry's scope and errors.                 |
+| `EventOf<typeof registry>`    | Union of `{ name, payload }` with unparsed payload types.    |
 
 ## See also
 

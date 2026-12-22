@@ -17,7 +17,11 @@ import { cloudflareQueue } from "logic-sdk/cloudflare";
 import postgres from "postgres";
 
 function makeRegistry(env: Env, ctx: ExecutionContext) {
-  const client = postgres(env.HYPERDRIVE.connectionString, { max: 5, fetch_types: false });
+  const client = postgres(env.HYPERDRIVE.connectionString, {
+    max: 5,
+    fetch_types: false,
+  });
+
   return createRegistry({
     modules,
     database: { adapter: drizzleAdapter(drizzle({ client })) },
@@ -63,9 +67,9 @@ In `app.fetch`, build the registry per request with `makeRegistry(env, ctx)` too
 {
   "queues": {
     "producers": [{ "binding": "JOBS", "queue": "jobs" }],
-    "consumers": [{ "queue": "jobs", "max_batch_size": 1 }]
+    "consumers": [{ "queue": "jobs", "max_batch_size": 1 }],
   },
-  "triggers": { "crons": ["* * * * *"] }
+  "triggers": { "crons": ["* * * * *"] },
 }
 ```
 

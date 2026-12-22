@@ -7,7 +7,12 @@ A transaction groups writes into one commit. A function that writes opens a tran
 
 <Diagram caption="With a jobs table, the writes and jobs share one outcome.">
   <Fan>
-    <Node slot="from" title="Transaction" subtitle="Open with ctx.db.transaction" tone="accent">
+    <Node
+      slot="from"
+      title="Transaction"
+      subtitle="Open with ctx.db.transaction"
+      tone="accent"
+    >
       <Check>Write through tx</Check>
       <Check>Run with db: tx</Check>
       <Check>Emit with db: tx</Check>
@@ -26,32 +31,46 @@ import { pgTable, text } from "drizzle-orm/pg-core";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
-const { fn, event } = init<{ scope: { accountId: string }; db: DrizzlePgDatabase }>();
+const { fn, event } = init<{
+  scope: { accountId: string };
+  db: DrizzlePgDatabase;
+}>();
 const bookings = pgTable("bookings", {
   id: text().primaryKey(),
   accountId: text().notNull(),
   status: text().notNull(),
 });
 const availability = {
-  release: fn({ input: z.object({ sourceId: z.string() }), async handler() {} }),
+  release: fn({
+    input: z.object({ sourceId: z.string() }),
+    async handler() {},
+  }),
 };
 const cancelled = event({ payload: z.object({ bookingId: z.string() }) });
 // ---cut---
 export const cancel = fn({
   input: z.object({ bookingId: z.string() }),
-  handler: (ctx, { bookingId }) => ctx.db.transaction(async (tx) => {
-    const where = and(
-      eq(bookings.id, bookingId),
-      eq(bookings.accountId, ctx.scope.accountId),
-    );
-    const [booking] = await tx.select().from(bookings).where(where).for("update");
-    if (!booking) throw ctx.error.notFound();
-    if (booking.status === "cancelled") return;
+  async handler(ctx, { bookingId }) {
+    return ctx.db.transaction(async (tx) => {
+      const where = and(
+        eq(bookings.id, bookingId),
+        eq(bookings.accountId, ctx.scope.accountId),
+      );
 
-    await ctx.run(availability.release, { sourceId: booking.id }, { db: tx });
-    await tx.update(bookings).set({ status: "cancelled" }).where(where);
-    await ctx.emit(cancelled, { bookingId }, { db: tx });
-  }),
+      const [booking] = await tx
+        .select()
+        .from(bookings)
+        .where(where)
+        .for("update");
+
+      if (!booking) throw ctx.error.notFound();
+      if (booking.status === "cancelled") return;
+
+      await ctx.run(availability.release, { sourceId: booking.id }, { db: tx });
+      await tx.update(bookings).set({ status: "cancelled" }).where(where);
+      await ctx.emit(cancelled, { bookingId }, { db: tx });
+    });
+  },
 });
 ```
 
@@ -64,7 +83,8 @@ With `{ db: tx }`, the next function gets `tx` as its `ctx.db`. Its nested calls
 <Callout type="warning">
   If you forget `{ db: tx }` on Postgres, a nested write commits on its own and an event goes out on its own. If the outer transaction rolls back, both stay. The SDK cannot detect this.
 
-  On PGlite, the nested write can hang because both calls use one connection. On SQLite, a nested write that opens another transaction waits five seconds and fails.
+On PGlite, the nested write can hang because both calls use one connection. On SQLite, a nested write that opens another transaction waits five seconds and fails.
+
 </Callout>
 
 ## Read before you write

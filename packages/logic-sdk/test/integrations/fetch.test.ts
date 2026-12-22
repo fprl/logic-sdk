@@ -16,6 +16,7 @@ const take = fn({
   authorize: signedIn,
   async handler(ctx, { what }) {
     if (what === "taken") throw ctx.error(taken);
+
     return what;
   },
 });
@@ -26,6 +27,7 @@ const registry = createRegistry({ modules: { x: { take, taken } }, database: { a
 async function route(request: Request) {
   try {
     if (request.headers.get("x-session") === "expired") throw unauthenticated();
+
     return Response.json(
       await registry.as({ actor: request.headers.get("x-user") || null }).run(take, await request.json()),
     );

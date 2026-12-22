@@ -22,6 +22,7 @@ export const priceStay = fn({
     const p = await ctx.run(properties.get, { propertyId });
     const nights = nightsBetween(from, to);
     if (nights < p.minNights) throw ctx.error(minNights, { minNights: p.minNights, nights });
+
     return { nights, nightly: p.nightlyRate, cleaning: p.cleaningFee, total: nights * p.nightlyRate + p.cleaningFee };
   },
 });

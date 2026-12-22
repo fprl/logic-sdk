@@ -37,7 +37,10 @@ import { init } from "logic-sdk";
 import type { DrizzlePgDatabase } from "logic-sdk/drizzle/pg";
 
 type Config = { scope: Scope; db: DrizzlePgDatabase; services: Services };
-export const { fn, event, listener, cron, workflow, error, createRegistry } = init<Config>();
+
+export const { fn, event, listener, cron, workflow, error, createRegistry } =
+  init<Config>();
+
 export type Db = Config["db"];
 ```
 
@@ -52,15 +55,23 @@ An app on several hosts uses `modules.ts` (`export const modules = { bookings, .
 ```ts
 // src/logic/bookings/store.ts
 type BookingKey = { accountId: string; bookingId: string };
-export async function lockBooking(db: Db, { accountId, bookingId }: BookingKey) {
-  const [b] = await db.select().from(bookings)
+
+export async function lockBooking(
+  db: Db,
+  { accountId, bookingId }: BookingKey,
+) {
+  const [b] = await db
+    .select()
+    .from(bookings)
     .where(and(eq(bookings.accountId, accountId), eq(bookings.id, bookingId)))
     .for("update");
+
   return b;
 }
 
 export const canCancel = (actor: Actor, b: BookingRow) =>
-  actor.role === "agent" || actor.role === "admin" ||
+  actor.role === "agent" ||
+  actor.role === "admin" ||
   (actor.role === "owner" && b.status === "pending");
 
 // src/logic/bookings/bookings.ts
@@ -71,18 +82,27 @@ export const cancel = fn({
   input: z.object({ bookingId: z.uuid() }),
   output: Booking, // what callers may see: unknown fields stripped
   authorize: staff, // who may call it, on every call; narrows ctx.scope
-  handler: (ctx, input) => ctx.db.transaction(async (tx) => {
-    const key = { accountId: ctx.scope.accountId, bookingId: input.bookingId };
-    const b = await lockBooking(tx, key);
-    if (!b) throw ctx.error.notFound();
-    if (!canCancel(ctx.scope.actor, b)) throw ctx.error.deny();
-    if (b.status === "cancelled") throw ctx.error(alreadyCancelled);
-    await ctx.cancel(awaitPayment, b.id, { db: tx });
-    await ctx.run(availability.release, { sourceId: b.id }, { db: tx });
-    const updated = await setStatus(tx, { ...key, status: "cancelled" });
-    await ctx.emit(cancelled, { bookingId: b.id }, { db: tx });
-    return updated;
-  }),
+  async handler(ctx, input) {
+    return ctx.db.transaction(async (tx) => {
+      const key = {
+        accountId: ctx.scope.accountId,
+        bookingId: input.bookingId,
+      };
+
+      const b = await lockBooking(tx, key);
+      if (!b) throw ctx.error.notFound();
+      if (!canCancel(ctx.scope.actor, b)) throw ctx.error.deny();
+      if (b.status === "cancelled") throw ctx.error(alreadyCancelled);
+
+      await ctx.cancel(awaitPayment, b.id, { db: tx });
+      await ctx.run(availability.release, { sourceId: b.id }, { db: tx });
+
+      const updated = await setStatus(tx, { ...key, status: "cancelled" });
+      await ctx.emit(cancelled, { bookingId: b.id }, { db: tx });
+
+      return updated;
+    });
+  },
 });
 ```
 
@@ -121,11 +141,11 @@ export const cancel = fn({
 8. **Record rules are `can*` predicates.** Load with the account ID, then `if (!canX(ctx.scope.actor, record)) throw ctx.error.deny();`. `can*` is sync, its result is always used, and the same predicate feeds UI flags in list functions: `can: { cancel: canCancel(actor, b) }`. A rule that must hold at commit goes in the write's `WHERE` or a `FOR UPDATE` read.
 9. **Errors are defined, then raised.** In the module, one export per refusal: `export const minNights = error({ details: z.object({ min: z.number() }), message: "Stay at least $min nights" })`. Code: `"<module>.<export>"` (`id` preserves it on rename). Default kind `"rejected"` means a rule said no, `"conflict"` means someone got there first. Details are checked when raised, and only what the schema keeps leaves. Messages interpolate `$name` or use a function of the details; the default is a sentence for the kind ("Not found"). Export errors from the module. Raise your own module's in a handler with `throw ctx.error(minNights, { min: 3 })`; `ctx.error.notFound()` and `ctx.error.deny()` are built in. Run another module's function and let it refuse. Check with `minNights.is(e)`, which types its details. At the edge: `const r = await caller.try(fn, input); if (!r.ok) switch (r.error.code) { case "bookings.minNights": …; default: throw r.error }` (typed by code). Always rethrow unhandled refusals so the error handler answers with status and message. Translate a service's errors where you call it: `catch (e) { if (e instanceof StripeCardError) throw ctx.error(cardDeclined, { code: e.code }); throw e }`. Never return error objects or throw plain `Error` for expected cases. For independent commits, run a function per row inside `try`/`catch`, outside an encompassing transaction.
 10. **Need the result? `run` it. Just a consequence? `emit`** and let a listener in the owning module react.
-11. **A listener that wants only some events says so with `when: (payload) => boolean`** (sync, from the parsed payload only); the others get no job. The emitter never filters for its listeners. For jobs that must run one at a time in order (a conversation's messages), use `key: (p) => p.conversationId` (`inProcess()`, `databaseQueue()`, `outbox(...)`; never with `unique`). For latest-state work ("X changed, recompute X"), `unique: (p) => p.productId` with a delay on a jobs table drops events while one job waits: read current state. Its values are shared by every account: put the `accountId` in when the id alone isn't unique across accounts, `` `${p.accountId}:${p.number}` ``. `timeout: 30_000` stops a try, aborts `ctx.signal` and refuses every new call on `ctx` (`run`, `emit`, `schedule`...); it can't stop code already running. Pass the signal to `fetch` and AI calls. To undo or flag work after the last try, use `failed: async (ctx, payload, error) => { await ctx.run(orders.flagReceipt, { orderId: payload.orderId }) }` (crons: `failed(ctx, error)`), not a branch in `onError`. Slow work goes in a queue: `jobs: { queues: ["mail", "reports"] }`, `queue: "reports"` on the definition or scheduled call, and `work(registry, { queues: ["mail", "reports", "default"] })`, first queue first: every declared queue needs a worker that takes it (Cloudflare: `cloudflareQueue({ default: env.JOBS, reports: env.REPORTS })`).
+11. **A listener that wants only some events says so with `when: (payload) => boolean`** (sync, from the parsed payload only); the others get no job. The emitter never filters for its listeners. For jobs that must run one at a time in order (a conversation's messages), use `key: (p) => p.conversationId` (`inProcess()`, `databaseQueue()`, `outbox(...)`; never with `unique`). For latest-state work ("X changed, recompute X"), `unique: (p) => p.productId` with a delay on a jobs table drops events while one job waits: read current state. Its values are shared by every account: put the `accountId` in when the id alone isn't unique across accounts, `` `${p.accountId}:${p.number}` ``. `timeout: 30_000` stops a try, aborts `ctx.signal` and refuses every new call on `ctx` (`run`, `emit`, `schedule`...); it can't stop code already running. Pass the signal to `fetch` and AI calls. To undo or flag work after the last try, use `async failed(ctx, payload, error) { await ctx.run(orders.flagReceipt, { orderId: payload.orderId }) }` (crons: `failed(ctx, error)`), not a branch in `onError`. Slow work goes in a queue: `jobs: { queues: ["mail", "reports"] }`, `queue: "reports"` on the definition or scheduled call, and `work(registry, { queues: ["mail", "reports", "default"] })`, first queue first: every declared queue needs a worker that takes it (Cloudflare: `cloudflareQueue({ default: env.JOBS, reports: env.REPORTS })`).
 12. **Listeners must be idempotent.** Use `ctx.event.id` per listener as a deduplication key (listeners of one event share it). Await `ctx.emit` for `{ id, name, payload, occurredAt }`; a row in the same transaction can carry `event.id`. Stored events are typed `EventOf<typeof registry>`, or checked with the event's own schema (`z.object({ name: z.literal("tasks.escalated"), data: tasks.escalated.payload })`); old payloads are the app's to upgrade. Listeners run with the emitter's scope, rebuilt by `jobs.scope.load` if set. To replace it on purpose, pass the whole scope: `ctx.run(fn, input, { scope: systemScope })`. For work belonging to the account rather than the emitter, the listener declares `scope: (p) => ({ kind: "system", job: "agents.wake", actor: null, accountId: p.accountId })` from the parsed payload, like `key`. The emitter gets `accountId` from `ctx.scope`, never from input. Declare a system scope on the listener instead of a function that only emits as the system.
 13. **Time** comes from `ctx.now()`, never `new Date()`, so tests can freeze it.
 14. **Use separate `export const`s**, not functions nested in an object. Name them by verb within the module (`bookings.confirm`, not `bookings.confirmBooking`). Names are unique per module. Renaming a listener, event or function that queued jobs may still reference? Keep its id: `listener({ id: "oldName", ... })`. Put one sentence of JSDoc above each (`/** Cancel a booking and free its dates */`): editors show it on hover, and `logic-sdk list` prints it.
-15. **`ctx` comes first in handlers:** `handler(ctx, input)` in functions, `handler(ctx, payload)` in listeners. A function that takes nothing leaves out `input`: `handler(ctx)`, called as `run(fn)`. An edge that validates before calling reuses the function's schema (`properties.update.input.pick({ name: true })`), not one the module exports, and passes `run` what it received, or the parsed value while it's still valid input (TypeScript refuses one a transform changed, `'' → null`); an edge that speaks differently (a filter's `"all"`) has its own schema and translates into the function's input. Types by name: `Input<typeof fn>` / `Output<typeof fn>` (schemas too), `CallerOf<typeof registry>`, `AppErrorOf<typeof registry>`, `EventOf<typeof registry>`.
+15. **Use method bodies and blank lines between steps.** Write `async handler(ctx, input) { ... }` (also for listeners, crons, workflows and `failed`), with a blank line after multi-line statements and blocks, before the final return when it follows other statements, and between top-level definitions. **`ctx` comes first in handlers:** `handler(ctx, input)` in functions, `handler(ctx, payload)` in listeners. A function that takes nothing leaves out `input`: `handler(ctx)`, called as `run(fn)`. An edge that validates before calling reuses the function's schema (`properties.update.input.pick({ name: true })`), not one the module exports, and passes `run` what it received, or the parsed value while it's still valid input (TypeScript refuses one a transform changed, `'' → null`); an edge that speaks differently (a filter's `"all"`) has its own schema and translates into the function's input. Types by name: `Input<typeof fn>` / `Output<typeof fn>` (schemas too), `CallerOf<typeof registry>`, `AppErrorOf<typeof registry>`, `EventOf<typeof registry>`.
 16. **Settings come from `ctx.config`**, never from env inside a module. Declare its shape in `init<Config>()` (`config: { orders: { maxItems: number } }`), fill it from your env at the entry (`createRegistry({ config })`), and read it in any function: `ctx.config.orders.maxItems`. Plain data only. Clients built from secrets go in `services`. Outside modules (the entry, routes, scripts), read env however you like.
 17. **Listeners that must not be lost run through a durable jobs adapter,** set once in `src/logic/registry.ts`: `const database = drizzleAdapter(db)` from `logic-sdk/drizzle/pg` (SQLite: `drizzleAdapter(() => drizzle("app.db"))` from `logic-sdk/drizzle/sqlite`), then `createRegistry({ database: { adapter: database }, jobs: { adapter: databaseQueue(), scope: { store, load } } })`. Export `jobsTable` and `cronRunsTable` from the schema. Sweep from a cron trigger, or run `work(registry)` from `logic-sdk/node` in the Node or Bun entry: workers take their queues, and those requests answer first. Use `databaseQueue({ runIn: "worker" })` and `work(registry, { concurrency })` in worker processes for slow jobs. Use `outbox(cloudflareQueue(env.JOBS))` for another queue: every job stays a row and the queue carries signals. A queue alone can lose jobs on a crash. `store(scope)` saves ids; `load(ctx, saved)` rebuilds the scope with today's roles through `ctx.db`, never the app's global db (`null` discards it). Keep the system variant in both. Adapters that keep jobs need `load`. One try by default; add `attempts: 5` when safe, `delay: 60_000` to run later (`inProcess()` holds nothing and tries once). App errors retry only on conflict by default; unexpected errors retry while attempts remain. Listeners and crons can set `retry: (e) => stock.locked.is(e)`.
 18. **Scheduled work is a `cron`,** a listener for the clock: `cron({ schedule: "0 9 * * MON", scope: { kind: "system", job: "reports.weekly", actor: null }, async handler(ctx) { await ctx.run(fn) } })`. Use a system variant of the app's own `Scope`, never a fake user; policies grant it explicitly (`staffOrSystem`). Keep that variant in `store` and `load`. Five-field strings only, `timezone` when it isn't UTC. The handler gets `ctx.cron` (`scheduledAt`, `attempt`) and scope typed as declared. Name it after its work (`sendDigest`) or when it runs (`nightly`). A retry reruns the whole handler: make it idempotent and put all-or-nothing work in one transaction. `meta` like a listener's. On Node, `work(registry)` ticks it (`await stop()` on SIGTERM); on Cloudflare, `handleScheduled` from a `"* * * * *"` trigger (weekdays as names in `wrangler.jsonc`: Cloudflare counts Sunday as 1). Test with `t.jobs.tick(at)` or `t.jobs.perform(cron, { at })`.
@@ -163,15 +183,18 @@ Keep a worker on the `"default"` queue. Use `work(registry)` on Node or Bun. Use
 
 ```ts
 const mailer = memoryMailer();
+
 const t = createTestRegistry(registry, {
-  services: { mailer },                         // the ones this test uses; any other throws when touched, naming it
+  services: { mailer }, // the ones this test uses; any other throws when touched, naming it
   now: new Date("2026-07-01T10:00:00Z"),
-  config: { orders: { maxItems: 1 } },          // any part of config; merged over the registry's
+  config: { orders: { maxItems: 1 } }, // any part of config; merged over the registry's
 });
+
 beforeEach(async () => {
-  mailer.sent.length = 0;                       // fresh memory services per test
-  await t.begin();                              // each test in a transaction that's rolled back
+  mailer.sent.length = 0; // fresh memory services per test
+  await t.begin(); // each test in a transaction that's rolled back
 });
+
 afterEach(() => t.rollback());
 
 test("cancel frees the dates", async () => {

@@ -6,6 +6,7 @@ import { ask } from "./actions";
 
 export function Assistant() {
   const [answer, action, pending] = useActionState(ask, null);
+
   return (
     <form action={action}>
       <textarea name="prompt" rows={2} defaultValue="Order two mugs and a tee, please." />

@@ -18,6 +18,7 @@ export const notPending = error({
 });
 
 type Row = typeof bookings.$inferSelect;
+
 type BookingKey = { accountId: string; bookingId: string };
 
 /** Every read goes through the account. */
@@ -30,11 +31,13 @@ function bookingQuery(db: Db, { accountId, bookingId }: BookingKey) {
 
 export async function findBooking(db: Db, key: BookingKey) {
   const [b] = await bookingQuery(db, key);
+
   return b;
 }
 
 export async function lockBooking(db: Db, key: BookingKey) {
   const [b] = await bookingQuery(db, key).for("update");
+
   return b;
 }
 

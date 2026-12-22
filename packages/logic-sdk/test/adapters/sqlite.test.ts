@@ -581,6 +581,7 @@ test("a new receipt cannot settle the prior reservation or bypass the unresolved
     await run((tx) => store.start(tx, key, { input: null, scope: "{}", depth: 1 }, now));
     const owner = await run((tx) => store.claim(tx, key, now));
     if (!owner) throw new Error("The first claim failed");
+
     expect(await run((tx) => store.reserve(tx, owner, reserved, now))).toMatchObject({ attempt: 1 });
     expect(
       await run((tx) =>
@@ -592,6 +593,7 @@ test("a new receipt cannot settle the prior reservation or bypass the unresolved
 
     const next = await run((tx) => store.claim(tx, key, later));
     if (!next) throw new Error("The takeover failed");
+
     expect(await run((tx) => store.recordStep(tx, next, charge, { result: "forged" }, later, { misuse: false }))).toBe(
       "rejected",
     );

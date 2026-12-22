@@ -7,6 +7,10 @@
   "ignorePatterns": [
     "**/*.md",
     "**/*.mdx",
+    "!apps/web/docs/**/*.mdx",
+    "!/README.md",
+    "!packages/logic-sdk/README.md",
+    "!packages/logic-sdk/skills/logic-sdk/SKILL.md",
     "**/*.astro",
     "**/*.yml",
     "**/dist",
@@ -15,5 +19,16 @@
     "**/drizzle/**",
     "**/worker-configuration.d.ts",
     "packages/cli/test/fixtures/**"
+  ],
+  "overrides": [
+    {
+      "files": [
+        "apps/web/docs/**/*.mdx",
+        "README.md",
+        "packages/logic-sdk/README.md",
+        "packages/logic-sdk/skills/logic-sdk/SKILL.md"
+      ],
+      "options": { "printWidth": 80, "proseWrap": "preserve" }
+    }
   ]
 }

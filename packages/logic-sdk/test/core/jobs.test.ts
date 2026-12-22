@@ -351,6 +351,7 @@ test("retry: a listener or cron names which of the app's errors heal on a retry;
     async handler(ctx, { kind }) {
       if (kind === "locked") throw ctx.error(locked);
       if (kind === "nope") throw ctx.error(nope);
+
       throw new Error(kind);
     },
   });

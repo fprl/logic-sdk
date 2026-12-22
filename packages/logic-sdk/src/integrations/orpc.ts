@@ -29,6 +29,7 @@ export const orpcCodeOf: Record<ErrorKind, string> = {
  *
  * ```ts
  * export const router = { bookings: { confirm: toORPCProcedure(bookings.confirm) } };
+ *
  * new RPCHandler(router).handle(request, { prefix: "/rpc", context: { caller: registry.as(await scopeFrom(request)) } });
  * ```
  */

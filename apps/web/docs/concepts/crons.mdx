@@ -18,8 +18,14 @@ A cron defines work on a schedule.
 ```ts twoslash
 import { init } from "logic-sdk";
 
-const { cron, fn } = init<{ scope: { kind: "system"; job: string; actor: null } }>();
-const list = fn({ async handler() { return ["Prepare keys"]; } });
+const { cron, fn } = init<{
+  scope: { kind: "system"; job: string; actor: null };
+}>();
+const list = fn({
+  async handler() {
+    return ["Prepare keys"];
+  },
+});
 declare function emailDigest(tasks: string[]): Promise<void>;
 // ---cut---
 export const sendDigest = cron({

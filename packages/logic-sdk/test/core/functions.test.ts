@@ -115,6 +115,7 @@ test("a private function (its index doesn't export it) runs through ctx.run as p
     authorize: signedIn,
     async handler({ db, error }, { name }) {
       if (name === "taken") throw error(taken);
+
       return db.transaction(async (tx) => {
         (tx.rows.files ??= []).push({ name });
         return name;
@@ -164,6 +165,7 @@ test("ctx.error raises its module's errors: code from the export, its kind, deta
       if (kind === "conflict") throw ctx.error(slugTaken);
       if (kind === "notFound") throw ctx.error.notFound();
       if (kind === "badDetails") throw ctx.error(notPending, { status: 1 } as never);
+
       throw ctx.error.deny();
     },
   });
@@ -254,6 +256,7 @@ test("another module's error passes through run unchanged, and a caller can catc
         return await run(take, {});
       } catch (e) {
         if (taken.is(e)) return "fallback";
+
         throw e;
       }
     },
@@ -279,6 +282,7 @@ test("caller.try: the value, or an expected failure as a value with its code and
     async handler(ctx, { nights }) {
       if (nights === 0) throw new Error("db down");
       if (nights < 3) throw ctx.error(minNights, { min: 3 });
+
       return { nights };
     },
   });

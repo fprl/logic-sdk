@@ -17,6 +17,7 @@ export async function POST(request: Request) {
   try {
     const caller = registry.as(await scopeFrom(request));
     const booking = await caller.run(bookings.confirm, await request.json());
+
     return Response.json(booking);
   } catch (error) {
     return toResponse(error);

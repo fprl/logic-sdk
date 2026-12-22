@@ -14,25 +14,25 @@ Run from the app root. `logic-sdk` delegates to `@logic-sdk/cli`.
 
 {/* source: packages/cli/src/app.ts */}
 
-| Command | Result | Flags |
-|---|---|---|
-| `list` | Definitions, with unregistered ones separate. Omits registered events. | `--module <name>`, `--kind <kind>`, `--json` |
-| `show <name>` | Details for one definition. | `--json` |
-| `graph` | Calls, events, schedules, and workflow edges. | `--module <name>`, `--format text\|mermaid\|json` |
-| All | Load environment files before imports. | `--env-file <path>` (repeatable) |
+| Command       | Result                                                                 | Flags                                             |
+| ------------- | ---------------------------------------------------------------------- | ------------------------------------------------- |
+| `list`        | Definitions, with unregistered ones separate. Omits registered events. | `--module <name>`, `--kind <kind>`, `--json`      |
+| `show <name>` | Details for one definition.                                            | `--json`                                          |
+| `graph`       | Calls, events, schedules, and workflow edges.                          | `--module <name>`, `--format text\|mermaid\|json` |
+| All           | Load environment files before imports.                                 | `--env-file <path>` (repeatable)                  |
 
 `--kind` accepts `fn`, `listener`, `cron`, `workflow`, `event`, and `error`. The graph filter keeps edges touching the module.
 
 ## Registry and environment
 
-| Input | Rule |
-|---|---|
-| Registry | Defaults to `src/logic/registry.ts`. Set `"logic-sdk": { "registry": "lib/registry.ts" }` in `package.json` to change it. |
-| Modules | Reads `createRegistry({ modules })` and follows imports and re-exports, including workspace packages. |
-| Env files | Loads `.env`, `.env.local`, then each `--env-file`. Later files win. Process variables take precedence. |
-| Import failures | `app-load-failed` includes the import error and any source location. Imports run top-level code. |
-| Exit status | `0` for success, `1` for load or read failure, `2` for usage errors. |
-| Streams | Data on stdout, diagnostics on stderr. Pipes disable color. JSON errors use `{ error: { code, message, fix } }`. |
+| Input           | Rule                                                                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Registry        | Defaults to `src/logic/registry.ts`. Set `"logic-sdk": { "registry": "lib/registry.ts" }` in `package.json` to change it. |
+| Modules         | Reads `createRegistry({ modules })` and follows imports and re-exports, including workspace packages.                     |
+| Env files       | Loads `.env`, `.env.local`, then each `--env-file`. Later files win. Process variables take precedence.                   |
+| Import failures | `app-load-failed` includes the import error and any source location. Imports run top-level code.                          |
+| Exit status     | `0` for success, `1` for load or read failure, `2` for usage errors.                                                      |
+| Streams         | Data on stdout, diagnostics on stderr. Pipes disable color. JSON errors use `{ error: { code, message, fix } }`.          |
 
 ## List
 
@@ -92,7 +92,7 @@ Run `bun run logic-sdk show bookings.confirm` in `examples/bookings`.
 ```text cli="show bookings.confirm"
 bookings.confirm  fn
 Confirm a pending booking and end its payment period.
-src/logic/bookings/bookings.ts:68:14
+src/logic/bookings/bookings.ts:73:14
 
 policy      staff
 input       { bookingId: uuid }
@@ -108,7 +108,7 @@ Run `bun run logic-sdk show bookings.awaitPayment` to inspect the workflow.
 ```text cli="show bookings.awaitPayment"
 bookings.awaitPayment  workflow
 Remind an unpaid guest after 12 hours, then release the dates 12 hours after the reminder.
-src/logic/bookings/unpaid.ts:43:14
+src/logic/bookings/unpaid.ts:47:14
 
 module      bookings
 input       { bookingId: uuid }
@@ -116,15 +116,15 @@ wait        paid { chargeId: string }
 runs        bookings.remindToPay, bookings.expire
 ```
 
-| Row | Meaning |
-|---|---|
-| `checks` | Detected `can*` record checks. |
-| `config` | Read keys, without values. |
-| `runs` | Possible calls and visible scope changes. |
-| `wait` | A wait name and the shape of the resume value. |
-| `when` | The listener filters its event. |
+| Row          | Meaning                                                                        |
+| ------------ | ------------------------------------------------------------------------------ |
+| `checks`     | Detected `can*` record checks.                                                 |
+| `config`     | Read keys, without values.                                                     |
+| `runs`       | Possible calls and visible scope changes.                                      |
+| `wait`       | A wait name and the shape of the resume value.                                 |
+| `when`       | The listener filters its event.                                                |
 | `fails with` | App and built-in codes. `via` marks nested calls. Omits nested `invalidInput`. |
-| `called by` | Definitions that run or schedule this function. |
+| `called by`  | Definitions that run or schedule this function.                                |
 
 ## Graph
 

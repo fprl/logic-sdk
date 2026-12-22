@@ -9,10 +9,12 @@ import type { Scope } from "../src/logic/policies";
 
 /** The real Postgres engine, in process (PGlite): no Docker needed. Each test is a rolled-back transaction. */
 const pg = new PGlite();
+
 await pg.exec(readFileSync(new URL("../src/db/migrate.sql", import.meta.url), "utf8"));
 
 export function memoryMailer() {
   const sent: Parameters<Mailer["send"]>[0][] = [];
+
   return { sent, send: async (mail: (typeof sent)[number]) => void sent.push(mail) };
 }
 
@@ -25,6 +27,9 @@ export const shop = createRegistry({
 });
 
 export const guest: Scope = { kind: "visitor" };
+
 export const ana: Scope = { kind: "user", user: { id: "ana", role: "customer" } };
+
 export const leo: Scope = { kind: "user", user: { id: "leo", role: "customer" } };
+
 export const sam: Scope = { kind: "user", user: { id: "sam", role: "staff" } };

@@ -39,6 +39,7 @@ test("key: jobs with the same key run one at a time, in order; another key doesn
     async handler(_ctx, { text }) {
       ran.push(`start ${text}`);
       if (text === "hi") await hi.closed;
+
       ran.push(`end ${text}`);
     },
   });
@@ -71,6 +72,7 @@ test("key: an expired child signal does not start delivery before its listener e
     key: (m) => m.conversation,
     async handler(ctx, { text }) {
       if (text === "first") await ctx.run(child, undefined, { signal: AbortSignal.timeout(25) });
+
       seen.push(text);
     },
   });
@@ -110,6 +112,7 @@ test("key and unique values are checked when emitted: a throw or an empty one fa
     event: () => said,
     unique: (m) => {
       if (m.text === "boom") throw new Error("no value");
+
       return m.conversation;
     },
     async handler() {},
@@ -276,6 +279,7 @@ test("timeout: a child cannot schedule after the timeout, and its retry can", as
       ctx.db.transaction(async (tx) => {
         tx.rows.notes = [attempt];
         if (attempt === 1) await late.closed;
+
         try {
           await ctx.schedule(note, undefined, { delay: 0, db: tx });
         } finally {
@@ -359,6 +363,7 @@ test("scope: the listener runs as it, saved through store and rebuilt by load, a
         async deliver(jobs, { run }) {
           for (const j of jobs) {
             if (j.kind === "delivery") stored.push(j.scope ?? j.envelope.scope);
+
             outcomes.push(await run(j));
           }
         },

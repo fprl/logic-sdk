@@ -27,6 +27,7 @@ async function send(path: string, init: { body?: unknown; user?: string } = {}) 
   const ctx = createExecutionContext();
   const response = await worker.fetch(request, env, ctx);
   await waitOnExecutionContext(ctx);
+
   return response;
 }
 

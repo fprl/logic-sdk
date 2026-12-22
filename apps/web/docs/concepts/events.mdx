@@ -29,23 +29,35 @@ type Config = {
 };
 const { event, fn, listener, error } = init<Config>();
 type BookingKey = { accountId: string; bookingId: string };
-declare function lockBooking(db: DrizzlePgDatabase, key: BookingKey): Promise<{ id: string; status: string } | undefined>;
-declare function setStatus(db: DrizzlePgDatabase, values: BookingKey & { status: string }): Promise<{ id: string }>;
+declare function lockBooking(
+  db: DrizzlePgDatabase,
+  key: BookingKey,
+): Promise<{ id: string; status: string } | undefined>;
+declare function setStatus(
+  db: DrizzlePgDatabase,
+  values: BookingKey & { status: string },
+): Promise<{ id: string }>;
 const notPending = error({ details: z.object({ status: z.string() }) });
 // ---cut---
 export const confirmed = event({ payload: z.object({ bookingId: z.uuid() }) });
 
 export const confirm = fn({
   input: z.object({ bookingId: z.uuid() }),
-  handler: (ctx, { bookingId }) => ctx.db.transaction(async (tx) => {
-    const key = { accountId: ctx.scope.accountId, bookingId };
-    const booking = await lockBooking(tx, key);
-    if (!booking) throw ctx.error.notFound();
-    if (booking.status !== "pending") throw ctx.error(notPending, { status: booking.status });
-    const updated = await setStatus(tx, { ...key, status: "confirmed" });
-    await ctx.emit(confirmed, { bookingId: updated.id }, { db: tx });
-    return updated;
-  }),
+  async handler(ctx, { bookingId }) {
+    return ctx.db.transaction(async (tx) => {
+      const key = { accountId: ctx.scope.accountId, bookingId };
+      const booking = await lockBooking(tx, key);
+      if (!booking) throw ctx.error.notFound();
+      if (booking.status !== "pending") {
+        throw ctx.error(notPending, { status: booking.status });
+      }
+
+      const updated = await setStatus(tx, { ...key, status: "confirmed" });
+      await ctx.emit(confirmed, { bookingId: updated.id }, { db: tx });
+
+      return updated;
+    });
+  },
 });
 
 export const sendConfirmation = listener({
@@ -69,10 +81,10 @@ Pass `{ db: tx }` to each `ctx.emit` inside a transaction. The registry hands jo
 
 A call that received a database hands its jobs to its caller. A call that did not sends them when it ends. See [delivery rules](/docs/concepts/jobs#delivery) for follow-up jobs.
 
-| Adapter | What it delivers |
-|---|---|
-| Jobs table | Jobs that commit, even if the function throws later. |
-| `inProcess()` or a queue on its own | Jobs collected by a successful call. |
+| Adapter                             | What it delivers                                     |
+| ----------------------------------- | ---------------------------------------------------- |
+| Jobs table                          | Jobs that commit, even if the function throws later. |
+| `inProcess()` or a queue on its own | Jobs collected by a successful call.                 |
 
 A queue on its own cannot detect a rollback. If the function catches a rollback, its collected jobs can still run. If it throws after a commit, its collected jobs are lost. Jobs from nested calls have no order guarantee without a jobs table.
 

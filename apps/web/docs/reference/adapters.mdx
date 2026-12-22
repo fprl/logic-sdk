@@ -7,12 +7,12 @@ Database adapters supply transactions. Jobs adapters control delivery.
 
 {/* source: packages/logic-sdk/src/adapters/, packages/logic-sdk/src/core/in-process.ts */}
 
-| Adapter | Storage | Retries | Delay | `key` | `unique` and `replace` | Deduplicates ticks | Workflows |
-|---|---|---|---|---|---|---|---|
-| `inProcess()` | Memory | No | No | Local | Per-batch `unique` | No | No |
-| `databaseQueue()` | Postgres or SQLite | Yes | Yes | Yes | Yes | Yes | Yes |
-| `cloudflareQueue()` | Queue after handoff | Redelivery | 24 hours | No | No | No | No |
-| `outbox(queue)` | Postgres or SQLite | Yes | Yes | Yes | Yes | Yes | Yes |
+| Adapter             | Storage             | Retries    | Delay    | `key` | `unique` and `replace` | Deduplicates ticks | Workflows |
+| ------------------- | ------------------- | ---------- | -------- | ----- | ---------------------- | ------------------ | --------- |
+| `inProcess()`       | Memory              | No         | No       | Local | Per-batch `unique`     | No                 | No        |
+| `databaseQueue()`   | Postgres or SQLite  | Yes        | Yes      | Yes   | Yes                    | Yes                | Yes       |
+| `cloudflareQueue()` | Queue after handoff | Redelivery | 24 hours | No    | No                     | No                 | No        |
+| `outbox(queue)`     | Postgres or SQLite  | Yes        | Yes      | Yes   | Yes                    | Yes                | Yes       |
 
 ## In-process
 
@@ -36,9 +36,14 @@ export { jobsTable, cronRunsTable } from "logic-sdk/drizzle/pg";
 
 // src/logic/registry.ts
 import { init } from "logic-sdk";
-import { databaseQueue, drizzleAdapter, type DrizzlePgDatabase } from "logic-sdk/drizzle/pg";
+import {
+  databaseQueue,
+  drizzleAdapter,
+  type DrizzlePgDatabase,
+} from "logic-sdk/drizzle/pg";
 
 const { createRegistry } = init<{ scope: Scope; db: DrizzlePgDatabase }>();
+
 const registry = createRegistry({
   modules,
   database: { adapter: drizzleAdapter(db) },
@@ -56,10 +61,19 @@ const registry = createRegistry({
 ```ts
 import { drizzle } from "drizzle-orm/node-sqlite";
 import { init } from "logic-sdk";
-import { databaseQueue, drizzleAdapter, type DrizzleSqliteDatabase } from "logic-sdk/drizzle/sqlite";
+import {
+  databaseQueue,
+  drizzleAdapter,
+  type DrizzleSqliteDatabase,
+} from "logic-sdk/drizzle/sqlite";
 
 const open = () => drizzle("app.db");
-const { createRegistry } = init<{ scope: Scope; db: DrizzleSqliteDatabase<ReturnType<typeof open>> }>();
+
+const { createRegistry } = init<{
+  scope: Scope;
+  db: DrizzleSqliteDatabase<ReturnType<typeof open>>;
+}>();
+
 const registry = createRegistry({
   modules,
   database: { adapter: drizzleAdapter(open) },
@@ -84,6 +98,7 @@ const { createRegistry } = init<{
   scope: Scope;
   db: Prisma.TransactionClient;
 }>();
+
 const database = {
   db: prisma,
   transaction: (fn) => prisma.$transaction(fn),
@@ -91,7 +106,12 @@ const database = {
 } satisfies SqlDatabase<PrismaClient, Prisma.TransactionClient>;
 
 const jobs = { adapter: databaseQueue(), scope: { store, load } };
-const registry = createRegistry({ modules, database: { adapter: database }, jobs });
+
+const registry = createRegistry({
+  modules,
+  database: { adapter: database },
+  jobs,
+});
 ```
 
 - **Contract.** `SqlDatabase` adds `query(client, text, params)` to `DatabaseAdapter`. Use that client and return rows as objects.
@@ -122,7 +142,10 @@ const jobs = {
 import { outbox } from "logic-sdk/drizzle/pg";
 import { cloudflareQueue } from "logic-sdk/cloudflare";
 
-const jobs = { adapter: outbox(cloudflareQueue(env.JOBS)), scope: { store, load } };
+const jobs = {
+  adapter: outbox(cloudflareQueue(env.JOBS)),
+  scope: { store, load },
+};
 ```
 
 - **Tables.** Use the database queue migrations. The outbox keeps failed rows and rejects an additional failed store.
@@ -139,7 +162,10 @@ Workflows require a SQL database with interactive transactions, `jobs.scope.load
 
 ## Stored adapter options
 
-<AutoTypeTable path="../../packages/logic-sdk/src/adapters/stored-jobs.ts" name="DatabaseQueueOptions" />
+<AutoTypeTable
+  path="../../packages/logic-sdk/src/adapters/stored-jobs.ts"
+  name="DatabaseQueueOptions"
+/>
 
 A request starts delivery when a call that did not receive a database ends, even if that call throws after commit.
 

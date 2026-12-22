@@ -305,6 +305,7 @@ const statements: JobsSql = {
  *
  * ```ts
  * const registry = createRegistry({ modules, database, jobs: { adapter: databaseQueue(), scope: { store, load } } });
+ *
  * work(registry); // from logic-sdk/node, or registry.jobs.sweep() from a platform's cron trigger
  * ```
  */

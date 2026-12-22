@@ -399,6 +399,7 @@ function failuresOf(f: FnInfo, byId: Map<string, FnInfo>, builtIns: Map<string, 
   const nested: Failure[] = [];
   const add = (code: string, via: string, builtIn: boolean) => {
     if (code === "(dynamic)" || listed.has(code)) return;
+
     listed.add(code);
     nested.push({ code, via, builtIn });
   };
@@ -410,6 +411,7 @@ function failuresOf(f: FnInfo, byId: Map<string, FnInfo>, builtIns: Map<string, 
     const id = queue.shift()!;
     const g = byId.get(id);
     if (seen.has(id) || !g) continue;
+
     seen.add(id);
     for (const e of g.fails) add(e.to, g.id, false);
     for (const code of ownBuiltIns(g, false)) add(code, g.id, true);

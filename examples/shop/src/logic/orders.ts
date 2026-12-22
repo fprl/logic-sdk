@@ -17,10 +17,13 @@ export const tooManyItems = error({
   details: z.object({ max: z.number() }),
   message: (d) => `At most ${d.max} items per order`,
 });
+
 /** Someone changed the order first: the loser rolls back, stock included. */
 export const changed = error({ kind: "conflict", message: "The order changed meanwhile" });
+
 /** It was cancelled already. */
 export const alreadyCancelled = error({ message: "The order is already cancelled" });
+
 /** Only a placed order ships. */
 export const notPlaced = error({
   details: z.object({ status: z.string() }),
@@ -96,6 +99,7 @@ export const toShip = fn({
   output: z.number(),
   async handler(ctx) {
     const rows = await ctx.db.select({ id: orders.id }).from(orders).where(eq(orders.status, "placed"));
+
     return rows.length;
   },
 });
@@ -125,6 +129,7 @@ export const place = fn({
       const order = rows[0]!; // one row in, one row back
 
       await ctx.emit(placed, { orderId: order.id, customerId: order.customerId, total }, { db: tx });
+
       return order;
     });
   },
@@ -135,8 +140,8 @@ export const cancel = fn({
   input: z.object({ orderId: z.uuid() }),
   authorize: signedIn,
   output: Order,
-  handler: (ctx, { orderId }) =>
-    ctx.db.transaction(async (tx) => {
+  async handler(ctx, { orderId }) {
+    return ctx.db.transaction(async (tx) => {
       const { user } = ctx.scope;
       const order = await findOrder(tx, { user, orderId });
       if (!order) throw ctx.error.notFound(); // "orders.notFound"
@@ -145,9 +150,12 @@ export const cancel = fn({
 
       const cancelled = await setStatus(tx, { user, orderId, previousStatus: order.status, status: "cancelled" });
       if (!cancelled) throw ctx.error(changed);
+
       await ctx.run(catalog.release, { items: order.items }, { db: tx });
+
       return cancelled;
-    }),
+    });
+  },
 });
 
 /** Mark an order as shipped */
@@ -155,16 +163,19 @@ export const ship = fn({
   input: z.object({ orderId: z.uuid() }),
   authorize: staff,
   output: Order,
-  handler: (ctx, { orderId }) =>
-    ctx.db.transaction(async (tx) => {
+  async handler(ctx, { orderId }) {
+    return ctx.db.transaction(async (tx) => {
       const { user } = ctx.scope;
       const order = await findOrder(tx, { user, orderId });
       if (!order) throw ctx.error.notFound();
       if (order.status !== "placed") throw ctx.error(notPlaced, { status: order.status });
+
       const updated = await setStatus(tx, { user, orderId, previousStatus: order.status, status: "shipped" });
       if (!updated) throw ctx.error(changed);
+
       return updated;
-    }),
+    });
+  },
 });
 
 /** Email a receipt once the order is committed, never for one that rolled back */

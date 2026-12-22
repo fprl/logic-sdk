@@ -16,6 +16,7 @@ const registry = makeRegistry(db, {
 });
 
 const stop = work(registry);
+
 process.on("SIGTERM", async () => {
   await stop();
   process.exit(0);
@@ -24,6 +25,7 @@ process.on("SIGTERM", async () => {
 // Demo auth: `x-user: ana:owner`. Put your real auth here (Better Auth, Clerk, a session cookie...).
 function scopeOf(req: Request): Scope {
   const [id, role] = req.headers.get("x-user")?.split(":") ?? [];
+
   return {
     actor: id && role ? { id, role: role as Role } : null,
     accountId: req.headers.get("x-account") ?? "acc_1",
@@ -36,6 +38,7 @@ const app = new Hono();
 
 // The API in src/rpc.ts, with a typed client for your frontend: createORPCClient<RouterClient<typeof router>>(new RPCLink({ url: "/rpc" }))
 const rpc = new RPCHandler(router);
+
 app.all("/rpc/*", async (c) => {
   const { response } = await rpc.handle(c.req.raw, {
     prefix: "/rpc",

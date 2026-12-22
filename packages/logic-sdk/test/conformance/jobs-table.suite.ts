@@ -100,6 +100,7 @@ export function jobsTableSuite(
         async handler(ctx) {
           state.minutes.push(ctx.cron.scheduledAt);
           if (state.cronDown) throw new Error("cron down");
+
           await ctx.run(tidy);
         },
       });

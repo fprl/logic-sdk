@@ -27,6 +27,7 @@ export const statusOf: Record<ErrorKind, number> = {
  */
 export function toResponse(error: unknown): Response {
   if (!isAppError(error)) throw error;
+
   return Response.json(
     { error: { kind: error.kind, code: error.code, message: error.message, details: error.details } },
     { status: statusOf[error.kind] },

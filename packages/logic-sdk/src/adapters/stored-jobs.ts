@@ -146,6 +146,7 @@ function registryDatabase(name: string) {
   let workers: AdapterSetup["workers"] = { takes: () => false, wake: () => {} };
   const get = () => {
     if (!database) throw new Error(`[logic-sdk] ${name} isn't connected: pass it to createRegistry.`);
+
     return database;
   };
 
@@ -204,6 +205,7 @@ export function storedJobs(
       return await work();
     } catch (error) {
       if (sql.lostTurn?.(error)) return;
+
       throw error;
     }
   }
@@ -220,6 +222,7 @@ export function storedJobs(
     let extending: Promise<unknown> = Promise.resolve();
     const timer = setInterval(() => {
       if (Date.now() >= until) return clearInterval(timer);
+
       extending = extending
         .then(() => query(sql.extend, [lease, job.id, claim.receipt]))
         .catch((e) => runner.report(e, job, claim.attempt));
@@ -251,10 +254,12 @@ export function storedJobs(
       const delay = backoff(claim.attempt);
       await query(sql.backOff, [delay, describe(e), job.id, claim.receipt]);
       if (via) await signal([{ ...job, runAt: new Date(Date.now() + delay).toISOString() }], runner);
+
       return "retrying";
     }
 
     if (outcome !== "failed") await query(sql.remove, [job.id, claim.receipt]);
+
     return outcome;
   }
 
@@ -269,6 +274,7 @@ export function storedJobs(
       const receipt = crypto.randomUUID();
       const row = (await claiming(() => query(sql.claimNext, [receipt, lease, key])))?.[0];
       if (!row) return;
+
       const job = JSON.parse(String(row.job)) as StoredJob;
       await run(job, { receipt, attempt: Number(row.attempts) }, runner);
       if (via && Date.now() >= until) return signal([job], runner);
@@ -287,6 +293,7 @@ export function storedJobs(
 
     const key = keyOf(job);
     if (key) return runKey(key, runner);
+
     const receipt = crypto.randomUUID();
     const [row] = await query(sql.claimOne, [receipt, lease, job.id]);
     if (row) await run(JSON.parse(String(row.job)) as StoredJob, { receipt, attempt: Number(row.attempts) }, runner);
@@ -311,6 +318,7 @@ export function storedJobs(
     }
 
     if (!signals.length) return;
+
     const consumer: Runner = {
       ...runner,
       run: async (job) => {
@@ -329,6 +337,7 @@ export function storedJobs(
   /** A cron's minute runs once: records the ticks no one recorded yet and returns their ids. Prunes old ones. */
   async function recordTicks(tx: unknown, ticks: Job[]): Promise<Set<unknown>> {
     if (!ticks.length) return new Set();
+
     const first = await database.get().query(tx, sql.recordTicks, [JSON.stringify(ticks.map((j) => j.id))]);
     await database.get().query(tx, sql.pruneTicks, []);
     return new Set(first.map((row) => row.id));
@@ -394,6 +403,7 @@ export function storedJobs(
           const key = keyOf(job);
           if (!key) return true;
           if (keys.has(key)) return false;
+
           keys.add(key);
           return true;
         });
@@ -405,6 +415,7 @@ export function storedJobs(
       const here = due.filter((job) => !leaves(job));
       const count = due.length - here.length;
       if (count) database.workers().wake(count);
+
       for (const job of here) {
         if (job.kind === "workflow") {
           await runner.run(job);
@@ -414,6 +425,7 @@ export function storedJobs(
         try {
           const claim = await claimNew(job);
           if (!claim) continue;
+
           await run(job, claim, runner);
           const key = keyOf(job);
           if (key) await runKey(key, runner); // its key's next ones, rather than leave them to a sweep
@@ -568,6 +580,7 @@ function cursorOf(cursor: string): [string, string] {
 const byText = (a: string, b: string) => {
   if (a < b) return -1;
   if (a > b) return 1;
+
   return 0;
 };
 

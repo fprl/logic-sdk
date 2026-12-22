@@ -18,6 +18,7 @@ const add = fn({
   authorize: signedIn,
   async handler({ db, error }, { name }) {
     if (name === "taken") throw error(taken);
+
     return db.transaction(async (tx) => {
       (tx.rows.items ??= []).push({ name, secret: "hash" });
       return { name, secret: "hash" } as { name: string };

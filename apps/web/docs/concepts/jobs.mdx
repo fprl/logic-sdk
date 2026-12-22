@@ -19,6 +19,7 @@ A job runs a listener, a scheduled function, a cron, or a workflow turn.
         <Check>Runs `failed`, if the listener has one</Check>
       </Node>
     </Fan>
+
   </Flow>
 </Diagram>
 
@@ -66,15 +67,15 @@ Compare [adapter guarantees](/docs/reference/adapters). See [Events](/docs/conce
 
 {/* source: packages/logic-sdk/src/core/registry.ts (listener), packages/logic-sdk/src/core/jobs.ts */}
 
-| Option | Rule |
-|---|---|
-| `attempts`, `delay`, `queue` | The job keeps its attempts and due time. See [defaults](/docs/reference/api#listener-and-cron). |
-| `when` | Tests the parsed payload when emitted. False skips delivery. A throw fails the emit. Check current state in the handler. |
-| `key` | Runs jobs in enqueue order, one at a time per listener and key. Concurrent commits have no defined order. Waiting spends no attempt. Backoff holds the key. Terminal failure releases it. Use `ctx.run` for follow-up jobs with that key. |
-| `unique` | Keeps the first waiting job per value, across all accounts. Group bursts with `delay`. Read current state. |
-| `timeout` | Aborts `ctx.signal` and blocks new calls to `ctx.run`, `ctx.emit`, `ctx.schedule`, `ctx.start`, `ctx.resume` and `ctx.cancel`. Pass the signal to external operations. A running transaction can still commit. Jobs it queued before the timeout still go out. |
-| `retry` | Overrides the default of retrying only `conflict` among app errors. Unexpected exceptions retry while attempts remain. Stale payloads fail immediately. |
-| `failed` | Runs after terminal failure outside a transaction, with current payload and scope. A crash or discard can skip it. Throws reach `onError` as `"<listener> (failed)"`. |
+| Option                       | Rule                                                                                                                                                                                                                                                           |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `attempts`, `delay`, `queue` | The job keeps its attempts and due time. See [defaults](/docs/reference/api#listener-and-cron).                                                                                                                                                                |
+| `when`                       | Tests the parsed payload when emitted. False skips delivery. A throw fails the emit. Check current state in the handler.                                                                                                                                       |
+| `key`                        | Runs jobs in enqueue order, one at a time per listener and key. Concurrent commits have no defined order. Waiting spends no attempt. Backoff holds the key. Terminal failure releases it. Use `ctx.run` for follow-up jobs with that key.                      |
+| `unique`                     | Keeps the first waiting job per value, across all accounts. Group bursts with `delay`. Read current state.                                                                                                                                                     |
+| `timeout`                    | Aborts `ctx.signal` and blocks new calls to `ctx.run`, `ctx.emit`, `ctx.schedule`, `ctx.start`, `ctx.resume` and `ctx.cancel`. Pass the signal to external operations. A running transaction can still commit. Jobs it queued before the timeout still go out. |
+| `retry`                      | Overrides the default of retrying only `conflict` among app errors. Unexpected exceptions retry while attempts remain. Stale payloads fail immediately.                                                                                                        |
+| `failed`                     | Runs after terminal failure outside a transaction, with current payload and scope. A crash or discard can skip it. Throws reach `onError` as `"<listener> (failed)"`.                                                                                          |
 
 Use either `key` or `unique`. Both read the parsed payload when emitted. Empty values or throws fail the emit.
 
@@ -97,11 +98,15 @@ createRegistry({
   jobs: {
     adapter: databaseQueue(),
     scope: {
-      store: (scope) => ({ accountId: scope.accountId, actorId: scope.actor?.id ?? null }),
+      store: (scope) => ({
+        accountId: scope.accountId,
+        actorId: scope.actor?.id ?? null,
+      }),
       async load(ctx, saved) {
         const { accountId, actorId } = saved;
         if (!actorId) return { accountId, actor: null };
         const role = await ctx.db.roleOf(accountId, actorId);
+
         return role ? { accountId, actor: { id: actorId, role } } : null;
       },
     },
@@ -118,7 +123,11 @@ createRegistry({
 ## Scheduled calls
 
 ```ts
-await ctx.schedule(tasks.create, { title: "Collect keys", bookingId }, { at: checkOut, replace: true, db: tx });
+await ctx.schedule(
+  tasks.create,
+  { title: "Collect keys", bookingId },
+  { at: checkOut, replace: true, db: tx },
+);
 ```
 
 - **Target.** Schedule a registered function. The registry checks input when you schedule the function, then input and policy when it runs.
@@ -134,14 +143,14 @@ Declare extra names in `jobs.queues`. Workers and sweeps take the first listed q
 
 ## Operations
 
-| Method on `registry.jobs` | Result |
-|---|---|
-| `sweep({ queues })` | Runs due jobs and counts outcomes. Returns zeros without a sweeper. |
-| `run(job, { attempt })` | Consumer acknowledges `"done"`, `"failed"`, or `"discarded"` and retries on a throw. |
+| Method on `registry.jobs`                  | Result                                                                                                            |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `sweep({ queues })`                        | Runs due jobs and counts outcomes. Returns zeros without a sweeper.                                               |
+| `run(job, { attempt })`                    | Consumer acknowledges `"done"`, `"failed"`, or `"discarded"` and retries on a throw.                              |
 | `failed({ source, scope, limit, cursor })` | Lists failures newest first. Matches nested fields in stored scope. Default limit 100. Reuse the returned cursor. |
-| `retry(id)` | Gives a failed job fresh attempts. |
-| `forget(id)` | Removes a failed job. |
-| `invoke(cron, { at })` | Hands off one cron and returns a new job ID. |
+| `retry(id)`                                | Gives a failed job fresh attempts.                                                                                |
+| `forget(id)`                               | Removes a failed job.                                                                                             |
+| `invoke(cron, { at })`                     | Hands off one cron and returns a new job ID.                                                                      |
 
 - **Reports.** `onError` gets source, job, attempt, and outcome when available.
 - **Access.** Guard operator routes with a policy. For user retries, check the app row in a transaction and emit again.

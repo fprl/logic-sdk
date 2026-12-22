@@ -436,6 +436,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         handler: (ctx) =>
           ctx.db.transaction(async (tx) => {
             if (!(await ctx.cancel(wf, "x", { db: tx }))) throw new Error("cancel should succeed");
+
             throw new Error("rollback cancellation");
           }),
       });
@@ -464,6 +465,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         async handler(ctx, sleeping) {
           if (sleeping) await ctx.sleep({ delay: 10_000 });
           else await ctx.wait("decision", { timeout: 10_000 });
+
           continued++;
         },
       });
@@ -582,6 +584,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         async handler(ctx) {
           ids.push(ctx.stepId);
           if (ids.length < 3) throw new Error("try again");
+
           return "success";
         },
       });
@@ -716,6 +719,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       const write = fn({
         async handler(ctx) {
           if (++attempts === 1) throw Object.assign(new Error("bad\u0000\ud800"), { name: "bad\ud800" });
+
           throw ctx.error(malformed, { "column\ud800": ["bad\u0000", "C:\\u0000"] });
         },
       });
@@ -726,6 +730,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
             return await ctx.step(write, undefined, { attempts: 2 });
           } catch (e) {
             if (malformed.is(e)) details = e.details;
+
             throw e;
           }
         },
@@ -826,6 +831,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
             await release.promise;
             aborted.push(ctx.signal?.aborted);
             if (fails) throw new Error("late failure");
+
             return "late success";
           },
         });
@@ -900,6 +906,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         const wf = workflow({
           async handler(ctx) {
             if (ctx.workflow.runId === "removed") return "would complete";
+
             await ctx.step(replacement, undefined, { step: "renamed" });
             await ctx.sleep({ delay: 0 });
           },
@@ -1144,6 +1151,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
             await ctx.step(rejected);
           } catch (error) {
             if (!(error instanceof AppError)) throw error;
+
             await ctx.sleep({ delay: 0 });
             return { code: error.code, details: error.details };
           }

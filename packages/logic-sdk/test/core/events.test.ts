@@ -48,6 +48,7 @@ test("waitUntil, set once on the registry: run returns after commit, listeners f
     waitUntil: (p) => void later.push(p),
     wrap: async ({ kind }, next) => {
       if (kind === "listener") await deliver.promise;
+
       return next();
     },
   });
@@ -266,6 +267,7 @@ test("listener `when`: false, and the event gets no job for it; it sees the pars
     when: (order) => {
       seen.push(order);
       if (order.total < 0) throw new Error("a bug in when");
+
       return order.total > 5000;
     },
     async handler(_ctx, order) {

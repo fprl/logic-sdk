@@ -28,6 +28,7 @@ if (url) {
 
 function pgRace(title: string, run: (db: Connections) => Promise<void>) {
   if (!url) return;
+
   test(
     title,
     async () => {
@@ -195,6 +196,7 @@ pgRace("workflow ordering and timestamps survive a DST fold and a non-ISO DateSt
 
     expect(claim).toMatchObject({ runId: "older" });
     if (!claim) throw new Error("workflow was not claimed");
+
     await query("set datestyle to 'SQL, DMY'");
     expect(await database.transaction((db) => store.loadReplay(db, claim))).toMatchObject({
       createdAt: "2026-11-01T04:00:00.000Z",
@@ -323,6 +325,7 @@ for (const renewal of ["loses its receipt", "throws"] as const) {
           const rows = await database.query(client, text, params);
           if (text === statements.fail && rows.length) terminals.add(client);
           if (text === statements.extend && !rows.length) losses.add(client);
+
           return rows;
         },
         async transaction(run) {
@@ -504,9 +507,11 @@ pgRace("sweepers recover interrupted claims while running and expired turns race
         async afterCommit({ claims }) {
           for (const claim of claims) {
             if (++claimed % 3 !== 0) continue;
+
             const id = String(claim.run_id);
             if (gates.has(id)) await pause(id, true);
             else killed.push(id);
+
             throw interrupted;
           }
         },
@@ -520,6 +525,7 @@ pgRace("sweepers recover interrupted claims while running and expired turns race
   const sweep = (worker: typeof controlApp) =>
     worker.jobs.sweep({ limit: 1 }).catch((error) => {
       if (error !== interrupted) throw error;
+
       return noWork;
     });
 

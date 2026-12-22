@@ -279,6 +279,7 @@ test("ctx.schedule replace: in tests too, a newer call to the function with the 
     async handler(ctx, { bookingId, delay, twice }) {
       await ctx.db.transaction(async (tx) => {
         if (twice) await ctx.schedule(remind, { bookingId }, { delay: 0, replace: true, db: tx }); // the later one in this transaction wins
+
         await ctx.schedule(remind, { bookingId }, { delay, replace: true, db: tx });
       });
     },

@@ -14,7 +14,9 @@ export const list = fn({
   input: z.object({}).optional(),
   authorize: agent,
   output: z.array(Enquiry),
-  handler: (ctx) => ctx.db.select().from(enquiries).where(eq(enquiries.accountId, ctx.scope.accountId)),
+  async handler(ctx) {
+    return ctx.db.select().from(enquiries).where(eq(enquiries.accountId, ctx.scope.accountId));
+  },
 });
 
 /** A guest asks about a property */
@@ -22,27 +24,29 @@ export const create = fn({
   input: z.object({ propertyId: z.uuid(), guestEmail: z.email(), message: z.string().min(1) }),
   authorize: anyone,
   output: Enquiry,
-  handler: (ctx, input) =>
-    ctx.db.transaction(async (tx) => {
+  async handler(ctx, input) {
+    return ctx.db.transaction(async (tx) => {
       const [e] = await tx
         .insert(enquiries)
         .values({ ...input, accountId: ctx.scope.accountId })
         .returning();
 
       return e!;
-    }),
+    });
+  },
 });
 
 /** An enquiry turned into a confirmed booking */
 export const markWon = fn({
   input: z.object({ enquiryId: z.uuid() }),
-  handler: (ctx, input) =>
-    ctx.db.transaction(async (tx) => {
+  async handler(ctx, input) {
+    return ctx.db.transaction(async (tx) => {
       await tx
         .update(enquiries)
         .set({ status: "won" })
         .where(and(eq(enquiries.id, input.enquiryId), eq(enquiries.accountId, ctx.scope.accountId)));
-    }),
+    });
+  },
 });
 
 /**

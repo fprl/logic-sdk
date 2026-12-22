@@ -7,7 +7,12 @@ Meta is app-defined data about a definition, such as a tag or an AI tool descrip
 
 <Diagram caption="The same meta can give wrap a tag and give an AI tool a description.">
   <Fan>
-    <Node slot="from" title="meta" subtitle="Data on the function" tone="accent" />
+    <Node
+      slot="from"
+      title="meta"
+      subtitle="Data on the function"
+      tone="accent"
+    />
     <Node title="wrap" subtitle="Reads the call metadata" />
     <Node title="toAITool" subtitle="Reads the tool description" />
   </Fan>
@@ -27,7 +32,10 @@ const { fn, createRegistry } = init<{
 /** List the guest's bookings. */
 const list = fn({
   authorize: anyone,
-  meta: { tags: ["bookings"], ai: { description: "Use when asked to list bookings" } },
+  meta: {
+    tags: ["bookings"],
+    ai: { description: "Use when asked to list bookings" },
+  },
   async handler() {
     return [];
   },
@@ -37,6 +45,7 @@ createRegistry({
   modules: { bookings: { list } },
   wrap: async (call, next) => {
     console.log(call.id, call.meta?.tags);
+
     return next();
   },
 });

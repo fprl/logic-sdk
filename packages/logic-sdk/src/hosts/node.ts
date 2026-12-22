@@ -37,7 +37,9 @@ const MAX_WAIT = 30_000;
  *
  * ```ts
  * import { work } from "logic-sdk/node";
+ *
  * const stop = work(registry, { concurrency: 5 });
+ *
  * process.on("SIGTERM", async () => { await stop(); process.exit(0); });
  * ```
  */
@@ -68,6 +70,7 @@ export function work(
   /** Resolves after `delay` milliseconds, or at once on `stop()`. */
   function sleep(delay: number) {
     if (stopping) return Promise.resolve();
+
     return new Promise<void>((resolve) => {
       const wake = () => {
         clearTimeout(timer);

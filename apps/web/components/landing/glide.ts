@@ -6,6 +6,7 @@
 /** Put a pill over an item, by transform. Without `animate`, it jumps there. */
 export function place(pill: HTMLElement, item: HTMLElement, animate = true) {
   if (!animate) pill.style.transition = "none";
+
   pill.style.width = `${item.offsetWidth}px`;
   pill.style.height = `${item.offsetHeight}px`;
   pill.style.transform = `translate(${item.offsetLeft}px, ${item.offsetTop}px)`;

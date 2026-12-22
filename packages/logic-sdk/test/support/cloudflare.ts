@@ -25,6 +25,7 @@ export const react = listener({
   async handler(ctx, { what }) {
     if (what === "throw") throw new Error("smtp down");
     if (what === "deny") throw ctx.error(nope);
+
     ran.push(`${what}#${ctx.event.attempt}`);
   },
 });

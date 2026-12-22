@@ -11,7 +11,12 @@ Put the source node in the `from` slot and list the target nodes in branch order
 
 <Diagram caption="An event queues one job for each listener that accepts it.">
   <Fan>
-    <Node slot="from" title="Event" subtitle="A booking is confirmed" icon="↗" />
+    <Node
+      slot="from"
+      title="Event"
+      subtitle="A booking is confirmed"
+      icon="↗"
+    />
     <Node title="Listener" subtitle="Mark the enquiry won" tone="accent">
       <Check>Reads the payload</Check>
     </Node>
@@ -24,7 +29,12 @@ Put the source node in the `from` slot and list the target nodes in branch order
 ```mdx
 <Diagram caption="An event queues one job for each listener that accepts it.">
   <Fan>
-    <Node slot="from" title="Event" subtitle="A booking is confirmed" icon="↗" />
+    <Node
+      slot="from"
+      title="Event"
+      subtitle="A booking is confirmed"
+      icon="↗"
+    />
     <Node title="Listener" subtitle="Mark the enquiry won" tone="accent">
       <Check>Reads the payload</Check>
     </Node>
@@ -98,12 +108,18 @@ import { init } from "logic-sdk";
 import { z } from "zod";
 
 const { fn } = init<{ scope: { actor: string | null } }>();
+
 export const ping = fn({
   input: z.object({ name: z.string() }),
-  handler: async (_ctx, { name }) => `hi ${name}`,
+  async handler(_ctx, { name }) {
+    return `hi ${name}`;
+  },
 });
 ```
 
 ## Generated from the source
 
-<AutoTypeTable path="../../packages/logic-sdk/src/core/types.ts" name="RegistryOptions" />
+<AutoTypeTable
+  path="../../packages/logic-sdk/src/core/types.ts"
+  name="RegistryOptions"
+/>

@@ -78,6 +78,7 @@ const CAN = /^can[A-Z]/;
 const calleeName = (call: Node): string | undefined => {
   if (call.callee?.type === "Identifier") return call.callee.name;
   if (call.callee?.computed) return undefined;
+
   return call.callee?.property?.name;
 };
 
@@ -97,6 +98,7 @@ const boundNames = (id: Node | undefined): string[] => {
 const declaredNames = (d: Node | null | undefined): string[] => {
   if (d?.type === "VariableDeclaration") return d.declarations.flatMap((v: Node) => boundNames(v.id));
   if ((d?.type === "FunctionDeclaration" || d?.type === "ClassDeclaration") && d.id) return [d.id.name];
+
   return [];
 };
 
@@ -110,8 +112,10 @@ const topConsts = (program: Node): { statement: Node; d: Node }[] =>
 function walk(node: unknown, visit: (n: Node) => void): void {
   if (!node || typeof node !== "object") return;
   if (Array.isArray(node)) return node.forEach((n) => walk(n, visit));
+
   const n = node as Node;
   if (typeof n.type === "string") visit(n);
+
   for (const key in n) if (key !== "parent") walk(n[key], visit);
 }
 
@@ -175,6 +179,7 @@ const ctxIn = (fns: Node[], param: number | "any") => {
 
   const kindOf = (call: Node): Call | undefined => {
     if (call.callee.type === "Identifier") return direct.get(call.callee.name);
+
     const prop =
       call.callee.type === "MemberExpression" && !call.callee.computed ? call.callee.property?.name : undefined;
 
@@ -188,6 +193,7 @@ const ctxIn = (fns: Node[], param: number | "any") => {
       c.type === "MemberExpression" && !c.computed ? BUILT_INS.find((b) => b === c.property?.name) : undefined;
 
     if (!name) return undefined;
+
     const o = unwrap(c.object);
     const isError =
       o?.type === "Identifier"
@@ -210,15 +216,18 @@ const ctxIn = (fns: Node[], param: number | "any") => {
     }
 
     if (callee || path.at(-1) === "length") path.pop();
+
     const held = cur?.type === "Identifier" ? configNames.get(cur.name) : undefined;
     if (held !== undefined) return path.reduce(keyPath, held);
     if (path[0] === "config" && onCtx(cur)) return path.slice(1).join(".");
+
     return undefined;
   };
 
   // aliases, in source order: `const { run, config } = ctx`, `const c = ctx.config`, `const { maxItems } = c.orders`
   walk(fns, (n) => {
     if (n.type !== "VariableDeclarator") return;
+
     const init = unwrap(n.init);
     if (n.id?.type === "ObjectPattern" && init?.type === "Identifier" && names.has(init.name)) {
       return fromPattern(n.id, false);
@@ -276,6 +285,7 @@ function createReader(root: string) {
   const read = (file: string): Parsed => {
     let r = parsed.get(file);
     if (!r) parsed.set(file, (r = parseFile(root, file)));
+
     return r;
   };
 
@@ -295,6 +305,7 @@ function parseFile(root: string, file: string) {
   const loc = (offset: number): Loc => {
     let line = lineStarts.findIndex((start) => start > offset);
     if (line === -1) line = lineStarts.length;
+
     return { file: relative(root, file), line, column: offset - lineStarts[line - 1]! + 1 };
   };
 
@@ -302,6 +313,7 @@ function parseFile(root: string, file: string) {
   const docAt = (start: number) => {
     const c = result.comments.findLast((c) => c.end <= start);
     if (!c || c.type !== "Block" || !c.value.startsWith("*") || text.slice(c.end, start).trim()) return undefined;
+
     const lines = c.value
       .slice(1)
       .split("\n")
@@ -323,17 +335,20 @@ function registryModules({ read, resolve }: Reader, { declOf }: ModuleGraph, roo
   const moduleListDirs: string[] = [];
   walk(read(registryFile).program, (n) => {
     if (n.type !== "Property" || n.computed || idName(n.key) !== "modules") return;
+
     let file = registryFile;
     let object = unwrap(n.value);
     if (object?.type === "Identifier") {
       const decl = declOf(file, object.name);
       if (!decl) return;
+
       file = decl.file;
       const variable = topConsts(read(file).program).find(({ d }) => d.id?.name === decl.local);
       object = unwrap(variable?.d.init);
     }
 
     if (object?.type !== "ObjectExpression") return;
+
     moduleListDirs.push(dirname(file));
 
     const namespaces: Record<string, string> = {};
@@ -380,9 +395,11 @@ function moduleGraph({ read, resolve }: Reader) {
   const importsOf = (file: string) => {
     let out = importCache.get(file);
     if (out) return out;
+
     importCache.set(file, (out = new Map()));
     for (const s of read(file).program.body) {
       if (s.type !== "ImportDeclaration" || s.importKind === "type") continue;
+
       const from = appFile(file, s.source.value);
       if (from) {
         for (const sp of s.specifiers) {
@@ -390,6 +407,7 @@ function moduleGraph({ read, resolve }: Reader) {
           if (sp.type === "ImportNamespaceSpecifier") name = "*";
           else if (sp.type === "ImportDefaultSpecifier") name = "default";
           else name = idName(sp.imported);
+
           out.set(sp.local.name, { from, name });
         }
       }
@@ -404,6 +422,7 @@ function moduleGraph({ read, resolve }: Reader) {
     const imp = importsOf(file).get(name);
     if (!imp) return { file, local: name };
     if (imp.name === "*") return undefined;
+
     return exportsOf(imp.from).get(imp.name);
   };
 
@@ -411,15 +430,18 @@ function moduleGraph({ read, resolve }: Reader) {
   const exportsOf = (file: string): Map<string, Decl> => {
     let out = exportCache.get(file);
     if (out) return out;
+
     exportCache.set(file, (out = new Map())); // set before reading: a cycle of re-exports stops here
     for (const s of read(file).program.body) {
       if (s.exportKind === "type") continue;
       if (s.type === "ExportNamedDeclaration") {
         const from = s.source ? appFile(file, s.source.value) : undefined;
         if (s.source && !from) continue;
+
         for (const name of declaredNames(s.declaration)) out.set(name, { file, local: name });
         for (const sp of s.specifiers) {
           if (sp.exportKind === "type") continue;
+
           const decl = from ? exportsOf(from).get(idName(sp.local)) : declOf(file, idName(sp.local));
           if (decl) out.set(idName(sp.exported), decl);
         }
@@ -448,6 +470,7 @@ type ModuleGraph = ReturnType<typeof moduleGraph>;
 /** The kind of the definer `decl` names: the key it was destructured as from `init()` of "logic-sdk", so aliases work. */
 function definerKind(read: Read, decl: Decl | undefined): DefinerKind | undefined {
   if (!decl) return undefined;
+
   const { program } = read(decl.file);
   const init = program.body
     .filter((s: Node) => s.type === "ImportDeclaration" && s.source.value === "logic-sdk")
@@ -455,6 +478,7 @@ function definerKind(read: Read, decl: Decl | undefined): DefinerKind | undefine
     .find((sp: Node) => sp.type === "ImportSpecifier" && idName(sp.imported) === "init")?.local.name;
 
   if (!init) return undefined;
+
   for (const { d } of topConsts(program)) {
     const call = unwrap(d.init);
     if (
@@ -562,6 +586,7 @@ function collectDefinitions(modules: Source["modules"], graph: ModuleGraph) {
         }
 
         if ((owner.get(path) ?? mod) !== mod) continue;
+
         const kind = kindOfCall(path, call);
         if (kind === "fn") {
           const id = propsOf(call).find((p) => p.key?.name === "id")?.value;
@@ -688,10 +713,13 @@ const scopeOf = (options: Node | undefined): { scope?: string[] } => {
   const o = unwrap(options);
   if (!o) return {};
   if (o.type !== "ObjectExpression") return { scope: ["(dynamic)"] };
+
   const prop = o.properties.find((p: Node) => p.key?.name === "scope");
   if (!prop) return {};
+
   const value = unwrap(prop.value);
   if (value?.type !== "ObjectExpression") return { scope: ["(dynamic)"] };
+
   return {
     scope: value.properties
       .filter((p: Node) => !(p.type === "SpreadElement" && ownScope(unwrap(p.argument))))
@@ -701,6 +729,7 @@ const scopeOf = (options: Node | undefined): { scope?: string[] } => {
 
 const readConfig = (found: Found, key: string | undefined) => {
   if (key === undefined) return;
+
   const k = key || "*"; // "*": all of it escaped (passed on whole), so any key may be read
   if (!found.config.includes(k)) found.config.push(k);
 };
@@ -724,6 +753,7 @@ function follow(
 
     if (n.type !== "CallExpression") return;
     if (n.callee.type === "MemberExpression") callees.add(n.callee); // walked after its call: see the method
+
     for (const arg of n.arguments) {
       const key = ctx.configPath(arg);
       // handed on: a destructured setting, or all of config. A longer path is read as a member expression
@@ -751,6 +781,7 @@ function follow(
     } else if (name && n.callee.type === "Identifier") {
       for (const h of helpers.get(name) ?? []) {
         if (seen.has(h.node)) continue;
+
         seen.add(h.node);
         follow(helpers, h.node.body, h.file, ctxIn([h.node], "any"), found, seen);
       }
@@ -797,6 +828,7 @@ function unreachedDefinitions(
       const path = join(dir, e.name);
       if (e.isDirectory() && e.name !== "node_modules" && !e.name.startsWith(".")) scan(path);
       if (!e.isFile() || !SOURCE.test(e.name) || skipped.test(e.name) || reached.has(path)) continue;
+
       const file = read(path);
       for (const { statement, d, call } of definitionsIn(file.program)) {
         const kind = kindOfCall(path, call);

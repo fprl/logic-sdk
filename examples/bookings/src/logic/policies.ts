@@ -1,9 +1,12 @@
 export type Role = "guest" | "agent" | "owner" | "admin";
+
 export type Actor = { id: string; role: Role };
 
 type Base = { accountId: string; locale: string; requestId: string };
+
 /** Nobody signed in: a guest browsing, pricing a stay, requesting a booking. */
 export type Anonymous = Base & { actor: null };
+
 /** Someone signed in. Policies narrow `ctx.scope` to this. */
 export type Member = Base & { actor: Actor };
 
@@ -21,7 +24,11 @@ const role =
 
 /** No sign-in needed: guests price stays and request bookings. */
 export const anyone = () => true;
+
 export const member = (s: Scope): s is Member => s.actor !== null;
+
 export const staff = role("agent", "owner", "admin");
+
 export const owner = role("owner", "admin");
+
 export const agent = role("agent", "admin");

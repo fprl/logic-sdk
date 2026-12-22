@@ -2,8 +2,11 @@ import { readFile } from "node:fs/promises";
 import postgres from "postgres";
 
 const databaseName = "shop_workers_test";
+
 const url = process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL) : undefined;
+
 if (url) url.pathname = `/${databaseName}`;
+
 export const workersDatabaseUrl = url?.toString();
 
 /** Create a fresh database for Worker tests that commit writes. */

@@ -44,8 +44,13 @@
       "error",
       {
         "blankLine": "always",
-        "prev": ["block-like", "multiline-expression", "multiline-const", "multiline-let"],
+        "prev": ["block-like", "multiline-expression", "multiline-const", "multiline-let", "if"],
         "next": "*"
+      },
+      {
+        "blankLine": "any",
+        "prev": "if",
+        "next": "if"
       },
       {
         "blankLine": "any",
