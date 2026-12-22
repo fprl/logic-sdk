@@ -56,7 +56,7 @@ function* batches(jobs: Job[]) {
   let batch: { body: Job; delaySeconds?: number }[] = [];
   let bytes = 0;
   for (const { body, size } of sized) {
-    if (batch.length && (batch.length === MAX_MESSAGES || bytes + size > MAX_BATCH_BYTES)) {
+    if (batch.length === MAX_MESSAGES || bytes + size > MAX_BATCH_BYTES) {
       yield batch;
       batch = [];
       bytes = 0;

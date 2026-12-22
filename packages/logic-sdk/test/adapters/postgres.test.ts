@@ -139,8 +139,7 @@ const workflowTarget: WorkflowTarget = {
       };
     }
 
-    const client = new PGlite();
-    await client.exec(jobsSchema + workflowsSchema + "CREATE TABLE seam_items (name text NOT NULL)");
+    const client = await openPglite(true);
     return { database: drizzleAdapter(drizzlePglite({ client })), close: () => client.close() };
   },
 };

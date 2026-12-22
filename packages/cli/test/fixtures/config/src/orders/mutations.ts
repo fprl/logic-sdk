@@ -14,12 +14,6 @@ export const place = fn({
   },
 });
 
-/** Quote in the shop's currency */
-export const quote = fn({
-  input: z.object({}),
-  handler: async ({ config }) => ({ currency: config.orders.currency }),
-});
-
 // How show finds config keys: aliases, destructuring, methods, and config passed on whole
 const render = (settings: unknown) => JSON.stringify(settings);
 

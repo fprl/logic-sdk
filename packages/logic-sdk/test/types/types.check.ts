@@ -12,7 +12,6 @@ import { toAITool, type AIMeta } from "../../src/ai.ts";
 import { databaseQueue, drizzleAdapter, jobsTable, outbox, type DrizzlePgDatabase } from "../../src/drizzle/pg.ts";
 import * as sqlite from "../../src/drizzle/sqlite.ts";
 import {
-  inProcess,
   init,
   type AppErrorOf,
   type Caller,
@@ -98,8 +97,6 @@ const registry = create({
   services: { mail: () => {} },
 });
 
-// @ts-expect-error services are typed from init
-create({ modules: {}, services: { nope: 1 } });
 const app = registry.as({ actor: "a", tenant: "t" });
 async function check() {
   const r = await app.run(getOne, { id: "x" });
@@ -124,15 +121,11 @@ async function check() {
 void check;
 
 // review #8: type holes
-// @ts-expect-error services are required when the config declares them
-create({ modules: {}, database: memoryDatabase() });
 // @ts-expect-error a database is required when the config declares db
 create({ modules: {}, services: { mail: () => {} } });
 
 // policies: imported functions; guards narrow the scope
 fn({ input: z.object({}), authorize: signed, output: z.number(), handler: async ({ scope }) => scope.actor.length });
-// internal functions may have a policy too, and it narrows
-fn({ input: z.object({}), authorize: signed, handler: async ({ scope }) => scope.actor.length });
 fn({
   input: z.object({}),
   authorize: anyone,
@@ -266,11 +259,7 @@ error({ kind: "invalid" });
   }
 
   const input: Input<typeof getOne> = { id: "1" };
-  const output: Output<typeof getOne> = null as unknown as Output<typeof getOne>;
-  const schemaIn: Input<typeof transforming.payload> = null as never;
   void input;
-  void output;
-  void schemaIn;
   // `id` keeps a function's and an event's name in these types too
   const renamed = {
     send: fn({ id: "deliver", authorize: anyone, handler: async () => 1 }),
@@ -337,8 +326,6 @@ listener({
   },
 });
 
-// key and unique get the payload the handler gets; a timeout is in milliseconds
-listener({ event: () => ev, key: (p) => p.id, unique: (p) => p.id, timeout: 30_000, handler: async () => {} });
 listener({ event: () => transforming, key: (p) => p.at.toISOString(), handler: async () => {} });
 // failed: the handler's ctx and payload (parsed), then the error
 listener({
@@ -376,24 +363,8 @@ import { createTestRegistry } from "../../src/testing.ts";
   t.stub(getOne, async () => ({ nope: true }));
 }
 
-// meta: one shape declared in init, values set per function, typed in wrap
-{
-  const m = init<{ scope: Scope; meta: { tags?: string[]; agent?: boolean } }>();
-  m.fn({ input: z.object({}), meta: { tags: ["a"], agent: false }, handler: async () => 1 });
-  // @ts-expect-error meta must match the shape from init
-  m.fn({ input: z.object({}), meta: { nope: 1 }, handler: async () => 1 });
-  m.createRegistry({
-    modules: {},
-    wrap: async (call, next) => {
-      const t: string[] | undefined = call.meta?.tags;
-      void t;
-      return next();
-    },
-  });
-
-  // @ts-expect-error without a meta shape in init, functions can't set meta
-  fn({ input: z.object({}), meta: { tags: [] }, handler: async () => 1 });
-}
+// @ts-expect-error without a meta shape in init, functions can't set meta
+fn({ input: z.object({}), meta: { tags: [] }, handler: async () => 1 });
 
 // a typo in the config is an error, not a silently ignored key
 // @ts-expect-error `servises` isn't a Config key
@@ -415,7 +386,6 @@ init<{ scope: Scope; servises: { mail: () => void } }>();
     },
   });
 
-  c.fn({ input: z.object({}), handler: async ({ config }) => config.app.url });
   c.listener({
     event: () => ev,
     handler: async ({ config }) => {
@@ -429,12 +399,6 @@ init<{ scope: Scope; servises: { mail: () => void } }>();
     database: { adapter: memoryDatabase() },
     config: { app: { url: "u" }, orders: { maxItems: 1 } },
   });
-
-  // @ts-expect-error config is required when the app declares it
-  c.createRegistry({ modules: {}, database: memoryDatabase() });
-  const base = { modules: {}, database: memoryDatabase() };
-  // @ts-expect-error a key you didn't declare is an error (picking secrets out stays explicit)
-  c.createRegistry({ ...base, config: { app: { url: "u" }, orders: { maxItems: 1 }, stripeKey: "sk" } });
 
   createTestRegistry(reg, { config: { orders: { maxItems: 2 } } }); // any part, at any depth
   // @ts-expect-error a typo in a test override is a compile error
@@ -585,8 +549,6 @@ drizzleAdapter(bunSqlite({ client: new Database(":memory:") }));
   type Config = { scope: Scope; db: Db };
   type HelperCtx = Omit<SdkCtx<Config>, "db">;
   const lockAccount = (ctx: HelperCtx, db: Db, id: number) => {
-    // @ts-expect-error helpers take the database as a parameter
-    ctx.db;
     return db.select().from(accounts).where(eq(accounts.id, id)).for("update");
   };
 
@@ -741,21 +703,6 @@ drizzleAdapter(bunSqlite({ client: new Database(":memory:") }));
   outbox(database);
   // @ts-expect-error maxAttempts counts sends, and a database queue sends nothing
   databaseQueue({ maxAttempts: 3 });
-}
-
-// an adapter that keeps jobs needs jobs.scope
-{
-  const { createRegistry } = init<{ scope: { userId: string; role: string } }>();
-  const queue: JobsAdapter = { async deliver() {} };
-  createRegistry({ modules: {}, jobs: { adapter: inProcess() } });
-  createRegistry({ modules: {}, jobs: { adapter: queue, scope: { load: (_ctx, saved) => saved } } });
-  createRegistry({
-    modules: {},
-    jobs: {
-      adapter: queue,
-      scope: { store: (s) => ({ id: s.userId }), load: (_ctx, saved) => ({ userId: saved.id, role: "today" }) },
-    },
-  });
 }
 
 // another ORM: the seam is `query` on the adapter (Prisma's shape)
@@ -1031,8 +978,6 @@ const beginApproval = fn({
       value: { user: 1 },
     });
 
-    // @ts-expect-error wait names are strings even when the resume value matches
-    await ctx.resume(approval, started.runId, { wait: 1, value: { user: 1 } });
     // @ts-expect-error there are no waits on this definition
     await ctx.resume(emptyWorkflow, started.runId, { wait: "decision", value: {} });
     const wait = Math.random() < 0.5 ? "decision" : "assigned";

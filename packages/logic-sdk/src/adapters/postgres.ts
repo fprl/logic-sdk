@@ -167,15 +167,15 @@ const workflowStatements: WorkflowsSql = {
     INSERT INTO logic_workflow_steps (workflow, run_id, step, kind, fn, wait, input_hash, status, attempts, max_attempts,
       result, error, step_id, created_at, finished_at, reservation_receipt)
     SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::text::jsonb, $12::text::jsonb, $13, $14::timestamptz, $15::timestamptz, $17::text
-    WHERE $16::text IS NULL OR EXISTS (SELECT 1 FROM logic_workflow_runs
-      WHERE ${workflowKey(1)} AND status IN ('running', 'cancelled') AND receipt = $16)
+    WHERE EXISTS (SELECT 1 FROM logic_workflow_runs
+      WHERE ${workflowKey(1)} AND status = 'running' AND receipt = $16)
     ON CONFLICT (workflow, run_id, step) DO NOTHING RETURNING step`,
   updateStep: `
     UPDATE logic_workflow_steps SET status = $1, attempts = $2, result = $3::text::jsonb, error = $4::text::jsonb,
       finished_at = $5::timestamptz, reservation_receipt = $13::text
     WHERE ${workflowKey(6)} AND step = $8 AND kind = $9 AND status = $10 AND attempts = $11
       AND ($12::text IS NULL OR EXISTS (SELECT 1 FROM logic_workflow_runs
-        WHERE ${workflowKey(6)} AND status IN ('running', 'cancelled') AND receipt = $12)) RETURNING step`,
+        WHERE ${workflowKey(6)} AND status = 'running' AND receipt = $12)) RETURNING step`,
   parkSleep: parkWorkflow,
   parkWait: `UPDATE logic_workflow_runs SET status = 'waiting', waiting_for = $1, wait_step = $2, deadline = $3::timestamptz,
       available_at = $3::timestamptz, ${releaseWorkflow}

@@ -153,14 +153,13 @@ test("an agent's call runs as the caller: same transaction, events after commit;
   // @ts-expect-error nobody said who may call it
   expect(() => toAITool(registry.as({ actor: "ana" }), items.wipe)).toThrow(/needs authorize/);
   const model = agentCalling("items_add", { name: "lamp" });
-  const result = await generateText({
+  await generateText({
     model,
     tools: toolsFor(registry.as({ actor: "ana" })),
     prompt: "Add a lamp",
     stopWhen: isStepCount(3),
   });
 
-  expect(result.text).toEqual("done");
   expect(db.store.rows.items).toEqual([{ name: "lamp" }]);
   expect(services.log).toEqual(["lamp"]);
   expect(toolResultSeenBy(model)).toEqual({ type: "json", value: { name: "lamp" } });

@@ -186,31 +186,6 @@ export const deliveryOf = (l: RegisteredListener, e: Envelope): Delivery => ({
 });
 
 /**
- * A listener's own `scope`, as its jobs keep it: from the parsed payload, when emitted, then `jobs.scope.store`'s pick.
- * Undefined when it declares none (its jobs run as the scope that emitted). A throw fails the emit, naming the listener.
- */
-function declaredScopeOf(
-  l: RegisteredListener,
-  event: string,
-  payload: unknown,
-  stored: (scope: object, what: string) => object,
-): object | undefined {
-  const of = l.listener.scope;
-  if (!of) return undefined;
-  let scope: object;
-  try {
-    scope = of(payload);
-  } catch (error) {
-    throw new Error(
-      `[logic-sdk] ${l.id}'s scope threw on ${event}: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
-  }
-
-  return stored(scope, `${l.id}'s scope`);
-}
-
-/**
  * A try that runs past its timeout: aborts its signal (its `ctx.signal`, and no new `ctx.run` starts) and fails the try,
  * as Laravel's `$timeout` and Oban's `timeout/1` count it. JavaScript can't kill it, so what it still does is ignored.
  */
@@ -224,7 +199,6 @@ async function stopAfter<T>(work: Promise<T>, timeout: number, stop: AbortContro
     }, timeout);
   });
 
-  work.catch(() => {}); // it may still settle after the timeout: not this try's anymore
   try {
     return await Promise.race([work, timedOut]);
   } finally {
@@ -475,8 +449,21 @@ export function makeJobs(deps: JobsDeps) {
       if (delay) job.runAt = new Date(Date.parse(e.occurredAt) + delay).toISOString();
       const key = valueOf(l, "key");
       if (key) job.key = key;
-      const scope = declaredScopeOf(l, e.name, payload, storedScope);
-      if (scope) job.scope = scope;
+      const scopeFor = l.listener.scope;
+      if (scopeFor) {
+        let scope: object;
+        try {
+          scope = scopeFor(payload);
+        } catch (error) {
+          throw new Error(
+            `[logic-sdk] ${l.id}'s scope threw on ${e.name}: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
+        }
+
+        job.scope = storedScope(scope, `${l.id}'s scope`);
+      }
+
       if (l.listener.queue) job.queue = l.listener.queue;
       job.unique = valueOf(l, "unique");
       return job;
@@ -566,7 +553,8 @@ export function makeJobs(deps: JobsDeps) {
     let retryApp = (error: AppError) => error.kind === "conflict";
     const failed = async (error: unknown) => {
       report(error, { ...info, outcome: "failed" });
-      await fail?.(error);
+      if (fail) await fail(error);
+      else await failedStore?.fail(job, error);
       if (afterFailed) {
         await afterFailed(error).catch((e) => report(e, { source: `${info.source} (failed)`, job, attempt }));
       }
@@ -732,14 +720,7 @@ export function makeJobs(deps: JobsDeps) {
   /** A runner whose jobs' own jobs are collected in `queued`. */
   const runnerInto = (queued: Job[]): Runner => ({
     // a job the adapter runs here and doesn't record itself (inProcess) is kept by the store, if there's one
-    run: async (job, options) => {
-      if (job.kind === "workflow") return runJob(job, options, queued);
-      return runJob(
-        job,
-        { ...options, fail: options?.fail ?? (failedStore && ((error) => failedStore.fail(job, error))) },
-        queued,
-      );
-    },
+    run: (job, options) => runJob(job, options, queued),
     report: (e, job, attempt) => report(e, infoOf(job, attempt)),
     ...(deps.claimNext && {
       workflowSweep: {
@@ -813,8 +794,7 @@ export function makeJobs(deps: JobsDeps) {
         return "done";
       }
 
-      if (job.kind === "workflow") return runJob(job, options);
-      return runJob(job, { attempt: options?.attempt, fail: failedStore && ((error) => failedStore.fail(job, error)) });
+      return runJob(job, options);
     },
     async tick(at = now()) {
       const jobs = due(at);

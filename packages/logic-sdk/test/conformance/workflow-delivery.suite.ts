@@ -150,7 +150,7 @@ export function workflowDeliverySuite(name: string, target: WorkflowTarget) {
       }
     });
 
-    both(
+    check(
       "each job due now goes to a local worker that takes its queue, and the request runs the rest",
       async ({ app }) => {
         const seen: string[] = [];

@@ -1,14 +1,8 @@
-import type {
-  OwnedRun,
-  WorkflowClock,
-  WorkflowStore,
-  SettlingStep,
-  JournalEntry,
-} from "../adapters/stored-workflows.ts";
+import type { WorkflowClock, WorkflowStore, SettlingStep, JournalEntry } from "../adapters/stored-workflows.ts";
 import { AppError, type ErrorKind } from "./errors.ts";
 import type { Fn, RegisteredError, Schema, SqlDatabase, WorkflowCtx, WorkflowDef, WorkflowFailure } from "./types.ts";
 import { decodeWorkflowValue, encodeWorkflowValue } from "./workflow-values.ts";
-import { decideStep, type StepKind } from "./workflows.ts";
+import type { StepKind, WorkflowClaim } from "./workflows.ts";
 
 const endWorkflowTurn = Symbol("end workflow turn");
 
@@ -80,7 +74,7 @@ function rebuildError(error: RecordedError, definitions: readonly RegisteredErro
 }
 
 /** The transaction that installed the receipt has committed before the handler can run. */
-export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<WorkflowFailure | undefined> {
+export async function runWorkflowTurn(run: WorkflowClaim, deps: TurnDeps): Promise<WorkflowFailure | undefined> {
   const { sql, store, clock, definition } = deps;
   const started = clock() ?? Date.now();
   const controller = new AbortController();
@@ -239,37 +233,30 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
       dispatch: (entry: JournalEntry | undefined) => Promise<StepResult>,
     ): Promise<StepResult> => {
       const entry = journal.get(step);
-      const decision = decideStep(entry?.kind ?? kind, entry?.status ?? "absent", "replay", {
-        matches: !entry || (entry.kind === kind && matches(entry)),
-        hasRoom: entries < 1_000,
-        blockedByUnresolved: Boolean(inherited && inherited.step !== step),
-      });
-
-      switch (decision) {
-        case "return":
-          return { value: entry!.result };
-        case "throw":
-          return replayError(step, entry!.error as RecordedError);
-        case "unknownOutcome":
-          return unknownOutcome(inherited!.step);
-        case "diverged":
-          return fail({
-            reason: "diverged",
-            step,
-            message: `Workflow ${run.workflow} changed the kind, target, or input for ${step}. Restore the recorded step.`,
-          });
-        case "limit":
-          return fail({
-            reason: "limit",
-            step,
-            message: "The run reached 1,000 steps. Split the work into separate runs.",
-          });
-        default: {
-          const result = await dispatch(entry);
-          if (!entry && (!("error" in result) || errors.has(result.error))) entries++;
-          return result;
-        }
+      const matched = !entry || (entry.kind === kind && matches(entry));
+      const settled = entry?.status === "done" || entry?.status === "error";
+      if (inherited && !settled && (inherited.step !== step || !matched)) return unknownOutcome(inherited.step);
+      if (!matched) {
+        return fail({
+          reason: "diverged",
+          step,
+          message: `Workflow ${run.workflow} changed the kind, target, or input for ${step}. Restore the recorded step.`,
+        });
       }
+
+      if (entry?.status === "done") return { value: entry.result };
+      if (entry?.status === "error") return replayError(step, entry.error as RecordedError);
+      if (!entry && entries >= 1_000) {
+        return fail({
+          reason: "limit",
+          step,
+          message: "The run reached 1,000 steps. Split the work into separate runs.",
+        });
+      }
+
+      const result = await dispatch(entry);
+      if (!entry && (!("error" in result) || errors.has(result.error))) entries++;
+      return result;
     };
 
     function admit(timer?: string): boolean {
@@ -355,7 +342,7 @@ export async function runWorkflowTurn(run: OwnedRun, deps: TurnDeps): Promise<Wo
 
       const result = await applyWrite(() =>
         settleSchedule(
-          (client) => store.recordFailure(client, run, step, error, retryable, clock, settlement),
+          (client) => store.recordStep(client, run, step, { error, retryable }, clock, settlement),
           (outcome) => outcome === "backedOff",
         ),
       );

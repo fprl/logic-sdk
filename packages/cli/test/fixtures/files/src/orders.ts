@@ -6,12 +6,6 @@ import * as stock from "./stock";
 // An explicit id: what jobs store, so the export can be renamed
 export const placed = event({ id: "created", payload: z.object({ sku: z.string() }) });
 
-/** How many orders */
-export const count = fn({
-  input: z.object({}),
-  handler: async ({ db }) => db.rows.length,
-});
-
 /** Place an order */
 export const place = fn({
   input: z.object({ sku: z.string() }),

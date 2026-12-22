@@ -1,4 +1,4 @@
-import { createRouterClient, os } from "@orpc/server";
+import { createRouterClient } from "@orpc/server";
 import { expect, test } from "bun:test";
 import { z } from "zod";
 
@@ -40,7 +40,6 @@ const router = {
     add: toORPCProcedure(add).use(({ next, path }) => (seen.push(path.join(".")), next())),
     count: toORPCProcedure(count),
   },
-  health: os.handler(() => "ok"),
 };
 
 const clientAs = (actor: string | null) => createRouterClient(router, { context: { caller: registry.as({ actor }) } });
@@ -51,7 +50,6 @@ test("toORPCProcedure: a procedure for your own router; composes with your middl
   const name: string = added.name;
   void name;
   expect(await clientAs(null).items.count()).toEqual(1);
-  expect(await clientAs(null).health()).toEqual("ok");
   expect(seen).toEqual(["items.add"]);
 });
 

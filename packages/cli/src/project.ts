@@ -8,26 +8,30 @@ import { parseEnv } from "node:util";
 
 import { analyze, type BuiltIn, type DefinerKind, type Edge, type Loc, type WorkflowEdge } from "./analyze.ts";
 
-export interface FnInfo {
-  /** The registry's id. A private function has none: `files.(private) record`, its name in traces plus its variable name, or `files.<id>` when it sets `id`. */
+interface CallerInfo {
+  /** The registry id, or the trace id plus variable name of an unnamed private function (`files.(private) record`). */
   id: string;
+  module: string;
+  /** The export name: how the source refers to it (the id can differ). */
+  name: string;
+  description: string | null; // the JSDoc above it, first paragraph
+  at: Loc | null;
+  runs: Edge[];
+  workflowCalls: WorkflowEdge[];
+  emits: Edge[];
+  schedules: Edge[];
+}
+
+export interface FnInfo extends CallerInfo {
   /** Its module's index doesn't export it: only `ctx.run` from that module's own code runs it. */
   private: boolean;
-  module: string;
-  name: string;
   kind: "fn";
-  description: string | null; // the JSDoc above it, first paragraph
   authorize: string | null; // the policy as written in source ("member"), "inline", or null without authorize
   takesInput: boolean; // false: declared without `input`, so it's called as run(fn)
   declaresOutput: boolean; // `output` set; its schema is null when it can't be shown as JSON Schema (a Date, a transform)
   input: JsonSchema | null;
   output: JsonSchema | null;
   meta: unknown;
-  at: Loc | null;
-  runs: Edge[];
-  workflowCalls: WorkflowEdge[];
-  emits: Edge[];
-  schedules: Edge[];
   fails: Edge[]; // the errors it raises itself (ctx.error); what it runs can raise more
   /** Every code a call to it can fail with: its own errors, then what the functions it runs raise, then its built-ins. */
   failsWith: Failure[];
@@ -41,36 +45,16 @@ export interface Failure {
   via: string | null;
   builtIn: boolean; // forbidden, invalidInput or notFound: the library raises it, no error() defines it
 }
-export interface ListenerInfo {
-  id: string;
-  module: string;
-  /** The export name: how the source refers to it (the id can differ). */
-  name: string;
+export interface ListenerInfo extends CallerInfo {
   kind: "listener";
   event: string;
   /** It has a `when`: some events of its kind get no job for it. */
   conditional: boolean;
-  description: string | null;
-  at: Loc | null;
-  runs: Edge[];
-  emits: Edge[];
-  schedules: Edge[];
-  workflowCalls: WorkflowEdge[];
 }
-export interface CronInfo {
-  id: string;
-  module: string;
-  name: string;
+export interface CronInfo extends CallerInfo {
   kind: "cron";
   schedule: string;
   timezone: string;
-  description: string | null;
-  at: Loc | null;
-  /** What its handler runs, read from the source like a listener's. */
-  runs: Edge[];
-  emits: Edge[];
-  schedules: Edge[];
-  workflowCalls: WorkflowEdge[];
 }
 export interface WorkflowInfo {
   id: string;
@@ -112,7 +96,6 @@ export interface UnregisteredInfo {
   at: Loc;
 }
 export interface Project {
-  root: string;
   modules: string[];
   functions: FnInfo[];
   listeners: ListenerInfo[];
@@ -219,16 +202,14 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
   const described = core.describeModules(modules);
 
   // Source is keyed by `<module>.<export>`; ids can differ when a definition sets its own `id`.
-  const workflowDefs = described.workflows;
-  const errorDefs = described.errors;
   const idByExport = new Map<string, string>();
   for (const d of [
     ...described.functions,
     ...described.events,
     ...described.listeners,
     ...described.crons,
-    ...workflowDefs,
-    ...errorDefs,
+    ...described.workflows,
+    ...described.errors,
   ]) {
     idByExport.set(`${d.module}.${d.name}`, d.id);
   }
@@ -250,8 +231,8 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
       authorize: f.fn.authorize ? (s?.authorize ?? (f.fn.authorize.name || "inline")) : null,
       takesInput: f.fn.input !== undefined,
       declaresOutput: f.fn.output !== undefined,
-      input: f.fn.input ? jsonSchemaOf(f.fn.input, "input") : null,
-      output: f.fn.output ? jsonSchemaOf(f.fn.output, "output") : null,
+      input: jsonSchemaOf(f.fn.input, "input"),
+      output: jsonSchemaOf(f.fn.output, "output"),
       meta: f.fn.meta ?? null,
       at: s?.at ?? null,
       runs: real(s?.runs ?? []),
@@ -333,7 +314,7 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
     kind: "cron", // last: `list --json` prints a cron's keys in this order
   }));
 
-  const workflows: WorkflowInfo[] = workflowDefs.map((d) => ({
+  const workflows: WorkflowInfo[] = described.workflows.map((d) => ({
     id: d.id,
     module: d.module,
     name: d.name,
@@ -369,13 +350,13 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
 
   const raisers = [
     ...functions.map((f) => ({ id: f.id, fails: f.fails })),
-    ...[...described.listeners, ...described.crons, ...workflowDefs].map((x) => ({
+    ...[...described.listeners, ...described.crons, ...described.workflows].map((x) => ({
       id: x.id,
       fails: real(src(x)?.fails ?? []),
     })),
   ];
 
-  const errors: ErrorInfo[] = errorDefs.map((e) => ({
+  const errors: ErrorInfo[] = described.errors.map((e) => ({
     id: e.id,
     module: e.module,
     name: e.name,
@@ -384,7 +365,6 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
   }));
 
   return {
-    root,
     modules: Object.keys(modules),
     functions,
     listeners,

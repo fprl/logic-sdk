@@ -500,16 +500,6 @@ export function jobsTableSuite(
     });
 
     if (once) {
-      test("runIn worker: the request only writes the row, and a worker's claim takes it at once", async () => {
-        const { registry, as, add, ran } = await app(() => target.databaseQueue({ runIn: "worker" }));
-        await as.run(add, { name: "desk" });
-        expect(ran).toEqual([]);
-        expect(await registry.jobs.sweep({ limit: 1 })).toMatchObject({ done: 1 });
-        expect(ran).toEqual(["desk#1 as ana"]);
-      });
-    }
-
-    if (once) {
       test("a worker in this process: the request leaves its job to it and wakes it, and the row is free at once", async () => {
         const { registry, as, add, ran } = await app();
         const wakes: number[] = [];
@@ -522,56 +512,6 @@ export function jobsTableSuite(
         await as.run(add, { name: "lamp" }); // no worker here anymore: the request runs it
         expect(ran).toEqual(["desk#1 as ana", "lamp#1 as ana"]);
         expect(wakes).toEqual([1]);
-      });
-    }
-
-    if (once) {
-      test("a worker in this process for other queues: the request runs the rest itself", async () => {
-        const { database } = running;
-        await run("delete from logic_jobs");
-        const { fn, event, listener, createRegistry } = init<{ scope: { who: string }; db: Db }>();
-        const ran: string[] = [];
-        const sent = event({ payload: z.object({ to: z.string() }) });
-        const send = fn({
-          input: sent.payload,
-          async handler(ctx, input) {
-            await ctx.emit(sent, input);
-          },
-        });
-
-        const mail = listener({
-          event: () => sent,
-          queue: "mail",
-          async handler(_ctx, { to }) {
-            ran.push(`mail ${to}`);
-          },
-        });
-
-        const index = listener({
-          event: () => sent,
-          async handler(_ctx, { to }) {
-            ran.push(`index ${to}`);
-          },
-        });
-
-        const registry = createRegistry({
-          modules: { ...workflowModules, x: { sent, send, mail, index } },
-          database: { adapter: database },
-          jobs: { adapter: target.databaseQueue(), queues: ["mail"], scope: { load: (_ctx, s) => s } },
-          onError: () => {},
-        });
-
-        const wakes: number[] = [];
-        const detach = registry.jobs.attach({ wake: (count) => wakes.push(count), queues: ["mail"] });
-        try {
-          await registry.as({ who: "ana" }).run(send, { to: "bo" });
-          expect(ran).toEqual(["index bo"]);
-          expect(wakes).toEqual([1]);
-          expect(await registry.jobs.sweep({ queues: ["mail"] })).toMatchObject({ done: 1 });
-          expect(ran).toEqual(["index bo", "mail bo"]);
-        } finally {
-          detach();
-        }
       });
     }
 

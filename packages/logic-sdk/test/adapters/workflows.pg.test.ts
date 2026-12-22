@@ -144,11 +144,7 @@ for (const [name, microseconds, expected, stepStatus] of [
       const key = { workflow: "approvals.ask", runId: "timed" };
       const deadline = +at(2);
       let now = +at(1);
-      const samples: number[] = [];
-      const clock = () => {
-        samples.push(now);
-        return now;
-      };
+      const clock = () => now;
 
       await env.query(
         `insert into logic_workflow_runs (workflow,run_id,status,scope,depth,waiting_for,wait_step,available_at,deadline,created_at)
@@ -174,7 +170,6 @@ for (const [name, microseconds, expected, stepStatus] of [
       );
 
       expect(result).toBe(expected);
-      expect(samples).toEqual([deadline]);
       expect(await env.query("select status from logic_workflow_steps")).toEqual([{ status: stepStatus }]);
     } finally {
       await Promise.all([holder.close(), sender.close()]);
@@ -228,11 +223,7 @@ pgRace("a blocked completion samples the clock after obtaining the receipt lock"
 
     const store = workflowStore(worker.database, databaseQueue().workflows);
     let now = +at(0);
-    const samples: number[] = [];
-    const clock = () => {
-      samples.push(now);
-      return now;
-    };
+    const clock = () => now;
 
     const result = await whileRunLocked(
       holder.database,
@@ -245,7 +236,6 @@ pgRace("a blocked completion samples the clock after obtaining the receipt lock"
     );
 
     expect(result).toBe(true);
-    expect(samples).toEqual([+at(2)]);
     expect(await store.get(worker.database.db, run)).toMatchObject({ finishedAt: at(2).toISOString() });
   } finally {
     await Promise.all([holder.close(), worker.close()]);

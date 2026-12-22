@@ -25,7 +25,7 @@ export const kind = (k: keyof typeof KIND_COLOR) => paint(KIND_COLOR[k], k);
 
 // eslint-disable-next-line no-control-regex
 const visible = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "").length;
-const pad = (text: string, width: number) => text + " ".repeat(Math.max(0, width - visible(text)));
+const pad = (text: string, width: number) => text + " ".repeat(width - visible(text));
 
 /** Columns sized to their content. On a terminal, the last column is cut to fit the width. */
 export function table(headers: string[], rows: string[][]): string {

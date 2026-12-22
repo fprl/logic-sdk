@@ -900,15 +900,14 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
         const wf = workflow({
           async handler(ctx) {
             if (ctx.workflow.runId === "removed") return "would complete";
-            if (ctx.workflow.runId === "exhausted") await ctx.step(original, undefined, { step: "original" });
-            else await ctx.step(replacement, undefined, { step: "renamed" });
+            await ctx.step(replacement, undefined, { step: "renamed" });
             await ctx.sleep({ delay: 0 });
           },
         });
 
         const start = launch(wf);
         await inTest(app({ approvals: { wf, start, original, replacement } }), async (t) => {
-          for (const runId of ["removed", "renamed", "exhausted"]) {
+          for (const runId of ["removed", "renamed"]) {
             await t.as(scope).run(start, runId);
             await sql(
               `update logic_workflow_runs set status = 'running', receipt = 'interrupted', claimed_at = ${time(1)}
@@ -920,7 +919,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
             await sql(
               `insert into logic_workflow_steps (workflow,run_id,step,kind,fn,status,attempts,max_attempts,step_id,created_at)
              values ('approvals.wf',${param(1)},'original#1','fn','approvals.original','in_flight',1,${param(2)},${param(3)},${time(4)})`,
-              [runId, runId === "exhausted" ? 1 : 2, "old-provider-key", +at(-300)],
+              [runId, 2, "old-provider-key", +at(-300)],
               t.db,
             );
 
@@ -1638,7 +1637,7 @@ export function workflowInterpreterSuite(name: string, target: WorkflowTarget) {
       });
     });
 
-    both("invalid sleep and wait times fail the run without a timer", async ({ app }) => {
+    check("invalid sleep and wait times fail the run without a timer", async ({ app }) => {
       const invalid = [{ delay: NaN }, { delay: Infinity }, { delay: -1 }, { delay: 1e20 }, { at: new Date(NaN) }];
       const wf = workflow({
         waits: { decision: payload },

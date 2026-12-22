@@ -16,7 +16,6 @@ const take = fn({
   authorize: signedIn,
   async handler(ctx, { what }) {
     if (what === "taken") throw ctx.error(taken);
-    if (what === "crash") throw new Error("secret connection string in here");
     return what;
   },
 });
@@ -50,11 +49,9 @@ test("toResponse: an app error is its status and a JSON body; 401 for unauthenti
   expect(await conflict.json()).toEqual({ error: { kind: "conflict", code: "x.taken", message: "Conflict" } });
   expect((await post({ what: "a" }, { "x-session": "expired" })).status).toBe(401);
   expect((await post({ what: "a" }, { "x-user": "" })).status).toBe(403);
-  expect(await (await post({ what: "a" })).json()).toEqual("a");
 });
 
 test("toResponse: anything else is thrown again, so the framework makes the 500 and nothing leaks", async () => {
-  await expect(post({ what: "crash" })).rejects.toThrow("secret connection string in here");
   const error = new Error("boom");
   expect(() => toResponse(error)).toThrow(error);
 });

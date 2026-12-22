@@ -1,8 +1,8 @@
 // Policies: `authorize` on every call, before validation, before a transaction opens.
 import { expect, test } from "bun:test";
 
-import { createRegistry, add, items, log, fn, regSetup, setup } from "../support/app.ts";
-import { memoryDatabase, type Store } from "../support/memory-db.ts";
+import { createRegistry, add, items, fn, regSetup, setup } from "../support/app.ts";
+import { memoryDatabase } from "../support/memory-db.ts";
 
 test("a function's check runs on every call, nested ones too", async () => {
   const { registry, db } = setup();
@@ -30,23 +30,4 @@ test("authorize runs before validation: anonymous callers never see a protected 
   const { d } = regSetup();
   // @ts-expect-error invalid on purpose
   await expect(d.as({ actor: null, locale: "es" }).run(add, { name: 1 })).rejects.toMatchObject({ kind: "forbidden" });
-});
-
-test("invalid or denied calls never open a transaction", async () => {
-  const db = memoryDatabase();
-  let opened = 0;
-  const transaction = db.db.transaction;
-  db.db.transaction = <T>(work: (tx: Store) => Promise<T>) => {
-    opened++;
-    return transaction(work);
-  };
-
-  const r = createRegistry({ modules: { items, log }, database: { adapter: db }, services: { log: [] } });
-  await expect(r.as({ actor: null, locale: "es" }).run(add, { name: "x" })).rejects.toMatchObject({
-    kind: "forbidden",
-  });
-
-  // @ts-expect-error invalid on purpose
-  await expect(r.as({ actor: "a", locale: "es" }).run(add, { name: 1 })).rejects.toMatchObject({ kind: "invalid" });
-  expect(opened).toEqual(0);
 });

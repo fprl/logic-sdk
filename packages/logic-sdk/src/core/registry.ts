@@ -677,12 +677,10 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     checkAttempts(`ctx.schedule(${fnId})`, attempts);
     checkRetries(`ctx.schedule(${fnId})`, attempts);
     checkQueue(`ctx.schedule(${fnId})`, queue);
-    if (replace !== undefined) {
-      if (!jobsAdapter.replaces) {
-        throw new Error(
-          `[logic-sdk] ctx.schedule(${fnId}) replaces a waiting call, but ${yours} can't replace one it already has. Use one that can (${ADAPTERS}).`,
-        );
-      }
+    if (replace !== undefined && !jobsAdapter.replaces) {
+      throw new Error(
+        `[logic-sdk] ctx.schedule(${fnId}) replaces a waiting call, but ${yours} can't replace one it already has. Use one that can (${ADAPTERS}).`,
+      );
     }
 
     // due now (no delay, or an `at` already past): goes out with the call's other jobs, no holding needed
@@ -734,10 +732,9 @@ function build<S extends object, Mods extends Record<string, object>, Cf = unkno
     };
   }
 
-  const scopeToStore = (scope: object) => (jobScope?.store ? jobScope.store(scope) : scope);
   /** What a job keeps of the scope it runs as: `jobs.scope.store`'s pick, as a JSON copy. */
   function storedScope(scope: object, what: string): object {
-    const stored = scopeToStore(scope);
+    const stored = jobScope?.store ? jobScope.store(scope) : scope;
     assertPlain(
       stored,
       what,

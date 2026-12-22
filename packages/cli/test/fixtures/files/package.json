@@ -1,0 +1,1 @@
+{ "name": "fixture-files", "private": true, "logic-sdk": { "registry": "src/logic/custom-registry.ts" } }

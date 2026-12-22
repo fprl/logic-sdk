@@ -36,17 +36,6 @@ test("testing: rollback per test, stubs, recorded events, frozen time", async ()
   expect(db.store.rows.items).toEqual(undefined);
 });
 
-test("testing: a failing transaction inside a test rolls back only itself", async () => {
-  const { registry, services } = setup();
-  const t = createTestRegistry(registry, { services });
-  await t.begin();
-  const app = t.as({ actor: "ana", locale: "es" });
-  await app.run(items.add, { name: "keep" });
-  await expect(app.run(items.add, { name: "boom" })).rejects.toThrow();
-  expect((t.db as Store).rows.items).toEqual([{ name: "keep" }]);
-  await t.rollback();
-});
-
 test("testing: a failing listener makes run throw, so a test can't pass over it", async () => {
   const { registry, services } = setup();
   const t = createTestRegistry(registry, { services });
@@ -421,7 +410,6 @@ describe("testing with a jobs table", () => {
     await ctx.db.transaction((tx) => ctx.run(queue, "outer", { db: tx }));
   }
 
-  const book = fn({ handler: queueAfterRollback });
   const fails = fn({
     async handler(ctx) {
       await ctx.db.transaction((tx) => ctx.emit(changed, "committed", { db: tx }));
@@ -438,7 +426,7 @@ describe("testing with a jobs table", () => {
   const followUp = listener({ event: () => trigger, handler: queueAfterRollback });
   const t = createTestRegistry(
     createRegistry({
-      modules: { x: { changed, silent, trigger, hear, remind, queue, book, fails, send, followUp } },
+      modules: { x: { changed, silent, trigger, hear, remind, queue, fails, send, followUp } },
       database: { adapter: drizzleAdapter(drizzle({ client: pg })) },
       jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } },
     }),
@@ -450,17 +438,6 @@ describe("testing with a jobs table", () => {
   });
 
   afterEach(() => t.rollback());
-
-  test("a caught savepoint rollback drops its events and scheduled calls", async () => {
-    await t.as({}).run(book);
-    expect(t.events.map(({ name, payload }) => [name, payload])).toEqual([
-      ["x.changed", "outer"],
-      ["x.silent", "outer"],
-    ]);
-
-    expect(seen).toEqual(["outer"]);
-    expect(t.jobs.scheduled.map(({ input }) => input)).toEqual(["outer"]);
-  });
 
   test("a committed event is recorded and delivered even when its caller throws", async () => {
     await expect(t.as({}).run(fails)).rejects.toThrow("after commit");

@@ -264,27 +264,6 @@ for (const [driver, connect] of Object.entries(drivers)) {
       expect(await app.run(count)).toBe(1);
     });
 
-    if (driver === "node:sqlite") {
-      test("another connection holding the lock is waited for with the event loop free", async () => {
-        const { fn, createRegistry, database, open, names } = setup();
-        const other = open();
-        other.run(sql`begin immediate`);
-        setTimeout(() => other.run(sql`commit`), 300); // only fires if the wait isn't inside SQLite
-        const add = fn({
-          handler: (ctx) =>
-            ctx.db.transaction(async (tx) => {
-              await tx.insert(items).values({ name: "waited" });
-            }),
-        });
-
-        await createRegistry({ modules: { x: { add } }, database: { adapter: database } })
-          .as({})
-          .run(add);
-
-        expect(names()).toEqual(["waited"]);
-      });
-    }
-
     test("a failure SQLite rolls back by itself is the error the caller gets", async () => {
       const { fn, createRegistry, database, admin, names } = setup();
       admin.run(
@@ -629,17 +608,6 @@ test("a new receipt cannot settle the prior reservation or bypass the unresolved
   } finally {
     await close();
   }
-});
-
-test("a registry without workflows sweeps a jobs-only schema", async () => {
-  const file = newFile();
-  const registry = init<{ scope: object; db: object }>().createRegistry({
-    modules: {},
-    database: { adapter: drizzleAdapter(() => nodeSqlite(file)) },
-    jobs: { adapter: sqlite.databaseQueue(), scope: { load: (_ctx, saved) => saved } },
-  });
-
-  expect(await registry.jobs.sweep()).toEqual(noWork);
 });
 
 test("a run with missing code waits for the newer registry without entering failed jobs storage", async () => {

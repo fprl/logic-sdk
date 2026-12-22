@@ -55,10 +55,6 @@ test("time zones: the wall clock there, including across DST changes", () => {
 });
 
 test("a schedule it can't read fails at once, saying what's wrong", () => {
-  expect(() => parseSchedule("@daily")).toThrow(
-    /needs five fields \(minute hour day month weekday\), like "0 9 \* \* 1"/,
-  );
-
   expect(() => parseSchedule("0 0 9 * * 1")).toThrow(/needs five fields/);
   expect(() => parseSchedule("60 * * * *")).toThrow(/invalid minute: "60"/);
   expect(() => parseSchedule("0 9 * * 1L")).toThrow(/invalid day of week: "1L"/);

@@ -14,7 +14,7 @@ import {
   outbox,
   type DrizzlePgDatabase,
 } from "../../src/drizzle/pg.ts";
-import { init, type JobsAdapter } from "../../src/index.ts";
+import { init } from "../../src/index.ts";
 
 // The real Postgres engine, in process, with the schema we ship.
 const pg = new PGlite();
@@ -38,7 +38,6 @@ const add = fn({
     ctx.db.transaction(async (tx) => {
       await tx.insert(items).values({ name });
       await ctx.emit(added, { name }, { db: tx });
-      if (name === "rolled-back") throw ctx.error(no);
     }),
 });
 
@@ -55,17 +54,6 @@ const react = listener({
 
 const rows = () => db.select().from(jobsTable);
 const makeDue = () => db.update(jobsTable).set({ availableAt: sql`now() - interval '1 second'` });
-function setup(jobs: JobsAdapter = databaseQueue()) {
-  const registry = createRegistry({
-    modules: { x: { added, no, add, react } },
-    database: { adapter: database },
-    jobs: { adapter: jobs, scope: { load: (_ctx, saved) => saved } },
-    onError: () => {},
-  });
-
-  return { registry, app: registry.as({ actor: "ana" }) };
-}
-
 beforeEach(async () => {
   await pg.exec("TRUNCATE logic_jobs, logic_cron_runs, items");
   throws = false;
@@ -120,8 +108,14 @@ test("a job whose scope can't be loaded is discarded: its row is deleted and the
 });
 
 test("a last try that never finished is failed on the next sweep, without running again", async () => {
-  const { app, registry } = setup({ ...databaseQueue(), deliver: async () => {} }); // committed, then the process died
-  await app.run(add, { name: "rug" });
+  const registry = createRegistry({
+    modules: { x: { added, no, add, react } },
+    database: { adapter: database },
+    jobs: { adapter: { ...databaseQueue(), deliver: async () => {} }, scope: { load: (_ctx, saved) => saved } },
+    onError: () => {},
+  });
+
+  await registry.as({ actor: "ana" }).run(add, { name: "rug" }); // committed, then the process died
   await db.update(jobsTable).set({ attempts: 2 }); // it died on its second and last try too
   await makeDue();
   expect(await registry.jobs.sweep()).toEqual({ done: 0, failed: 1, discarded: 0, retrying: 0 });

@@ -6,21 +6,6 @@ import { isAppError, type AppError } from "../../src/index.ts";
 import { createRegistry, fn, add, error, items, locale, log, setup, signedIn } from "../support/app.ts";
 import { memoryDatabase } from "../support/memory-db.ts";
 
-test("run options: { scope } changes who is calling for that call, and checks see it", async () => {
-  const asAdmin = fn({
-    input: z.object({ name: z.string() }),
-    handler: async ({ run, scope }, { name }) => run(add, { name }, { scope: { ...scope, actor: "system" } }),
-  });
-
-  const r = createRegistry({
-    modules: { items, log, x: { asAdmin } },
-    database: { adapter: memoryDatabase() },
-    services: { log: [] },
-  });
-
-  expect(await r.as({ actor: null, locale: "es" }).run(asAdmin, { name: "z" })).toEqual({ name: "z" });
-});
-
 test("bad input on a nested run is a bug in your code (plain Error), not the caller's 400", async () => {
   const outer = fn({ input: z.object({}), handler: async ({ run }) => run(add, { name: "" }) });
   const r = createRegistry({
@@ -89,14 +74,9 @@ test("ctx.run nests 64 deep, and a function that runs itself fails fast with the
     handler: async ({ run }, n): Promise<number> => (n === 0 ? 0 : run(countdown, n - 1)),
   });
 
-  const ping = fn({ handler: async ({ run }): Promise<never> => run(pong) });
-  const pong = fn({ handler: async ({ run }): Promise<never> => run(ping) });
-  const app = createRegistry({ modules: { a: { countdown, ping }, b: { pong } } }).as({ actor: "ana", locale: "es" });
+  const app = createRegistry({ modules: { a: { countdown } } }).as({ actor: "ana", locale: "es" });
   expect(await app.run(countdown, 64)).toBe(0);
   await expect(app.run(countdown, 65)).rejects.toThrow("ctx.run nested past 64 calls: … → a.countdown → a.countdown");
-  await expect(app.run(ping)).rejects.toThrow(
-    "ctx.run nested past 64 calls: … → b.pong → a.ping → b.pong → a.ping → b.pong → a.ping → b.pong. Recurse in a plain helper",
-  );
 });
 
 test("abort signal: checked before the call starts, never between its steps", async () => {

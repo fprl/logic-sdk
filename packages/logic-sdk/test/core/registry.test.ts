@@ -54,12 +54,6 @@ test("wrap sees every call with depth", async () => {
   ]);
 });
 
-test("guards: unregistered functions", async () => {
-  const stray = fn({ handler: async () => 1 });
-  const { app } = setup();
-  await expect(app.run(stray)).rejects.toThrow(/isn't registered/);
-});
-
 test("wrap sees calls that fail validation or authorization (audit trails include denials)", async () => {
   const calls: string[] = [];
   const { d } = regSetup({

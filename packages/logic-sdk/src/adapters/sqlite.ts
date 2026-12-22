@@ -165,8 +165,8 @@ const workflowStatements: WorkflowsSql = {
       result, error, step_id, created_at, finished_at, reservation_receipt)
     SELECT workflow, run_id, step, kind, fn, wait, input_hash, status, attempts, max_attempts,
       result, error, step_id, created_at, finished_at, reservation_receipt FROM args
-    WHERE args.receipt IS NULL OR EXISTS (SELECT 1 FROM logic_workflow_runs
-      WHERE workflow = args.workflow AND run_id = args.run_id AND status IN ('running', 'cancelled') AND receipt = args.receipt)
+    WHERE EXISTS (SELECT 1 FROM logic_workflow_runs
+      WHERE workflow = args.workflow AND run_id = args.run_id AND status = 'running' AND receipt = args.receipt)
     ON CONFLICT (workflow, run_id, step) DO NOTHING RETURNING step`,
   updateStep: `
     WITH args(status, attempts, result, error, finished_at, workflow, run_id, step, kind, old_status, old_attempts, receipt, reservation_receipt)
@@ -177,7 +177,7 @@ const workflowStatements: WorkflowsSql = {
       AND logic_workflow_steps.step = args.step AND logic_workflow_steps.kind = args.kind
       AND logic_workflow_steps.status = args.old_status AND logic_workflow_steps.attempts = args.old_attempts
       AND (args.receipt IS NULL OR EXISTS (SELECT 1 FROM logic_workflow_runs
-        WHERE workflow = args.workflow AND run_id = args.run_id AND status IN ('running', 'cancelled') AND receipt = args.receipt))
+        WHERE workflow = args.workflow AND run_id = args.run_id AND status = 'running' AND receipt = args.receipt))
     RETURNING step`,
   parkSleep: parkWorkflow,
   parkWait: `WITH timer(name, step, at, timed) AS (VALUES (?, ?, ?, ?))
