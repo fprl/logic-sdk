@@ -1,17 +1,15 @@
 import { PGlite } from "@electric-sql/pglite";
 import { btree_gist } from "@electric-sql/pglite/contrib/btree_gist";
 import { drizzle as pglite } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
 import { drizzle as postgresJs } from "drizzle-orm/postgres-js";
 import { createTestRegistry } from "logic-sdk/testing";
 import postgres from "postgres";
 import { afterEach, beforeEach } from "vitest";
 
-import { migration } from "../src/db/migration";
 import type { Role, Scope } from "../src/logic/policies";
 import { makeRegistry } from "../src/logic/registry";
 import { memoryMailer, memoryPayments } from "../src/logic/services";
-
-export { migration };
 
 /**
  * The database for a test file. With DATABASE_URL (CI, `bun run test:pg`) it's real Postgres through the same
@@ -28,8 +26,8 @@ export async function setup() {
   }
 
   const pg = new PGlite({ extensions: { btree_gist } });
-  await pg.exec(migration);
   const db = pglite({ client: pg });
+  await migrate(db, { migrationsFolder: "src/db/migrations" });
 
   return { db, registry: makeRegistry(db, { mailer: memoryMailer(), payments: memoryPayments() }) };
 }

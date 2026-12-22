@@ -37,14 +37,19 @@ src/
 
 Each host builds its own registry from the same `modules`: no shared factory. Anything that needs the shop imports `shop/<host>`, never the entry, so importing it starts no server. In your app there's one host. Three share one folder here only to show `logic/` doesn't change.
 
+Run `bun install` from the repository root. Run `bun run build` there. Open `examples/shop` and run these commands.
+
 ```bash
 bun run db && bun run db:migrate   # Postgres 17 in Docker on 127.0.0.1:5442
+bun run db:seed                    # add the demo products
 bun run dev                        # Node on http://localhost:3000
 bun run dev:worker                 # Workers on http://localhost:8787
 ANTHROPIC_API_KEY=... bun run dev:next   # Next.js on http://localhost:3200
 bun run test                       # the rules on PGlite in-process: no Docker needed
 bun run test:pg                    # plus the Worker inside workerd, on Docker Postgres
 ```
+
+The tables are in `src/db/schema.ts`. Run `bun run db:generate` after schema changes or SDK upgrades, then `bun run db:migrate`. Tests use the same migrations and seed. Run `db:seed` again to add missing products.
 
 ```bash
 curl localhost:3000/products

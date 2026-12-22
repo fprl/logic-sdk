@@ -1,19 +1,14 @@
-import { drizzle } from "drizzle-orm/postgres-js";
 import { databaseQueue, drizzleAdapter } from "logic-sdk/drizzle/pg";
 import { after } from "next/server";
-import postgres from "postgres";
 
+import { db } from "../db/client";
 import { createRegistry } from "../logic/init";
 import { modules } from "../logic/modules";
 
 // Next.js: one pool for the server (dev hot reload opens a new pool per reload; fine for a demo).
 export const shop = createRegistry({
   modules,
-  database: {
-    adapter: drizzleAdapter(
-      drizzle({ client: postgres(process.env.DATABASE_URL ?? "postgres://postgres:postgres@localhost:5442/postgres") }),
-    ),
-  },
+  database: { adapter: drizzleAdapter(db) },
   services: { mailer: { send: async (mail) => console.log("[mail]", mail) } }, // swap for Resend, Postmark...
   config: {
     app: { url: process.env.APP_URL ?? "http://localhost:3200" },

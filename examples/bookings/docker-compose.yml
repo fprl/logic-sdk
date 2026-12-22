@@ -5,3 +5,7 @@ services:
       POSTGRES_PASSWORD: postgres
     ports:
       - "127.0.0.1:5440:5432"
+    healthcheck:
+      test: pg_isready -U postgres -h localhost # over TCP: only up once the first setup is done
+      interval: 1s
+      retries: 30

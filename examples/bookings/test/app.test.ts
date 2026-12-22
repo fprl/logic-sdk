@@ -1,11 +1,10 @@
 import { eq } from "drizzle-orm";
 import type { Caller } from "logic-sdk";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { enquiries as enquiriesTable, holds } from "../src/db/schema";
 import * as availability from "../src/logic/availability";
 import * as bookings from "../src/logic/bookings";
-import { confirmPaid } from "../src/logic/bookings/checkout";
 import * as enquiries from "../src/logic/enquiries";
 import type { Scope } from "../src/logic/policies";
 import * as pricing from "../src/logic/pricing";
@@ -206,7 +205,7 @@ test("owner blocks go through availability's rules", async () => {
   ).rejects.toMatchObject({ kind: "not_found" });
 });
 
-test("checkout: charges, confirms, refunds when confirming fails", async () => {
+test("checkout: charges and confirms, or refunds when the booking was cancelled meanwhile", async () => {
   const guest = t.as(scopeAs("guest"));
   const p = await seedProperty(guest);
   const b = await guest.run(bookings.request, {
@@ -227,13 +226,21 @@ test("checkout: charges, confirms, refunds when confirming fails", async () => {
     guestEmail: "h@x.com",
   });
 
-  t.stub(confirmPaid, async () => {
-    throw new Error("confirmation failed");
+  // an agent cancels the booking while the guest pays
+  const agent = t.as(scopeAs("agent"));
+  const { charge } = payments;
+  vi.spyOn(payments, "charge").mockImplementationOnce(async (input) => {
+    await agent.run(bookings.cancel, { bookingId: b2.id });
+
+    return charge(input);
   });
 
-  await expect(guest.run(bookings.checkout, { bookingId: b2.id })).rejects.toThrow(/confirmation failed/);
+  await expect(guest.run(bookings.checkout, { bookingId: b2.id })).rejects.toMatchObject({
+    code: "bookings.notPending",
+  });
+
   expect(payments.charges.get("ch_2")).toEqual({ amount: 420_00, refunded: true });
-  expect((await t.as(scopeAs("agent")).run(bookings.get, { bookingId: b2.id })).status).toEqual("pending");
+  expect((await agent.run(bookings.get, { bookingId: b2.id })).status).toEqual("cancelled");
 
   // no forged admin: the guest can pay, but still can't read or confirm bookings directly
   await expect(guest.run(bookings.get, { bookingId: b.id })).rejects.toMatchObject({ kind: "forbidden" });

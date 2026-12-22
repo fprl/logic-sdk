@@ -1,16 +1,17 @@
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
 import { databaseQueue, drizzleAdapter } from "logic-sdk/drizzle/pg";
-import { readFileSync } from "node:fs";
 
+import { seed } from "../src/db/seed";
 import { createRegistry, type Mailer } from "../src/logic/init";
 import { modules } from "../src/logic/modules";
 import type { Scope } from "../src/logic/policies";
 
 /** The real Postgres engine, in process (PGlite): no Docker needed. Each test is a rolled-back transaction. */
-const pg = new PGlite();
-
-await pg.exec(readFileSync(new URL("../src/db/migrate.sql", import.meta.url), "utf8"));
+const db = drizzle({ client: new PGlite() });
+await migrate(db, { migrationsFolder: "src/db/migrations" });
+await seed(db);
 
 export function memoryMailer() {
   const sent: Parameters<Mailer["send"]>[0][] = [];
@@ -20,7 +21,7 @@ export function memoryMailer() {
 
 export const shop = createRegistry({
   modules,
-  database: { adapter: drizzleAdapter(drizzle({ client: pg })) },
+  database: { adapter: drizzleAdapter(db) },
   services: { mailer: memoryMailer() },
   config: { app: { url: "https://shop.test" }, orders: { maxItems: 10 } },
   jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } },

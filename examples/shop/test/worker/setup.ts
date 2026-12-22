@@ -1,5 +1,8 @@
-import { readFile } from "node:fs/promises";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
+
+import { seed } from "../../src/db/seed.ts";
 
 const databaseName = "shop_workers_test";
 
@@ -15,9 +18,11 @@ export default async function setup() {
   await admin`drop database if exists ${admin(databaseName)} with (force)`;
   await admin`create database ${admin(databaseName)}`;
 
-  const db = postgres(workersDatabaseUrl!, { max: 1, onnotice: () => {} });
-  await db.unsafe(await readFile("src/db/migrate.sql", "utf8")).simple();
-  await db.end();
+  const sql = postgres(workersDatabaseUrl!, { max: 1, onnotice: () => {} });
+  const db = drizzle({ client: sql });
+  await migrate(db, { migrationsFolder: "src/db/migrations" });
+  await seed(db);
+  await sql.end();
 
   return async () => {
     await admin`drop database if exists ${admin(databaseName)} with (force)`;

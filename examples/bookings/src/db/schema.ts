@@ -1,4 +1,13 @@
-import { date, integer, text, timestamp, uuid, snakeCase } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { check, date, integer, text, timestamp, uuid, snakeCase } from "drizzle-orm/pg-core";
+
+export {
+  jobsTable,
+  cronRunsTable,
+  workflowRunsTable,
+  workflowStepsTable,
+  workflowInboxTable,
+} from "logic-sdk/drizzle/pg";
 
 export const properties = snakeCase.table("properties", {
   id: uuid().primaryKey().defaultRandom(),
@@ -9,14 +18,18 @@ export const properties = snakeCase.table("properties", {
   minNights: integer().notNull().default(1),
 });
 
-export const holds = snakeCase.table("availability_holds", {
-  id: uuid().primaryKey().defaultRandom(),
-  propertyId: uuid().notNull(),
-  from: date().notNull(), // inclusive
-  to: date().notNull(), // exclusive (checkout day)
-  reason: text({ enum: ["booking", "owner_block", "maintenance", "channel_sync"] }).notNull(),
-  sourceId: text().notNull(),
-});
+export const holds = snakeCase.table(
+  "availability_holds",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    propertyId: uuid().notNull(),
+    from: date().notNull(), // inclusive
+    to: date().notNull(), // exclusive (checkout day)
+    reason: text({ enum: ["booking", "owner_block", "maintenance", "channel_sync"] }).notNull(),
+    sourceId: text().notNull(),
+  },
+  (t) => [check("availability_holds_date_range", sql`${t.from} < ${t.to}`)],
+);
 
 export const enquiries = snakeCase.table("enquiries", {
   id: uuid().primaryKey().defaultRandom(),
