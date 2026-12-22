@@ -15,7 +15,10 @@ export const list = fn({
   authorize: agent,
   output: z.array(Enquiry),
   async handler(ctx) {
-    return ctx.db.select().from(enquiries).where(eq(enquiries.accountId, ctx.scope.accountId));
+    return ctx.db.query.enquiries.findMany({
+      where: { accountId: ctx.scope.accountId },
+      orderBy: { createdAt: "desc" },
+    });
   },
 });
 

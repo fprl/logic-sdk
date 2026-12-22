@@ -1,6 +1,7 @@
 import { init } from "logic-sdk";
 import type { DrizzlePgDatabase } from "logic-sdk/drizzle/pg";
 
+import type { relations } from "../db/relations";
 import type { Scope } from "./policies";
 
 /** Settings every function reads as `ctx.config`. Each host fills them from its env. */
@@ -16,7 +17,7 @@ export interface Mailer {
 
 type Config = {
   scope: Scope;
-  db: DrizzlePgDatabase; // PGlite in tests and postgres.js on the hosts
+  db: DrizzlePgDatabase<typeof relations>; // PGlite in tests and postgres.js on the hosts
   services: { mailer: Mailer };
   config: Settings;
 };

@@ -1,4 +1,3 @@
-import { and, eq } from "drizzle-orm";
 import { createSelectSchema } from "drizzle-orm/zod";
 import { z } from "zod";
 
@@ -14,10 +13,9 @@ export const get = fn({
   authorize: anyone,
   output: Property,
   async handler(ctx, { propertyId }) {
-    const [p] = await ctx.db
-      .select()
-      .from(properties)
-      .where(and(eq(properties.accountId, ctx.scope.accountId), eq(properties.id, propertyId)));
+    const p = await ctx.db.query.properties.findFirst({
+      where: { id: propertyId, accountId: ctx.scope.accountId },
+    });
 
     if (!p) throw ctx.error.notFound(); // "properties.notFound"
 

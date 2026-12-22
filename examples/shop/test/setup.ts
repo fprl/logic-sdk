@@ -3,13 +3,14 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { databaseQueue, drizzleAdapter } from "logic-sdk/drizzle/pg";
 
+import { relations } from "../src/db/relations";
 import { seed } from "../src/db/seed";
 import { createRegistry, type Mailer } from "../src/logic/init";
 import { modules } from "../src/logic/modules";
 import type { Scope } from "../src/logic/policies";
 
 /** The real Postgres engine, in process (PGlite): no Docker needed. Each test is a rolled-back transaction. */
-const db = drizzle({ client: new PGlite() });
+const db = drizzle({ client: new PGlite(), relations });
 await migrate(db, { migrationsFolder: "src/db/migrations" });
 await seed(db);
 

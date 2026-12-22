@@ -22,21 +22,17 @@ type Row = typeof bookings.$inferSelect;
 type BookingKey = { accountId: string; bookingId: string };
 
 /** Every read goes through the account. */
-function bookingQuery(db: Db, { accountId, bookingId }: BookingKey) {
-  return db
+export function findBooking(db: Db, { accountId, bookingId }: BookingKey) {
+  return db.query.bookings.findFirst({ where: { id: bookingId, accountId } });
+}
+
+/** Relational queries can't lock a row. */
+export async function lockBooking(db: Db, { accountId, bookingId }: BookingKey) {
+  const [b] = await db
     .select()
     .from(bookings)
-    .where(and(eq(bookings.accountId, accountId), eq(bookings.id, bookingId)));
-}
-
-export async function findBooking(db: Db, key: BookingKey) {
-  const [b] = await bookingQuery(db, key);
-
-  return b;
-}
-
-export async function lockBooking(db: Db, key: BookingKey) {
-  const [b] = await bookingQuery(db, key).for("update");
+    .where(and(eq(bookings.accountId, accountId), eq(bookings.id, bookingId)))
+    .for("update");
 
   return b;
 }

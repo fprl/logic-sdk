@@ -3,6 +3,7 @@ import { cloudflareQueue } from "logic-sdk/cloudflare";
 import { drizzleAdapter, outbox } from "logic-sdk/drizzle/pg";
 import postgres from "postgres";
 
+import { relations } from "../db/relations";
 import { createRegistry } from "../logic/init";
 import { modules } from "../logic/modules";
 
@@ -14,7 +15,7 @@ export const shopFor = (env: Env, ctx: Pick<ExecutionContext, "waitUntil">) =>
     modules,
     database: {
       adapter: drizzleAdapter(
-        drizzle({ client: postgres(env.HYPERDRIVE.connectionString, { max: 5, fetch_types: false }) }),
+        drizzle({ client: postgres(env.HYPERDRIVE.connectionString, { max: 5, fetch_types: false }), relations }),
       ),
     },
     services: { mailer: { send: async (mail) => console.log("[mail]", mail) } }, // swap for Resend, Postmark...

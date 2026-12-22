@@ -1,4 +1,3 @@
-import { eq } from "drizzle-orm";
 import { createSelectSchema } from "drizzle-orm/zod";
 import { z } from "zod";
 
@@ -15,7 +14,9 @@ export const list = fn({
   authorize: agent,
   output: z.array(Task),
   async handler(ctx) {
-    return ctx.db.select().from(tasks).where(eq(tasks.accountId, ctx.scope.accountId));
+    return ctx.db.query.tasks.findMany({
+      where: { accountId: ctx.scope.accountId, status: "todo" },
+    });
   },
 });
 
