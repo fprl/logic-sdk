@@ -2,13 +2,14 @@ import { PGlite } from "@electric-sql/pglite";
 import { btree_gist } from "@electric-sql/pglite/contrib/btree_gist";
 import { drizzle as pglite } from "drizzle-orm/pglite";
 import { drizzle as postgresJs } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
 import { createTestRegistry } from "logic-sdk/testing";
+import postgres from "postgres";
 import { afterEach, beforeEach } from "vitest";
+
 import { migration } from "../src/db/migration";
-import { makeRegistry } from "../src/registry";
-import type { Role, Scope } from "../src/scope";
-import { memoryMailer, memoryPayments } from "../src/services";
+import type { Role, Scope } from "../src/logic/policies";
+import { makeRegistry } from "../src/logic/registry";
+import { memoryMailer, memoryPayments } from "../src/logic/services";
 
 export { migration };
 
@@ -24,6 +25,7 @@ export async function setup() {
     const db = postgresJs({ client: postgres(url, { onnotice: () => {} }) });
     return { db, registry: makeRegistry(db, { mailer: memoryMailer(), payments: memoryPayments() }) };
   }
+
   const pg = new PGlite({ extensions: { btree_gist } });
   await pg.exec(migration);
   const db = pglite({ client: pg });
@@ -45,13 +47,18 @@ export async function testRegistry(options: { jobs?: "inline" | "manual" } = {})
   const { registry } = await setup();
   const mailer = memoryMailer();
   const payments = memoryPayments();
-  const t = createTestRegistry(registry, { services: { mailer, payments }, now: new Date("2026-06-01T09:00:00Z"), ...options });
+  const t = createTestRegistry(registry, {
+    services: { mailer, payments },
+    now: new Date("2026-06-01T09:00:00Z"),
+    ...options,
+  });
 
   beforeEach(async () => {
     mailer.sent.length = 0;
     payments.charges.clear();
     await t.begin();
   });
+
   afterEach(() => t.rollback());
 
   return { t, mailer, payments };

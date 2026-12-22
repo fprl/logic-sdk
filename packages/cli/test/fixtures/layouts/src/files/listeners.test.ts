@@ -1,4 +1,4 @@
 // A test's own definitions are never registered on purpose: not reported
-import { mutation } from "../init";
+import { fn } from "../init";
 
-export const scratch = mutation({ handler: async () => 1 });
+export const scratch = fn({ handler: async () => 1 });

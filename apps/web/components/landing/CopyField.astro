@@ -36,6 +36,7 @@ const glyph = "col-start-1 row-start-1 size-3.5 motion-safe:transition motion-sa
       } catch {
         status.textContent = "Copy failed";
       }
+
       clearTimeout(timer);
       timer = setTimeout(() => {
         button.toggleAttribute("data-copied", false);

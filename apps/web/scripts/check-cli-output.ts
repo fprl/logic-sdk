@@ -13,11 +13,13 @@ async function run(command: string) {
     stdout: "pipe",
     stderr: "pipe",
   });
+
   const [stdout, stderr, status] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
     child.exited,
   ]);
+
   if (status !== 0) throw new Error(`bun run logic-sdk ${command} exited ${status}\n${stderr.trimEnd()}`);
   return stripVTControlCharacters(stdout).replace(/\r\n/g, "\n").replace(/\n$/, "");
 }
@@ -31,11 +33,15 @@ function shortDiff(expected: string, actual: string) {
   while (end < Math.min(before.length, after.length) - start && before.at(-1 - end) === after.at(-1 - end)) end++;
 
   const lines = [`@@ output line ${start + 1} @@`];
-  for (const [rows, prefix] of [[before, "-"], [after, "+"]] as const) {
+  for (const [rows, prefix] of [
+    [before, "-"],
+    [after, "+"],
+  ] as const) {
     const changed = rows.slice(start, rows.length - end);
     lines.push(...changed.slice(0, 3).map((row) => `${prefix} ${row}`));
     if (changed.length > 3) lines.push(`${prefix} … ${changed.length - 3} more lines`);
   }
+
   return lines.join("\n");
 }
 
@@ -78,7 +84,10 @@ try {
     if (expected === output) continue;
     if (write) updates.push({ start, end, output });
     else {
-      console.error(`${page}:${start}: Output differs for bun run logic-sdk ${command}\n${shortDiff(expected, output)}`);
+      console.error(
+        `${page}:${start}: Output differs for bun run logic-sdk ${command}\n${shortDiff(expected, output)}`,
+      );
+
       process.exitCode = 1;
     }
   }
@@ -87,6 +96,7 @@ try {
     for (const { start, end, output } of updates.sort((a, b) => b.start - a.start)) {
       lines.splice(start, end - start, ...output.split("\n"));
     }
+
     await Bun.write(file, lines.join(newline));
     console.log(`Updated ${updates.length} CLI output block(s) in ${page}`);
   }

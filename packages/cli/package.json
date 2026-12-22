@@ -2,32 +2,29 @@
   "name": "@logic-sdk/cli",
   "version": "0.7.2",
   "description": "The logic-sdk CLI: list, show and graph an app. Run it with `npx logic-sdk`.",
+  "homepage": "https://github.com/fprl/logic-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/fprl/logic-sdk/issues"
+  },
   "license": "MIT",
+  "author": {
+    "name": "Franco Romano Losada",
+    "url": "https://github.com/fprl"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/fprl/logic-sdk.git",
     "directory": "packages/cli"
   },
-  "homepage": "https://github.com/fprl/logic-sdk#readme",
-  "bugs": {
-    "url": "https://github.com/fprl/logic-sdk/issues"
-  },
-  "author": {
-    "name": "Franco Romano Losada",
-    "url": "https://github.com/fprl"
-  },
+  "files": [
+    "dist"
+  ],
   "type": "module",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     }
-  },
-  "files": [
-    "dist"
-  ],
-  "engines": {
-    "node": ">=24"
   },
   "publishConfig": {
     "access": "public"
@@ -44,11 +41,14 @@
     "oxc-resolver": "^11.24.2"
   },
   "devDependencies": {
-    "logic-sdk": "workspace:*",
     "@types/bun": "^1.4.4",
-    "@types/node": "^26.6.6"
+    "@types/node": "^26.6.6",
+    "logic-sdk": "workspace:*"
   },
   "peerDependencies": {
     "logic-sdk": ">=0.10.4 <0.11.0"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }

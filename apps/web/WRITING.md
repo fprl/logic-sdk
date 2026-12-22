@@ -2,6 +2,8 @@
 
 How every page in `apps/web/docs` is written. Read it before you change a page. It exists so the docs stay short, consistent and true.
 
+**The docs say what the library does. How to organize an app is advice, and it lives in the skill** (`packages/logic-sdk/skills/logic-sdk/SKILL.md`).
+
 ## 1. Language: ASD-STE100, adapted
 
 We write in Simplified Technical English (ASD-STE100), adapted for software docs. The aim: one meaning per word, short sentences, no guessing.
@@ -24,15 +26,15 @@ Use these words with this meaning only. Every term is defined in `docs/reference
 
 | Word | Means | Do not use for it |
 |---|---|---|
-| function | a `query`, `mutation` or `action` | handler, endpoint, procedure (except oRPC's own word) |
+| function | a definition made with `fn` | handler, endpoint, procedure (except oRPC's own word) |
 | run (verb) | make a function execute: `caller.run`, `ctx.run` | call, invoke, execute, trigger |
 | call (noun) | one run of a function, with its input | request (unless HTTP) |
 | caller | what runs functions as a scope: `registry.as(scope)` or a ctx | client, user |
 | scope | who runs and where (actor, account, locale) | context, session, user |
 | policy | a sync function of the scope that says yes or no | guard, permission, rule |
-| emit | put an event in the transaction, delivered after commit | send, publish, fire, dispatch |
+| emit | queue an event for delivery | send, publish, fire, dispatch |
 | listener | a definition that reacts to an event | handler, subscriber, consumer |
-| job | one stored unit of work: a listener delivery, a scheduled call, a cron run | task, message |
+| job | one unit of work: a listener delivery, a scheduled call, a cron run or a workflow wake | task, message |
 | adapter | code that connects the core to one technology (database, queue) | driver, provider, plugin |
 | host | code that turns a platform signal into one call (`work`, `handleQueue`) | runtime, server |
 | integration | `logic-sdk/ai`, `/orpc`, `/fetch` | adapter, plugin |

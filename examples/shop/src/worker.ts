@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { Job } from "logic-sdk";
 import { handleQueue, handleScheduled } from "logic-sdk/cloudflare";
+
 import { api, scopeOf, type Api } from "./api";
 import { shopFor } from "./shop/worker";
 

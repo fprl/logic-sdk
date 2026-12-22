@@ -24,7 +24,7 @@ onResetPassword: ({ user, url }) =>
 </Step>
 <Step title="Send the email after commit">
 
-Emit an event from the mutation. Send the email in a listener. Use a worker, queue, or `waitUntil` so the response does not wait for the email.
+Emit an event inside the function's transaction. Pass `{ db: tx }`. Send the email in a listener. Use a worker, queue, or `waitUntil` to let the response go first.
 
 </Step>
 </Steps>

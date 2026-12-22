@@ -1,9 +1,9 @@
-import { init, type MutationCtx } from "logic-sdk";
+import { init, type Ctx as SdkCtx } from "logic-sdk";
 
 export type Scope = { actor: string | null };
-type Config = { scope: Scope; db: { rows: unknown[] } };
-export type Ctx = MutationCtx<Config>;
+type Config = { scope: Scope };
+export type Ctx = SdkCtx<Config>;
 
 export const member = (s: Scope) => s.actor !== null;
 
-export const { mutation, error, workflow, createRegistry } = init<Config>();
+export const { fn, error, workflow, createRegistry } = init<Config>();

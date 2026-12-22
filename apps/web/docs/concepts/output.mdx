@@ -17,19 +17,23 @@ An output schema checks a handler's return value and controls which fields reach
 
 ```ts twoslash
 import { init } from "logic-sdk";
+import type { DrizzlePgDatabase } from "logic-sdk/drizzle/pg";
 import { z } from "zod";
 
-const { query } = init<{ scope: { accountId: string } }>();
+const { fn } = init<{ scope: { accountId: string }; db: DrizzlePgDatabase }>();
 const anyone = () => true;
-const findBooking = async (ctx: { scope: { accountId: string } }, id: string) => ({ id, accountId: ctx.scope.accountId });
+declare function findBooking(db: DrizzlePgDatabase, key: { accountId: string; bookingId: string }): Promise<{ id: string; accountId: string } | undefined>;
 // ---cut---
 /** Get a booking. */
-export const get = query({
+export const get = fn({
   input: z.object({ bookingId: z.uuid() }),
   authorize: anyone,
   output: z.object({ id: z.uuid() }),
   async handler(ctx, { bookingId }) {
-    return findBooking(ctx, bookingId);
+    const { db, scope: { accountId } } = ctx;
+    const booking = await findBooking(db, { accountId, bookingId });
+    if (!booking) throw ctx.error.notFound();
+    return booking;
   },
 });
 ```
@@ -37,7 +41,7 @@ export const get = query({
 - **Return value (1).** The handler returns the full row. The Zod object in this example strips unknown keys, including `accountId`.
 - **Parsed result (2).** Callers get the parsed value and type, or the handler's full result if you omit `output`.
 - **Public contract.** Set an output schema that keeps only the fields you intend to publish. For a Drizzle table, you can derive it with `createSelectSchema` from `drizzle-orm/zod`.
-- **Validation.** Any Standard Schema works. Invalid output throws an unexpected error. In a mutation, that failure rolls back the transaction.
+- **Validation.** Any Standard Schema works. Invalid output throws an unexpected error. The output check runs after the handler returns. A transaction the handler opened can already be committed.
 
 ## See also
 

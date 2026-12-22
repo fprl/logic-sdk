@@ -17,30 +17,31 @@
     "transactions",
     "typescript"
   ],
+  "homepage": "https://github.com/fprl/logic-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/fprl/logic-sdk/issues"
+  },
+  "license": "MIT",
   "author": {
     "name": "Franco Romano Losada",
     "url": "https://github.com/fprl"
   },
-  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/fprl/logic-sdk.git",
     "directory": "packages/logic-sdk"
   },
-  "homepage": "https://github.com/fprl/logic-sdk#readme",
-  "bugs": {
-    "url": "https://github.com/fprl/logic-sdk/issues"
-  },
-  "type": "module",
-  "sideEffects": false,
   "bin": {
     "logic-sdk": "bin/logic-sdk.js"
   },
-  "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p .",
-    "test": "bun test"
-  },
+  "files": [
+    "dist",
+    "src",
+    "bin",
+    "skills"
+  ],
+  "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -88,26 +89,33 @@
     },
     "./package.json": "./package.json"
   },
-  "files": [
-    "dist",
-    "src",
-    "bin",
-    "skills"
-  ],
   "publishConfig": {
     "access": "public"
   },
-  "engines": {
-    "node": ">=24"
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p .",
+    "test": "bun test"
   },
   "dependencies": {
     "@standard-schema/spec": "^1.1.0"
   },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.5.16",
+    "@orpc/server": "2.0.0-beta.51",
+    "@types/bun": "^1.4.4",
+    "@types/pg": "^8.23.1",
+    "ai": "^7.0.177",
+    "drizzle-orm": "1.0.0-rc.6",
+    "pg": "^8.23.1",
+    "postgres": "^4.1.1",
+    "zod": "^4.6.7"
+  },
   "peerDependencies": {
+    "@logic-sdk/cli": ">=0.7.2 <0.8.0",
     "@orpc/server": ">=2.0.0-beta.51 <3",
-    "drizzle-orm": ">=1.0.0-rc.6 <2",
     "ai": ">=7 <8",
-    "@logic-sdk/cli": ">=0.7.2 <0.8.0"
+    "drizzle-orm": ">=1.0.0-rc.6 <2"
   },
   "peerDependenciesMeta": {
     "@orpc/server": {
@@ -123,15 +131,7 @@
       "optional": true
     }
   },
-  "devDependencies": {
-    "@electric-sql/pglite": "^0.5.16",
-    "@orpc/server": "2.0.0-beta.51",
-    "@types/bun": "^1.4.4",
-    "@types/pg": "^8.23.1",
-    "ai": "^7.0.177",
-    "drizzle-orm": "1.0.0-rc.6",
-    "pg": "^8.23.1",
-    "postgres": "^4.1.1",
-    "zod": "^4.6.7"
+  "engines": {
+    "node": ">=24"
   }
 }

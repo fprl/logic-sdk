@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { mutation } from "../init";
+import { fn } from "../init";
 
 /** Release stock */
-export const release = mutation({
+export const release = fn({
   input: z.object({ sku: z.string() }),
   handler: async (_, { sku }) => ({ sku }),
 });

@@ -1,5 +1,6 @@
-import { init, type MutationCtx as Mutation, type QueryCtx as Query } from "logic-sdk";
-import type { DrizzleDb } from "logic-sdk/drizzle/pg";
+import { init } from "logic-sdk";
+import type { DrizzlePgDatabase } from "logic-sdk/drizzle/pg";
+
 import type { Scope } from "./policies";
 
 /** Settings every function reads as `ctx.config`. Each host fills them from its env. */
@@ -15,13 +16,11 @@ export interface Mailer {
 
 type Config = {
   scope: Scope;
-  db: DrizzleDb; // PGlite in tests and postgres.js on the hosts
+  db: DrizzlePgDatabase; // PGlite in tests and postgres.js on the hosts
   services: { mailer: Mailer };
   config: Settings;
 };
 
-export const { query, mutation, action, event, listener, cron, error, createRegistry } = init<Config>();
+export const { fn, event, listener, cron, error, createRegistry } = init<Config>();
 
-// What helpers take: `findOrder(ctx, id)`
-export type QueryCtx = Query<Config>;
-export type MutationCtx = Mutation<Config>;
+export type Db = Config["db"];

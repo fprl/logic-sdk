@@ -38,22 +38,30 @@ export function setUpGlide(root: ParentNode = document) {
           hovered = item;
           return;
         }
+
         // a fresh entry, or one that would cross the selected item, fades in where it lands instead of sliding
         const from = hovered ? items.indexOf(hovered) : -1;
         const to = items.indexOf(item);
         const pick = items.findIndex(isSelected);
-        const crosses = from === -1 || !hover.hasAttribute("data-shown") || (pick > Math.min(from, to) && pick < Math.max(from, to));
+        const crosses =
+          from === -1 || !hover.hasAttribute("data-shown") || (pick > Math.min(from, to) && pick < Math.max(from, to));
+
         place(hover, item, !crosses);
         hover.setAttribute("data-shown", "");
         hovered = item;
       });
     }
+
     group.addEventListener("pointerleave", () => {
       hover.removeAttribute("data-shown");
       hovered = undefined;
     });
 
-    new MutationObserver(() => sync(true)).observe(group, { attributeFilter: ["aria-selected", "aria-pressed"], subtree: true });
+    new MutationObserver(() => sync(true)).observe(group, {
+      attributeFilter: ["aria-selected", "aria-pressed"],
+      subtree: true,
+    });
+
     new ResizeObserver(() => sync(false)).observe(group);
     sync(false);
   }

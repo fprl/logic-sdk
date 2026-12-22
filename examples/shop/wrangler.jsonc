@@ -13,15 +13,15 @@
       {
         "queue": "logic-shop-jobs",
         "max_batch_size": 1, // a job per invocation, so each gets the whole 15 minutes
-        "max_batch_timeout": 1 // don't hold a signal back
-      }
-    ]
+        "max_batch_timeout": 1, // don't hold a signal back
+      },
+    ],
   },
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",
       "id": "<your-hyperdrive-id>", // npx wrangler hyperdrive create shop --connection-string=...
-      "localConnectionString": "postgres://postgres:postgres@localhost:5442/postgres"
-    }
-  ]
+      "localConnectionString": "postgres://postgres:postgres@localhost:5442/postgres",
+    },
+  ],
 }

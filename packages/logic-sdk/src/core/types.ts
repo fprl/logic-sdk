@@ -1,6 +1,7 @@
 // The public types (re-exported from index.ts), the helper types the core shares, and the two symbols that brand
 // definitions and hide the registry's internals.
 import type { StandardSchemaV1 } from "@standard-schema/spec";
+
 import type { AppError, ErrorKind } from "./errors.ts";
 import type { WorkflowCapability, WorkflowSweep } from "./workflows.ts";
 
@@ -17,13 +18,11 @@ export interface Config {
   /** Who and where: actor, account, locale... Must be JSON-serializable (it travels with events). */
   scope: object;
   /**
-   * Use `DrizzleDb` with an interactive Postgres driver.
-   * For relational queries, use `DrizzleDb<DrizzlePgDatabase<typeof relations>>`.
-   * Use `ReadWrite<Reader, Tx>` to give queries a reader and mutations a transaction.
-   * A plain type gives both the same database type.
+   * Your database type, which must also accept its transactions. With Drizzle, use `DrizzlePgDatabase`
+   * (or `DrizzlePgDatabase<typeof relations>` for relational queries), or `DrizzleSqliteDatabase<Db>` for SQLite.
    */
   db?: unknown;
-  /** Side-effecting services (mailer, payments...). Only actions and listeners receive them. */
+  /** Side-effecting services (mailer, payments...). */
   services?: object;
   /**
    * Your app's settings, read as `ctx.config` in every function: base URL, limits, switches. Plain data, read-only.
@@ -36,20 +35,13 @@ export interface Config {
   meta?: object;
 }
 export type ScopeOf<C extends Config> = C["scope"];
-declare const READ_WRITE: unique symbol;
-/** A database type with a reader for queries and a transaction for mutations. */
-export interface ReadWrite<Reader, Tx> {
-  readonly [READ_WRITE]: { reader: Reader; tx: Tx };
-}
 /** Says what's missing from the setup, where `never` would say nothing. */
 interface SetupError<Message extends string> {
   readonly setupError: Message;
 }
 type NoDb = SetupError<"Add db to the Config you pass to init">;
-/** What mutations get, and `database`'s transaction type. `never`: the app declared no database. */
-export type DbOf<C extends Config> = C extends { db: infer D } ? (D extends ReadWrite<any, infer Tx> ? Tx : D) : never;
-export type ReaderOf<C extends Config> = C extends { db: infer D } ? (D extends ReadWrite<infer Reader, any> ? Reader : D) : NoDb;
-type TxOf<C extends Config> = C extends { db: unknown } ? DbOf<C> : NoDb;
+/** The database type. `never`: the app declared no database. */
+export type DbOf<C extends Config> = C extends { db: unknown } ? C["db"] : never;
 export type ServicesOf<C extends Config> = C extends { services: infer S } ? S : {};
 /** The shape of `meta`, the same on functions, listeners and crons. `never`: the app declared none, so none can be set. */
 export type MetaOf<C extends Config> = C extends { meta: infer M } ? M : never;
@@ -66,8 +58,6 @@ export type Frozen<T> = T extends Primitive
 /** Any part of `T`, at any depth: what a test may override in `config`. Arrays are replaced whole, like at runtime. */
 export type DeepPartial<T> = T extends Primitive | readonly unknown[] ? T : { [K in keyof T]?: DeepPartial<T[K]> };
 
-export type Kind = "query" | "mutation" | "action";
-
 declare const types: unique symbol;
 /** Brands every definer's result, so `createRegistry` finds them among a module's exports. */
 export const BRAND: unique symbol = Symbol.for("logic-sdk.brand");
@@ -75,10 +65,17 @@ export const BRAND: unique symbol = Symbol.for("logic-sdk.brand");
 /** Which `init` defined it, as a phantom type: `createRegistry` refuses another init's (`any` when the type was erased, as in a bare `Fn`). */
 type FromInit<C extends Config> = { readonly [types]?: { init: (config: C) => void } };
 
-/** A query, mutation or action. Call it with `caller.run(fn, input)` or `ctx.run(fn, input)`. */
-export interface Fn<K extends Kind = Kind, I = unknown, O = unknown, A extends boolean = boolean, C extends Config = any, IS extends Schema | undefined = Schema | undefined, Id extends string | undefined = string | undefined> {
-  readonly [BRAND]: K;
-  readonly kind: K;
+/** A function. Call it with `caller.run(fn, input)` or `ctx.run(fn, input)`. */
+export interface Fn<
+  I = unknown,
+  O = unknown,
+  A extends boolean = boolean,
+  C extends Config = any,
+  IS extends Schema | undefined = Schema | undefined,
+  Id extends string | undefined = string | undefined,
+> {
+  readonly [BRAND]: "fn";
+  readonly kind: "fn";
   /**
    * Stable id, local to the module: `id: "send"` in `notifications` is `notifications.send`. Defaults to the export name.
    * A private function (the index doesn't export it) is `notifications.(private)` without one.
@@ -100,13 +97,13 @@ export interface Fn<K extends Kind = Kind, I = unknown, O = unknown, A extends b
  * A function that says who may call it (`authorize`), so an integration may publish it: `toORPCProcedure(fn)`,
  * `toAITool(caller, fn)`. Everyone is a decision too: `authorize: anyone`, with `const anyone = () => true`.
  */
-export type PublishableFn<K extends Kind = Kind, I = unknown, O = unknown, C extends Config = any> = Fn<K, I, O, true, C>;
+export type PublishableFn<I = unknown, O = unknown, C extends Config = any> = Fn<I, O, true, C>;
 /** The scope of the `init` that defined `F`: what a caller running it must be bound to. */
-export type ScopeOfFn<F> = F extends Fn<Kind, unknown, unknown, true, infer C> ? ScopeOf<C> : object;
+export type ScopeOfFn<F> = F extends Fn<unknown, unknown, true, infer C> ? ScopeOf<C> : object;
 /** What callers pass to a function. */
-export type FnIn<F> = F extends Fn<Kind, infer I, unknown> ? I : never;
+export type FnIn<F> = F extends Fn<infer I, unknown> ? I : never;
 /** What a function returns. */
-export type FnOut<F> = F extends Fn<Kind, unknown, infer O> ? O : never;
+export type FnOut<F> = F extends Fn<unknown, infer O> ? O : never;
 /** What goes in: what callers pass to a function (`Input<typeof contacts.update>`), or what a schema parses. */
 export type Input<T> = T extends Fn ? FnIn<T> : T extends WorkflowDef<infer I> ? I : In<T>;
 /** What comes out: what a function returns (`Output<typeof approvals.list>[number]`), or what a schema produces. */
@@ -139,12 +136,14 @@ type IdOf<M extends string, N extends string, Id> = `${M}.${Id extends string ? 
 /** Every exported function's id: `"bookings.confirm"`. */
 type FnIds<Mods> = {
   [M in keyof Mods & string]: {
-    [N in keyof Mods[M] & string]: Mods[M][N] extends Fn<Kind, any, any, any, any, any, infer Id> ? IdOf<M, N, Id> : never;
+    [N in keyof Mods[M] & string]: Mods[M][N] extends Fn<any, any, any, any, any, infer Id> ? IdOf<M, N, Id> : never;
   }[keyof Mods[M] & string];
 }[keyof Mods & string];
 type WorkflowIds<Mods> = {
   [M in keyof Mods & string]: {
-    [N in keyof Mods[M] & string]: Mods[M][N] extends WorkflowDef<any, any, any, any, infer Id> ? IdOf<M, N, Id> : never;
+    [N in keyof Mods[M] & string]: Mods[M][N] extends WorkflowDef<any, any, any, any, infer Id>
+      ? IdOf<M, N, Id>
+      : never;
   }[keyof Mods[M] & string];
 }[keyof Mods & string];
 type Issues = { issues: { message: string; path?: PropertyKey[] }[] };
@@ -158,26 +157,38 @@ export interface ErrorsOf<Mods> {
   errors:
     | {
         [M in keyof Mods & string]: {
-          [N in keyof Mods[M] & string]: Mods[M][N] extends ErrorDef<any, infer O, infer Id> ? AppError<`${M}.${Id extends string ? Id : N}`, O> : never;
+          [N in keyof Mods[M] & string]: Mods[M][N] extends ErrorDef<any, infer O, infer Id>
+            ? AppError<`${M}.${Id extends string ? Id : N}`, O>
+            : never;
         }[keyof Mods[M] & string];
       }[keyof Mods & string]
     | AppError<`${string extends keyof Mods ? string : FnIds<Mods> | (keyof Mods & string)}.forbidden`, undefined>
     | AppError<`${string extends keyof Mods ? string : FnIds<Mods>}.invalidInput`, Issues>
     | AppError<`${string extends keyof Mods ? string : keyof Mods & string}.notFound`, undefined>
-    | (string extends keyof Mods ? AppError<`${string}.differentInput`, undefined>
-        : WorkflowIds<Mods> extends never ? never : AppError<`${WorkflowIds<Mods>}.differentInput`, undefined>);
+    | (string extends keyof Mods
+        ? AppError<`${string}.differentInput`, undefined>
+        : WorkflowIds<Mods> extends never
+          ? never
+          : AppError<`${WorkflowIds<Mods>}.differentInput`, undefined>);
 }
 /** Every event a registry's modules export, as `emit` returns it and a row would store it: `{ name, payload }`, by name. Read as `EventsOf<Mods>["events"]`, like `ErrorsOf`, so editors print its members. */
 interface EventsOf<Mods> {
   events: {
     [M in keyof Mods & string]: {
-      [N in keyof Mods[M] & string]: Mods[M][N] extends EventDef<infer I, any, infer Id> ? { name: IdOf<M, N, Id>; payload: I } : never;
+      [N in keyof Mods[M] & string]: Mods[M][N] extends EventDef<infer I, any, infer Id>
+        ? { name: IdOf<M, N, Id>; payload: I }
+        : never;
     }[keyof Mods[M] & string];
   }[keyof Mods & string];
 }
 
 /** `I`: what `emit` takes. `O`: what listeners receive (after the payload schema's transforms and defaults). */
-export interface EventDef<I = unknown, O = I, Id extends string | undefined = string | undefined, S extends Schema = Schema> {
+export interface EventDef<
+  I = unknown,
+  O = I,
+  Id extends string | undefined = string | undefined,
+  S extends Schema = Schema,
+> {
   readonly [BRAND]: "event";
   readonly kind: "event";
   /** Stable id, local to the module: `id: "send"` in `notifications` is `notifications.send`. Defaults to the export name. */
@@ -197,7 +208,7 @@ export interface Envelope {
   payload: unknown;
   scope: object;
   occurredAt: string;
-  /** Hops in the chain: 1 for an event a caller's mutation emitted, +1 each time a listener's mutation emits (or a call it schedules to run now). */
+  /** Hops in the chain: 1 for a caller's event, +1 for an event emitted or a call scheduled to run now by a job. */
   depth: number;
 }
 
@@ -354,13 +365,13 @@ export interface Listener<O = unknown, C extends Config = any> extends FromInit<
   readonly attempts?: number;
   /** Milliseconds after the event before the first try. Default 0. */
   readonly delay?: number;
-  /** Whether this event gets a job for this listener, from the parsed payload, at commit. Default: every event. */
+  /** Whether this event gets a job for this listener, from the parsed payload, when emitted. Default: every event. */
   readonly when?: (payload: O) => boolean;
   /** Jobs with the same key run one at a time, in the order their events were emitted. */
   readonly key?: (payload: O) => string;
   /** While a job with the same value hasn't started, later ones are dropped. */
   readonly unique?: (payload: O) => string;
-  /** Who its jobs run as, from the parsed payload, at commit. Default: the scope that emitted the event. */
+  /** Who its jobs run as, from the parsed payload, when emitted. Default: the scope that emitted the event. */
   readonly scope?: (payload: O) => object;
   /** Milliseconds a try may run before it's stopped and counted as failed. */
   readonly timeout?: number;
@@ -383,16 +394,18 @@ export interface RunOptions<S = object> {
    */
   scope?: S;
   /**
-   * Checked before this call starts. Inside, actions get it as `ctx.signal` to pass on (`fetch(url, { signal })`).
+   * Checked before this call starts. Inside, it is available as `ctx.signal` to pass on (`fetch(url, { signal })`).
    * Never checked between your steps, so a caller who gives up can't leave a workflow half done.
    */
   signal?: AbortSignal;
 }
 /** `run(fn, input, options?)`, or `run(fn)` for a function that takes no input. */
-export type RunArgs<F, S> = undefined extends FnIn<F>
-  ? [input?: FnIn<F>, options?: RunOptions<S>]
-  : [input: FnIn<F>, options?: RunOptions<S>];
-type Run<Allowed extends Kind, S> = <F extends Fn<Allowed>>(fn: F, ...args: RunArgs<F, S>) => Promise<FnOut<F>>;
+export type RunArgs<F, S, Options = RunOptions<S>> =
+  undefined extends FnIn<F> ? [input?: FnIn<F>, options?: Options] : [input: FnIn<F>, options?: Options];
+type Run<C extends Config, S, Options = RunOptions<S>> = <F extends Fn & FromInit<C>>(
+  fn: F,
+  ...args: RunArgs<F, S, Options>
+) => Promise<FnOut<F>>;
 
 /**
  * Expected failures. Throw what it returns: `throw ctx.error(minNights, { min: 3 })` for one of your module's
@@ -400,16 +413,31 @@ type Run<Allowed extends Kind, S> = <F extends Fn<Allowed>>(fn: F, ...args: RunA
  */
 export interface RaiseError {
   /** One of this module's errors, with its details (checked against its schema). Code: `"<module>.<export>"`. */
-  <I, O, Id extends string | undefined>(error: ErrorDef<I, O, Id>, ...details: [I] extends [undefined] ? [] : [details: NoInfer<I>]): AppError<string, O>;
+  <I, O, Id extends string | undefined>(
+    error: ErrorDef<I, O, Id>,
+    ...details: [I] extends [undefined] ? [] : [details: NoInfer<I>]
+  ): AppError<string, O>;
   /** It doesn't exist, or isn't visible in this scope. Code: `"<module>.notFound"`. */
   notFound(): AppError;
   /** The caller is known but may not do this. Code: `"<module>.<function>.forbidden"`, or `"<module>.forbidden"` in an unnamed private function. */
   deny(): AppError;
 }
 type WorkflowWaits = Record<string, Schema<any, object>>;
-type NonPlainWait = readonly unknown[] | Function | Date | RegExp | Error | PromiseLike<unknown> |
-  ReadonlyMap<unknown, unknown> | ReadonlySet<unknown> | WeakMap<object, unknown> | WeakSet<object> |
-  ArrayBuffer | ArrayBufferView | URL | URLSearchParams;
+type NonPlainWait =
+  | readonly unknown[]
+  | Function
+  | Date
+  | RegExp
+  | Error
+  | PromiseLike<unknown>
+  | ReadonlyMap<unknown, unknown>
+  | ReadonlySet<unknown>
+  | WeakMap<object, unknown>
+  | WeakSet<object>
+  | ArrayBuffer
+  | ArrayBufferView
+  | URL
+  | URLSearchParams;
 type CheckedWaits<W extends WorkflowWaits> = {
   [K in keyof W]: Extract<Out<W[K]>, NonPlainWait> extends never ? W[K] : never;
 };
@@ -447,23 +475,26 @@ export type WorkflowDefiner<C extends Config> = <
   input?: IS;
   output?: OS;
   waits?: W & CheckedWaits<W>;
-  handler: (ctx: WorkflowCtx<W>, input: IS extends Schema ? Out<IS> : undefined) => Promise<[OS] extends [Schema] ? In<OS> : R>;
+  handler: (
+    ctx: WorkflowCtx<W>,
+    input: IS extends Schema ? Out<IS> : undefined,
+  ) => Promise<[OS] extends [Schema] ? In<OS> : R>;
 }) => WorkflowDef<IS extends Schema ? In<IS> : undefined, [OS] extends [Schema] ? Out<OS> : R, W, C, Id, IS>;
 
 type WorkflowArgs<I, Options> = undefined extends I ? [input?: I, options?: Options] : [input: I, options?: Options];
 
-type WorkflowRunOptions = {
+type WorkflowStepOptions = {
   step?: string;
+  /** Total tries, including the first. Default 3. Make the step idempotent, or set attempts to 1. */
   attempts?: number;
   unstableInput?: true;
-  scope?: never;
-  signal?: never;
 };
 
 export interface WorkflowCtx<W extends WorkflowWaits = WorkflowWaits> {
   readonly workflow: { readonly runId: string; readonly name: string; readonly createdAt: string };
   readonly error: RaiseError;
-  run: <F extends Fn>(fn: F, ...args: WorkflowArgs<FnIn<F>, WorkflowRunOptions>) => Promise<FnOut<F>>;
+  /** Run a function as a durable step, recording its result for replay. */
+  step: <F extends Fn>(fn: F, ...args: WorkflowArgs<FnIn<F>, WorkflowStepOptions>) => Promise<FnOut<F>>;
   /** Milliseconds to sleep. Use `at` for a date. */
   sleep(options: ({ delay: number; at?: never } | { at: Date; delay?: never }) & { step?: string }): Promise<void>;
   wait<N extends WaitName<W>>(name: N, options?: { timeout?: undefined; step?: string }): Promise<Out<W[N]>>;
@@ -503,48 +534,6 @@ export interface Workflows {
 
 export type ResumeResult = "resumed" | "kept" | "finished" | "missing";
 
-interface BaseCtx<C extends Config, S> {
-  scope: S;
-  /** Your settings from `createRegistry({ config })`. Read-only; tests override parts of it. */
-  config: Frozen<ConfigOf<C>>;
-  /** Expected failures: `throw ctx.error(minNights, { min: 3 })`, `throw ctx.error.notFound()`. */
-  error: RaiseError;
-  /** Current time. Fixed in tests. */
-  now: () => Date;
-}
-/** `S` is the scope, narrowed by the function's policy. Alias it next to `init`: `type QueryCtx = QueryCtx<Config>`. */
-export interface QueryCtx<C extends Config, S = ScopeOf<C>> extends BaseCtx<C, S> {
-  db: ReaderOf<C>;
-  /** Call another query, with its policy, validation and output check: `await ctx.run(pricing.quote, { nights })`. */
-  run: Run<"query", ScopeOf<C>>;
-}
-export interface MutationCtx<C extends Config, S = ScopeOf<C>> extends BaseCtx<C, S> {
-  db: TxOf<C>;
-  /** Start a run. Use `scope` to replace the caller's whole scope. */
-  start<I>(workflow: WorkflowDef<I>, ...args: WorkflowArgs<NoInfer<I>, { runId?: string; scope?: ScopeOf<C> }>): Promise<{ runId: string; existing: boolean }>;
-  resume<W extends WorkflowWaits>(workflow: WorkflowDef<unknown, unknown, W>, runId: string, message: ResumeMessage<NoInfer<W>>): Promise<ResumeResult>;
-  cancel(workflow: WorkflowDef, runId: string): Promise<boolean>;
-  /**
-   * Call a query or mutation inside this same transaction, with its policy and validation:
-   * `await ctx.run(availability.hold, { propertyId })`. If it fails, the whole transaction rolls back.
-   */
-  run: Run<"query" | "mutation", ScopeOf<C>>;
-  /**
-   * Queue an event. Delivered to listeners only after the transaction commits. Returns what it queued: the id, name and
-   * time its listeners see as `ctx.event`, so a row you write in this transaction can carry `event.id` and a listener
-   * finds it by `ctx.event.id`.
-   */
-  emit<I>(event: EventDef<I, unknown>, payload: I): EmittedEvent<I>;
-  /**
-   * Run a mutation or action once, later, as this scope: `ctx.schedule(guests.remind, { bookingId }, { at })` or
-   * `{ delay: 60 * 60 * 1000 }` (milliseconds). Committed with this transaction, so a rollback never leaves one behind. Nothing to
-   * keep: there's no cancel. It runs whatever happens meanwhile, so it checks that its reason still holds ("still
-   * confirmed?") against your own row. `attempts`: tries in total, default 1; give an action that calls an API a few.
-   * `replace: true`: a newer call to this function with the same input replaces the one still waiting (the dates of
-   * `{ bookingId }` changed), like Oban's `replace`. Keep the input to ids, so it names one thing.
-   */
-  schedule<F extends Fn<"mutation" | "action">>(fn: F, input: FnIn<F>, options: ScheduleOptions<ScopeOf<C>>): void;
-}
 /** When a scheduled call runs (`at`, or `delay` in milliseconds), and how many tries it gets. */
 export type ScheduleOptions<S = object> = ({ at: Date; delay?: never } | { delay: number; at?: never }) & {
   attempts?: number;
@@ -554,28 +543,68 @@ export type ScheduleOptions<S = object> = ({ at: Date; delay?: never } | { delay
   queue?: string;
   /**
    * Who it runs as, whole, never merged, as `ctx.run` takes it: `{ scope: { kind: "system", job: "tasks.wake", organization } }`.
-   * Default: this mutation's scope. The function's policy checks it when it runs.
+   * Default: the caller's scope. The function's policy checks it when it runs.
    */
   scope?: S;
 };
-export interface ActionCtx<C extends Config, S = ScopeOf<C>> extends BaseCtx<C, S> {
+type DbOptions<C extends Config> = { db?: DbOf<C> };
+/** The context for a function, listener or cron. `S` is the scope, narrowed by the function's policy. */
+export interface Ctx<C extends Config, S = ScopeOf<C>> {
+  /** Who and where this call runs as. */
+  scope: S;
+  /** Your settings from `createRegistry({ config })`. Read-only; tests override parts of it. */
+  config: Frozen<ConfigOf<C>>;
+  /** Expected failures: `throw ctx.error(minNights, { min: 3 })`, `throw ctx.error.notFound()`. */
+  error: RaiseError;
+  /** Current time. Fixed in tests. */
+  now: () => Date;
+  /** The database handed to this call, or the registry's. Open a transaction here and pass `{ db: tx }` to calls inside it. */
+  db: C extends { db: unknown } ? DbOf<C> : NoDb;
+  /** Your clients from `createRegistry({ services })`. */
   services: ServicesOf<C>;
-  /** Call any function: `await ctx.run(bookings.confirmPaid, { bookingId })`. Each mutation you run commits on its own. */
-  run: Run<Kind, ScopeOf<C>>;
   /**
    * The caller's abort signal. Pass it to `fetch(url, { signal: ctx.signal })`.
    * In a listener, it aborts when its `timeout` runs out (otherwise undefined).
-   * In a workflow action step, it aborts when the turn ends, as it does when the run is cancelled or its worker loses it.
+   * In a workflow step, it aborts when the turn ends, such as when the run is cancelled or its worker loses it.
    */
   signal: AbortSignal | undefined;
-  /** Use this key for provider idempotency in an action step. Other action calls get `undefined`. */
+  /** Use this key for provider idempotency in a workflow step. Other calls get `undefined`. */
   stepId: string | undefined;
+  /** Call another function with its policy, validation and output check: `await ctx.run(pricing.quote, { nights }, { db: tx })`. */
+  run: Run<C, ScopeOf<C>, RunOptions<ScopeOf<C>> & DbOptions<C>>;
+  /**
+   * Queue an event, checking its payload and listeners at the call. With `{ db: tx }`, a jobs table writes it in that transaction.
+   * Resolves to the id, name and time its listeners see as `ctx.event`, so a row can carry `event.id` for its listeners.
+   */
+  emit<I>(event: EventDef<I, unknown>, payload: NoInfer<I>, options?: DbOptions<C>): Promise<EmittedEvent<I>>;
+  /**
+   * Run a function once, later, as this scope: `await ctx.schedule(guests.remind, { bookingId }, { at })` or
+   * `{ delay: 60 * 60 * 1000 }` (milliseconds). Checked and queued at the call. Pass `{ db: tx }` inside a transaction.
+   * Nothing to keep: there's no cancel. Check that its reason still holds ("still confirmed?") when it runs.
+   * `attempts`: tries in total, default 1. `replace: true`: a newer call with the same input replaces one still
+   * waiting, like Oban's `replace`. Keep the input to ids, so it names one thing.
+   */
+  schedule<F extends Fn>(fn: F, input: FnIn<F>, options: ScheduleOptions<ScopeOf<C>> & DbOptions<C>): Promise<void>;
+  /** Start a run. Use `scope` to replace the caller's whole scope. */
+  start<I>(
+    workflow: WorkflowDef<I>,
+    ...args: WorkflowArgs<NoInfer<I>, { runId?: string; scope?: ScopeOf<C> } & DbOptions<C>>
+  ): Promise<{ runId: string; existing: boolean }>;
+  /** Supply a message to a run, to resume it when it reaches this wait. */
+  resume<W extends WorkflowWaits>(
+    workflow: WorkflowDef<unknown, unknown, W>,
+    runId: string,
+    message: ResumeMessage<NoInfer<W>>,
+    options?: DbOptions<C>,
+  ): Promise<ResumeResult>;
+  /** Cancel an unfinished run. Returns whether it was cancelled. */
+  cancel(workflow: WorkflowDef, runId: string, options?: DbOptions<C>): Promise<boolean>;
 }
-export interface ListenerCtx<C extends Config, O = unknown> extends ActionCtx<C> {
+export interface ListenerCtx<C extends Config, O = unknown> extends Ctx<C> {
   event: ListenerEvent<O>;
 }
-/** A cron's handler's ctx: an action's, as the cron's own scope, plus the run. */
-export interface CronCtx<C extends Config, S = ScopeOf<C>> extends ActionCtx<C, S> {
+/** A cron's handler's ctx, as the cron's own scope, plus the run. */
+export interface CronCtx<C extends Config, S = ScopeOf<C>> extends Ctx<C, S> {
   cron: CronRun;
 }
 
@@ -585,16 +614,10 @@ export interface CronCtx<C extends Config, S = ScopeOf<C>> extends ActionCtx<C, 
  * Rules about one record ("only the owner may cancel") go in `handler`, after loading it.
  */
 export type Policy<S> = (scope: S) => boolean;
-type Guarded<F, S> = F extends (scope: any) => scope is infer G ? G : S;
-type CtxOf<C extends Config, K extends Kind, S> = K extends "query"
-  ? QueryCtx<C, S>
-  : K extends "mutation"
-    ? MutationCtx<C, S>
-    : ActionCtx<C, S>;
-
+type Guarded<F, S> = F extends ((scope: any) => scope is infer G) ? G : S;
 /** What a function without `input` gets: nothing. */
 type NoInput = StandardSchemaV1<undefined, undefined>;
-type Def<C extends Config, K extends Kind, IS, OS, R, P, A, Id> = {
+type Def<C extends Config, IS, OS, R, P, A, Id> = {
   /**
    * Stable id, local to its module: in a `notifications` module, `id: "send"` is `notifications.send`. Jobs store it,
    * so set it before you rename the export and queued jobs keep finding this code. Defaults to the export name.
@@ -613,14 +636,14 @@ type Def<C extends Config, K extends Kind, IS, OS, R, P, A, Id> = {
    */
   output?: OS;
   meta?: MetaOf<C>;
-  handler: (ctx: CtxOf<C, K, Guarded<P, ScopeOf<C>>>, input: Out<IS>) => Promise<[OS] extends [Schema] ? In<OS> : R>;
+  handler: (ctx: Ctx<C, Guarded<P, ScopeOf<C>>>, input: Out<IS>) => Promise<[OS] extends [Schema] ? In<OS> : R>;
 };
 /**
  * One signature, not overloads, so a mistake gets one error naming the missing field ("Property 'handler' is missing")
  * instead of "No overload matches this call". Keep `output: OS` plain: `OS & Schema` makes TypeScript compare the whole
  * schema type structurally on every definition (about 10x slower to check).
  */
-export type Constructor<C extends Config, K extends Kind> = <
+export type Constructor<C extends Config> = <
   IS extends Schema = NoInput,
   OS extends Schema | undefined = undefined,
   R = unknown,
@@ -630,13 +653,27 @@ export type Constructor<C extends Config, K extends Kind> = <
   A extends boolean = never,
   const Id extends string | undefined = undefined,
 >(
-  def: Def<C, K, IS, OS, R, P, A, Id>,
-) => Fn<K, In<IS>, [OS] extends [Schema] ? Out<OS> : R, [A] extends [never] ? false : true, C, NoInput extends IS ? undefined : IS, Id>;
+  def: Def<C, IS, OS, R, P, A, Id>,
+) => Fn<
+  In<IS>,
+  [OS] extends [Schema] ? Out<OS> : R,
+  [A] extends [never] ? false : true,
+  C,
+  NoInput extends IS ? undefined : IS,
+  Id
+>;
 
-type OtherInit = SetupError<"Defined with another init(), so it would run with this registry's scope, not its own. Define it with the init() this createRegistry came from">;
+type OtherInit =
+  SetupError<"Defined with another init(), so it would run with this registry's scope, not its own. Define it with the init() this createRegistry came from">;
 /** `createRegistry`'s modules: a function, listener or cron defined with another `init` is an error, since it would run with this one's scope. Events have no `init`. */
 export type OwnModules<C extends Config, Mods> = {
-  [M in keyof Mods]: { [N in keyof Mods[M]]: Mods[M][N] extends FromInit<never> ? (Mods[M][N] extends FromInit<C> ? Mods[M][N] : OtherInit) : Mods[M][N] };
+  [M in keyof Mods]: {
+    [N in keyof Mods[M]]: Mods[M][N] extends FromInit<never>
+      ? Mods[M][N] extends FromInit<C>
+        ? Mods[M][N]
+        : OtherInit
+      : Mods[M][N];
+  };
 };
 
 /* ────────────────────────────────────────────────────────────────────────────
@@ -644,13 +681,11 @@ export type OwnModules<C extends Config, Mods> = {
  * ──────────────────────────────────────────────────────────────────────────── */
 
 export interface DatabaseAdapter<Db = unknown, Tx = Db> {
-  /** Root handle, used by top-level queries. */
+  /** The registry's database handle. */
   readonly db: Db;
   transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
   /** An adapter bound to an existing transaction (nested transactions become savepoints). Used by the test helper. */
   nest?(tx: Tx): DatabaseAdapter<Tx, Tx>;
-  /** Did this transaction lose a race the database says to retry (deadlock, serialization failure)? */
-  retryable?(error: unknown): boolean;
 }
 
 /** A database adapter that runs SQL: what `databaseQueue()` and `outbox(queue)` need. */
@@ -662,14 +697,9 @@ export interface SqlDatabase<Db = any, Tx = any> extends DatabaseAdapter<Db, Tx>
   query(client: Db | Tx, text: string, params: unknown[]): Promise<Record<string, unknown>[]>;
 }
 
-/**
- * `createRegistry({ database })`: the adapter, and how the core uses it. `transactionAttempts`: tries in total for a
- * top-level mutation whose transaction lost a race (`retryable`), each in a fresh one, like Laravel's
- * `DB::transaction(fn, attempts)`. Default 3; 1 turns it off. A job's own tries are its `attempts`.
- */
+/** `createRegistry({ database })`: the registry's database adapter. */
 export interface DatabaseOptions<A extends DatabaseAdapter<any, any> = DatabaseAdapter<unknown, unknown>> {
   adapter: A;
-  transactionAttempts?: number;
 }
 
 /** Runs one job: resolves when it's done or failed for good (acknowledge it), throws when a retry might help. */
@@ -715,8 +745,8 @@ export interface JobsAdapter {
    */
   orders?: true;
   /**
-   * It writes jobs with SQL in the mutation's transaction, through the registry's database: `createRegistry` refuses a
-   * registry whose `database.adapter` doesn't run SQL (`query`), and `connect` gets it as `setup.sql`.
+   * It needs SQL to store jobs: `createRegistry` refuses a database adapter without `query`.
+   * `connect` gets it as `setup.sql`.
    */
   sql?: true;
   /**
@@ -733,7 +763,7 @@ export interface JobsAdapter {
    */
   replaces?: true;
   /**
-   * It runs each job right after commit, in this process (`inProcess()`): no job waits with a scope saved, so
+   * It runs each delivered job in this process (`inProcess()`): no job waits with a scope saved, so
    * `createRegistry` doesn't ask for `jobs.scope.load`. Any other adapter must have one.
    */
   runsNow?: true;
@@ -743,13 +773,18 @@ export interface JobsAdapter {
    */
   queues?: true | readonly string[];
   /**
-   * At `createRegistry`, once: take what the adapter needs from the registry (its database, for an adapter that writes
-   * jobs in the mutation's transaction), and refuse a setup it can't honour.
+   * At `createRegistry`, once: take what the adapter needs from the registry, and refuse a setup it can't honour.
    */
   connect?(setup: AdapterSetup): void;
-  /** Receives the complete batch before commit. Stored adapters insert ordinary jobs with `tx`. */
+  /**
+   * One batch per emit or schedule, through the database it was given. Implementing this means
+   * `deliver` claims committed work before running it: it may receive jobs whose rows rolled back.
+   */
   enqueue?(tx: unknown, jobs: Job[]): Promise<void>;
-  /** After commit: run them, or hand them to a queue. A throw is reported to `onError`. */
+  /**
+   * Run or hand jobs to a queue when the call that wasn't handed a db ends. If a job queued them during
+   * delivery, they normally go out once that job settles. A throw is reported to `onError`.
+   */
   deliver(jobs: Job[], runner: Runner): Promise<void>;
   /** Run what's due (retries, deliveries whose runner crashed). Only adapters that store deliveries have it. */
   sweep?(runner: Runner, options?: SweepOptions): Promise<SweepResult>;
@@ -768,7 +803,7 @@ export interface JobsAdapter {
 }
 
 /**
- * What `onError` gets with a failure after commit. `job`, `attempt` and `outcome` are set when a job failed: the job
+ * What `onError` gets with a failure in jobs or delivery. `job`, `attempt` and `outcome` are set when a job failed: the job
  * itself, like Laravel's `JobFailed` and Oban's exception telemetry.
  */
 export interface FailureInfo {
@@ -790,8 +825,8 @@ export interface AdapterSetup {
   /** The registry's `database.adapter`, when it runs SQL: always set for an adapter that declares `sql: true`. */
   sql: SqlDatabase | undefined;
   /**
-   * The loops running jobs in this process (`work()`, through `registry.jobs.attach`): whether one takes `job`, so the
-   * request leaves it to them instead of running it, and `wake(count)` once that many are committed.
+   * The loops running jobs in this process (`work()`, through `registry.jobs.attach`): whether one takes this job's
+   * queue, so the request leaves that job to them, and `wake(count)` for the jobs due now left to workers.
    */
   workers: { takes(job: Job): boolean; wake(count: number): void };
 }
@@ -806,7 +841,7 @@ export interface SweepOptions {
 
 /** A loop running jobs in this process: `registry.jobs.attach({ wake, queues })`. */
 export interface LocalWorker {
-  /** How many jobs just committed for it: claim them now. */
+  /** How many jobs due now were left to it at delivery: claim what is due. */
   wake(count: number): void;
   /** The queues it runs. Default: all. */
   queues?: readonly string[];
@@ -826,7 +861,7 @@ export interface FailedJobs {
   /** Keep a job that failed for good. */
   fail(job: StoredJob, error: unknown): Promise<void>;
   /** A page of failed jobs, newest first. */
-  failed(query: FailedQuery): Promise<{ rows: FailedRow[]; cursor: string | null }>;
+  failed(options: FailedQuery): Promise<{ rows: FailedRow[]; cursor: string | null }>;
   /** Remove a failed job and return it, for `retry` to hand to the queue again. Undefined when there's none with that id. */
   take(id: string): Promise<StoredJob | undefined>;
   /** Delete a failed job. `false` when there's none with that id. */
@@ -895,9 +930,9 @@ export interface FailedPage<Stored = Record<string, unknown>> {
  * a throw retries it. By default the scope is stored as it was at emit. `store` needs `load`: listeners run as a scope,
  * not as what was saved. Every adapter but `inProcess()` keeps jobs to run later, so it needs `load`: `createRegistry` checks.
  */
-/** What `jobs.scope.load` gets first: a query's ctx, without a caller yet. */
+/** What `jobs.scope.load` gets first, without a caller yet. */
 export interface LoadCtx<Db = any, Cf = any> {
-  /** The registry's database, as your queries read it: in `createTestRegistry`, the test's transaction. */
+  /** The registry's database: in `createTestRegistry`, the test's transaction. */
   db: Db;
   config: Cf;
 }
@@ -907,7 +942,7 @@ export interface JobScope<S = object, T = any, Db = any, Cf = any> {
   store?: (scope: S) => T;
   /**
    * The scope a job runs as, rebuilt from what `store` saved with today's roles: `null` discards the job. Read through
-   * `ctx.db`, as a query does, so a test's rows are visible. Write `store` first so TypeScript infers `stored`.
+   * `ctx.db` so a test's rows are visible. Write `store` first so TypeScript infers `stored`.
    */
   load?: (ctx: LoadCtx<Db, Cf>, stored: T) => S | null | Promise<S | null>;
 }
@@ -920,7 +955,7 @@ export type JobsOptions<S = object, T = any, Db = any, Cf = any> = {
    */
   failed?: FailedJobs;
   /**
-   * Max chain of listener → mutation → event → listener… before queueing stops, reported. Calls `ctx.schedule` runs
+   * Max chain of listener → event → listener… before queueing stops, reported. Calls `ctx.schedule` runs
    * right away count too, so a function that schedules itself with no delay stops the same way. Default 8 (real chains
    * are 2 or 3).
    */
@@ -943,7 +978,7 @@ export type JobsOptions<S = object, T = any, Db = any, Cf = any> = {
 
 export interface Call<M = unknown> {
   id: string;
-  kind: Kind | "listener" | "cron";
+  kind: "fn" | "listener" | "cron";
   /** Set on a job's own run (a listener's, a cron's, a scheduled call's): which job, and which try (1 on the first). */
   job?: { id: string; attempt: number };
   /** The function's, listener's or cron's `meta` (undefined when it has none). */
@@ -957,7 +992,7 @@ export interface Call<M = unknown> {
 export interface RegistryOptions<Mods extends Record<string, object>> {
   /** One entry per module: `{ bookings, availability }` with `import * as bookings from "./bookings"`. */
   modules: Mods;
-  /** `database: { adapter: drizzleAdapter(db) }`, with `transactionAttempts` when 3 isn't right. */
+  /** `database: { adapter: drizzleAdapter(db) }`. */
   database?: DatabaseOptions;
   services?: object;
   /** Settings every function reads as `ctx.config`. Plain data: it's copied and frozen. */
@@ -969,18 +1004,18 @@ export interface RegistryOptions<Mods extends Record<string, object>> {
   /**
    * Serverless: let listeners finish after the response. Pass the platform's global:
    * `import { waitUntil } from "cloudflare:workers"` or `import { waitUntil } from "@vercel/functions"`.
-   * Without it, `run` waits for listeners, unless a worker in this process takes them (`work(registry)` on Node or Bun,
-   * with `databaseQueue`): then the request answers at once.
+   * Without it, the request waits for the listeners it runs here. A worker in this process (`work(registry)` on Node or
+   * Bun, with `databaseQueue`) can take the jobs in its queues instead.
    */
   waitUntil?: (promise: Promise<unknown>) => void;
-  /** Failures no caller waits for: jobs, and the work after commit that runs them. They never fail the caller. */
+  /** Failures in jobs and in the work that delivers them. They never fail the caller. */
   onError?: (error: unknown, info: FailureInfo) => void;
   now?: () => Date;
 }
 
 /**
- * What runs any function as a scope: a `Caller`, or the ctx of an action, listener or cron (a mutation's or a query's
- * can't run actions). Integrations take this, so `toAITool(ctx, fn)` works inside an action.
+ * What runs a function as a scope: a `Caller` or a function's, listener's or cron's ctx.
+ * Integrations take this, so `toAITool(ctx, fn)` works inside a function.
  */
 export interface CallerLike<S extends object = object> {
   /** Run any function as this caller: `await caller.run(bookings.cancel, input, { signal: request.signal })`. */
@@ -1005,7 +1040,6 @@ export interface Registered {
 }
 export interface RegisteredFn extends Registered {
   fn: Fn;
-  kind: Kind;
 }
 
 export interface Overrides {
@@ -1017,6 +1051,11 @@ export interface Overrides {
   now?: () => Date;
   stubs?: Map<Fn, (ctx: never, input: never) => Promise<unknown>>;
   record?: (envelope: Envelope) => void;
+  /** The test registry's stand-in for the rows a jobs table writes: one per event and scheduled call, gone if its transaction rolls back. */
+  markers?: {
+    write(db: unknown, id: string): Promise<void>;
+    kept(events: Envelope[], jobs: Job[]): Promise<{ events: Envelope[]; jobs: Job[] }>;
+  };
   onError?: (error: unknown, info: FailureInfo) => void;
 }
 
@@ -1039,7 +1078,7 @@ export interface RegisteredWorkflow extends Registered {
 
 /**
  * `registry.jobs`: what you call from a queue consumer, a timer, a script or a staff route. Outside your functions, as
- * Laravel's queue commands are: guard the route yourself. A job a user wants again is a mutation that emits again.
+ * Laravel's queue commands are: guard the route yourself. To queue a new job, emit again.
  */
 export interface Jobs {
   /**
@@ -1061,8 +1100,8 @@ export interface Jobs {
    */
   sweep(options?: SweepOptions): Promise<SweepResult>;
   /**
-   * For a host that runs jobs in this process, like `work()`: requests leave their jobs due now to it (in its `queues`,
-   * or all) and answer at once, and `wake(count)` tells it how many just committed, so it claims them right away rather
+   * For a host that runs jobs in this process, like `work()`: requests leave jobs due now in its `queues` to it (or
+   * all, without `queues`). At delivery, `wake(count)` tells it how many were left to it, so it claims them rather
    * than at its next poll. Returns the detach, for its stop. Throws on a queue `jobs.queues` doesn't declare.
    */
   attach(worker: LocalWorker): () => void;
@@ -1101,7 +1140,13 @@ export type CallerOf<R> = R extends Registry<infer S, any, any, any, infer E> ? 
 /** Every event a registry knows, `{ name, payload }` by name, to type rows that store what `emit` returned: `EventOf<typeof registry>`. */
 export type EventOf<R> = R extends Registry<any, infer Mods, any, any, any> ? EventsOf<Mods>["events"] : never;
 
-export interface Registry<S extends object = object, Mods extends Record<string, object> = Record<string, object>, Cf = unknown, Sv = unknown, E = AppError> {
+export interface Registry<
+  S extends object = object,
+  Mods extends Record<string, object> = Record<string, object>,
+  Cf = unknown,
+  Sv = unknown,
+  E = AppError,
+> {
   /** Bind who is calling, once per request, job or test: `const caller = registry.as(scope)`. */
   as(scope: S): Caller<S, E>;
   /** Everything you registered, with ids. Adapters and plugins read this. */
@@ -1132,7 +1177,9 @@ export interface Registry<S extends object = object, Mods extends Record<string,
     delivery(listener: RegisteredListener, payload: unknown, scope: S | undefined): Delivery;
     /** The cron runs due in a minute, for `t.jobs.tick`; with `only`, that cron's run, due or not (`t.jobs.perform`). */
     due(at: Date, only?: string): CronJob[];
-    dueWorkflows?(cutoff: number): Promise<readonly { workflow: string; runId: string; at: string | number; ms: number }[]>;
+    dueWorkflows?(
+      cutoff: number,
+    ): Promise<readonly { workflow: string; runId: string; at: string | number; ms: number }[]>;
   };
 }
 

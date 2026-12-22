@@ -9,7 +9,7 @@ import { workflowExamples } from "./data";
 <Section id="workflows" tabs>
   <SectionHead
     title="Wait for days. Continue after a restart."
-    lede="A workflow sleeps, waits for a person or a webhook, and continues after a restart. Its steps run your queries, mutations and actions, and a replay skips each recorded step. Runs stay in your database, next to your data."
+    lede="A workflow sleeps, waits for a person or a webhook, and continues after a restart. Each step runs a function. A replay skips each recorded step. Runs stay in your database, next to your data."
   />
   <Picker label="Build" items={workflowExamples} more={{ label: "Read about workflows", href: "/docs/concepts/workflows" }} />
 </Section>

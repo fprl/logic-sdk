@@ -1,29 +1,75 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "import"],
+  "jsPlugins": ["@stylistic/eslint-plugin"],
+  "categories": {
+    "correctness": "error"
+  },
   "ignorePatterns": [
     "**/dist",
     "**/.blume",
     "**/.astro",
     "**/.wrangler",
-    "**/worker-configuration.d.ts"
+    "**/worker-configuration.d.ts",
+    "packages/cli/test/fixtures/**"
   ],
+  "rules": {
+    "curly": ["error", "multi-line"],
+    "no-nested-ternary": "error",
+    "no-unused-vars": [
+      "error",
+      {
+        "ignoreRestSiblings": true
+      }
+    ],
+    "import/no-cycle": "error",
+    "oxc/no-accumulating-spread": "error",
+    "typescript/no-deprecated": "error",
+    "typescript/no-floating-promises": [
+      "error",
+      {
+        "checkThenables": true
+      }
+    ],
+    "typescript/no-import-type-side-effects": "error",
+    "typescript/no-misused-promises": [
+      "error",
+      {
+        "checksVoidReturn": false
+      }
+    ],
+    "typescript/no-unnecessary-type-assertion": "error",
+    "typescript/no-unnecessary-condition": "error",
+    "@stylistic/padding-line-between-statements": [
+      "error",
+      {
+        "blankLine": "always",
+        "prev": ["block-like", "multiline-expression", "multiline-const", "multiline-let"],
+        "next": "*"
+      },
+      {
+        "blankLine": "any",
+        "prev": ["block-like", "multiline-expression", "multiline-const", "multiline-let"],
+        "next": ["case", "default"]
+      }
+    ],
+    "typescript/no-base-to-string": "off",
+    "typescript/no-meaningless-void-operator": "off",
+    "typescript/require-array-sort-compare": "off",
+    "typescript/restrict-template-expressions": "off",
+    "typescript/unbound-method": "off"
+  },
   "overrides": [
     {
-      "files": [
-        "examples/bookings/src/**"
-      ],
+      "files": ["examples/bookings/src/**"],
       "rules": {
         "no-restricted-imports": [
           "error",
           {
             "patterns": [
               {
-                "group": [
-                  "../*/*",
-                  "!../*/index",
-                  "!../*/index.ts"
-                ],
-                "message": "Import other modules through their index (import * as bookings from \"../bookings\"), never their files."
+                "group": ["**/bookings/*"],
+                "message": "Import the module (import * as bookings from \"./bookings\"), never one of its files."
               }
             ]
           }
@@ -31,37 +77,24 @@
       }
     },
     {
-      "files": ["examples/shop/src/**"],
+      "files": ["**/test/**"],
       "rules": {
-        "no-restricted-imports": [
-          "error",
-          {
-            "patterns": [
-              {
-                "group": [
-                  "../*/*",
-                  "!**/logic/*",
-                  "!**/shop/*",
-                  "**/logic/*/*",
-                  "!../*/index",
-                  "!../*/index.ts",
-                  "!**/logic/*/index",
-                  "!**/logic/*/index.ts"
-                ],
-                "message": "Import other modules through their index, never their files."
-              }
-            ]
-          }
-        ]
+        "typescript/await-thenable": "off"
       }
     },
     {
-      "files": [
-        "**/*.check.ts"
-      ],
+      "files": ["**/*.check.ts"],
       "rules": {
         "no-unused-vars": "off",
-        "no-unused-expressions": "off"
+        "no-unused-expressions": "off",
+        "typescript/no-floating-promises": "off",
+        "typescript/no-unnecessary-condition": "off"
+      }
+    },
+    {
+      "files": ["examples/shop/src/shop/**"],
+      "rules": {
+        "typescript/no-unnecessary-condition": "off"
       }
     }
   ]

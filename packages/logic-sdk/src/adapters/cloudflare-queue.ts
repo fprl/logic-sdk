@@ -16,8 +16,8 @@ const MAX_DELAY = 86_400_000;
 const encoder = new TextEncoder();
 
 /**
- * Send jobs to a Cloudflare Queue after commit. Alone it's lossy (a Worker that dies between commit and send loses
- * them); behind an outbox it's durable: `jobs: { adapter: outbox(cloudflareQueue(env.JOBS)), scope: { store, load } }`.
+ * Send jobs to a Cloudflare Queue when the registry delivers them. Alone it's lossy (a Worker that dies before the
+ * send loses them); behind an outbox it's durable: `jobs: { adapter: outbox(cloudflareQueue(env.JOBS)), scope: { store, load } }`.
  * Run them with `handleQueue(registry, batch)` in your consumer. With `jobs.queues`, one binding per queue, `"default"`
  * included: `cloudflareQueue({ default: env.JOBS, mail: env.MAIL })`.
  */
@@ -44,21 +44,28 @@ export function cloudflareQueue(queue: QueueBinding | Readonly<Record<string, Qu
 function* batches(jobs: Job[]) {
   const sized = jobs.map((body) => {
     const size = encoder.encode(JSON.stringify(body)).length + OVERHEAD_BYTES;
-    if (size > MAX_MESSAGE_BYTES)
-      throw new Error(`[logic-sdk] job ${body.id} is ${size} bytes; Cloudflare Queues take ${MAX_MESSAGE_BYTES} per message. Keep payloads to ids.`);
+    if (size > MAX_MESSAGE_BYTES) {
+      throw new Error(
+        `[logic-sdk] job ${body.id} is ${size} bytes; Cloudflare Queues take ${MAX_MESSAGE_BYTES} per message. Keep payloads to ids.`,
+      );
+    }
+
     return { body, size };
   });
+
   let batch: { body: Job; delaySeconds?: number }[] = [];
   let bytes = 0;
   for (const { body, size } of sized) {
-    if (batch.length && (batch.length === MAX_MESSAGES || bytes + size > MAX_BATCH_BYTES)) {
+    if (batch.length === MAX_MESSAGES || bytes + size > MAX_BATCH_BYTES) {
       yield batch;
       batch = [];
       bytes = 0;
     }
+
     batch.push(body.runAt ? { body, delaySeconds: secondsUntil(body.runAt) } : { body });
     bytes += size;
   }
+
   if (batch.length) yield batch;
 }
 

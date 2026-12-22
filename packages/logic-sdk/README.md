@@ -1,6 +1,6 @@
 # Logic SDK
 
-Write your logic once. Run it anywhere. One function for your API, your AI agent and your jobs, on Node, Cloudflare Workers or Vercel. Transactions, events after commit, retries and policies are built in. Your database stays yours.
+Write your logic once. Run it anywhere. One function for your API, your AI agent and your jobs, on Node, Cloudflare Workers or Vercel. Events, job retries and policies are built in. Open transactions with your ORM. Your database stays yours.
 
 [![npm](https://img.shields.io/npm/v/logic-sdk.svg)](https://www.npmjs.com/package/logic-sdk) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/fprl/logic-sdk/blob/main/LICENSE)
 
@@ -10,37 +10,43 @@ Write your logic once. Run it anywhere. One function for your API, your AI agent
 npm install logic-sdk zod
 ```
 
-Requires Node.js 24+ (also runs on Bun and Cloudflare Workers). Mutations need Postgres or SQLite, through Drizzle or any ORM that runs SQL in a transaction. Zod is optional: any [Standard Schema](https://standardschema.dev) library works, such as Valibot or ArkType.
+Requires Node.js 24+ (also runs on Bun and Cloudflare Workers). For jobs in a table, use Postgres or SQLite, through Drizzle or any ORM that runs SQL in a transaction. Zod is optional: any [Standard Schema](https://standardschema.dev) library works, such as Valibot or ArkType.
 
 ## Quick start
 
-A mutation that emits an event, and a listener that reacts to it:
+A function that emits an event, and a listener that reacts to it:
 
 ```ts
 import { init } from "logic-sdk";
+import type { DrizzlePgDatabase } from "logic-sdk/drizzle/pg";
 import { z } from "zod";
 
 type Scope = { user: { id: string } | null };
-export const { mutation, event, listener, createRegistry } = init<{ scope: Scope }>();
+type Services = { mailer: { send(mail: { orderId: string; idempotencyKey: string }): Promise<void> } };
+export const { fn, event, listener, createRegistry } = init<{
+  scope: Scope;
+  db: DrizzlePgDatabase;
+  services: Services;
+}>();
 
 export const orderPlaced = event({ payload: z.object({ orderId: z.string() }) });
 
-export const placeOrder = mutation({
+export const placeOrder = fn({
   input: z.object({ items: z.array(Item).min(1) }),
   authorize: (scope) => scope.user !== null,
 
-  async handler(ctx, { items }) {
-    const [order] = await ctx.db.insert(orders).values({ items }).returning();
-    ctx.emit(orderPlaced, { orderId: order.id }); // delivered after the commit
-    return order;
-  },
+  handler: (ctx, { items }) => ctx.db.transaction(async (tx) => {
+    const [order] = await tx.insert(orders).values({ items }).returning();
+    await ctx.emit(orderPlaced, { orderId: order!.id }, { db: tx });
+    return order!;
+  }),
 });
 
 export const sendReceipt = listener({
   event: () => orderPlaced,
   attempts: 3, // tried again if the mailer fails
   async handler(ctx, { orderId }) {
-    await ctx.services.mailer.send({ orderId });
+    await ctx.services.mailer.send({ orderId, idempotencyKey: ctx.event.id });
   },
 });
 ```
@@ -48,11 +54,13 @@ export const sendReceipt = listener({
 Register the module, then run the function from a route, an AI agent, a job, a script or a test:
 
 ```ts
-import { drizzleAdapter } from "logic-sdk/drizzle/pg";
+import { databaseQueue, drizzleAdapter } from "logic-sdk/drizzle/pg";
 
 const registry = createRegistry({
   modules: { orders },
   database: { adapter: drizzleAdapter(db) },
+  // Demo scope. In your app, store ids and reload their scope when the job runs.
+  jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } },
   services: { mailer },
 });
 
@@ -64,8 +72,8 @@ Your modules stay the same on every host. Each host adds its registry and entry 
 
 ## What you get
 
-- **One transaction across modules.** A failure anywhere rolls back everything.
-- **Events after commit.** Listeners run as jobs, with retries, only after the data is saved.
+- **One transaction across modules.** Open a transaction and pass `{ db: tx }` to nested calls so their writes commit or roll back together.
+- **Events after commit.** With a jobs table, listeners run as jobs, with retries, only after the data is saved.
 - **Durable workflows.** A workflow sleeps for days, waits for people and continues after a restart. Its runs stay in your database.
 - **Policies on every call.** `authorize` runs for a route, an AI agent, a job and a nested call alike.
 - **Typed errors.** Declare each error once. Callers switch on its code.

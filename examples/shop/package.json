@@ -2,9 +2,6 @@
   "name": "example-shop",
   "private": true,
   "type": "module",
-  "logic-sdk": {
-    "registry": "src/shop/node.ts"
-  },
   "scripts": {
     "db": "docker compose up -d",
     "db:migrate": "docker compose exec -T postgres psql -U postgres < src/db/migrate.sql",
@@ -37,5 +34,8 @@
     "tsx": "^4.23.15",
     "vitest": "^5.1.1",
     "wrangler": "^4.164.0"
+  },
+  "logic-sdk": {
+    "registry": "src/shop/node.ts"
   }
 }

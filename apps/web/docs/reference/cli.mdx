@@ -21,13 +21,13 @@ Run from the app root. `logic-sdk` delegates to `@logic-sdk/cli`.
 | `graph` | Calls, events, schedules, and workflow edges. | `--module <name>`, `--format text\|mermaid\|json` |
 | All | Load environment files before imports. | `--env-file <path>` (repeatable) |
 
-`--kind` accepts `query`, `mutation`, `action`, `listener`, `cron`, `workflow`, `event`, and `error`. The graph filter keeps edges touching the module.
+`--kind` accepts `fn`, `listener`, `cron`, `workflow`, `event`, and `error`. The graph filter keeps edges touching the module.
 
 ## Registry and environment
 
 | Input | Rule |
 |---|---|
-| Registry | Defaults to `src/registry.ts`. Set `"logic-sdk": { "registry": "lib/registry.ts" }` in `package.json` to change it. |
+| Registry | Defaults to `src/logic/registry.ts`. Set `"logic-sdk": { "registry": "lib/registry.ts" }` in `package.json` to change it. |
 | Modules | Reads `createRegistry({ modules })` and follows imports and re-exports, including workspace packages. |
 | Env files | Loads `.env`, `.env.local`, then each `--env-file`. Later files win. Process variables take precedence. |
 | Import failures | `app-load-failed` includes the import error and any source location. Imports run top-level code. |
@@ -39,37 +39,37 @@ Run from the app root. `logic-sdk` delegates to `@logic-sdk/cli`.
 Run `bun run logic-sdk list` in `examples/bookings`.
 
 ```text cli="list"
-NAME                             KIND               POLICY   DESCRIPTION
-properties.get                   query              anyone   Get a property by id
-properties.create                mutation           owner    Add a property to the account
-availability.check               query              anyone   Is a property free for a date range? Check-out day is free for the next check-in.
-availability.block               mutation           owner    Block dates as the owner (personal use, maintenance)
-availability.hold                mutation           none     Reserve a date range on a property's calendar
-availability.release             mutation           none     Free every date held by a source (e.g. a cancelled booking)
-pricing.priceStay                query              anyone   Price a stay: nights × nightly rate + cleaning fee. Enforces minimum nights.
-enquiries.list                   query              agent    Enquiries for the account, newest first
-enquiries.create                 mutation           anyone   A guest asks about a property
-enquiries.markWon                mutation           none     An enquiry turned into a confirmed booking
-bookings.get                     query              staff    Get a booking
-bookings.cancel                  mutation           staff    Cancel a booking and free its dates
-bookings.confirm                 mutation           staff    Confirm a pending booking and end its payment period.
-bookings.request                 mutation           anyone   Hold dates for a booking and start its payment period.
-bookings.checkout                action             anyone   Charge the guest and confirm the booking. Refund the charge if confirmation fails.
-bookings.expire                  mutation           none     Release the dates for an unpaid booking.
-bookings.remindToPay             mutation           none     Request a payment reminder while the booking is pending.
-tasks.list                       query              agent    Open tasks for the account
-tasks.create                     mutation           none     Create an operations task
-bookings.(private) amountDue     query private      none     Get the amount due for a pending booking.
-bookings.(private) confirmPaid   mutation private   none     Confirm a paid booking and resume its payment run.
-enquiries.winOnBooking           listener           -        Mark the enquiry won when its booking is confirmed
-bookings.emailPaymentReminder    listener           -        on bookings.paymentReminder
-tasks.prepareStay                listener           -        Create the key-handover task and email the guest in their language
-bookings.awaitPayment            workflow           -        waits for paid · Remind an unpaid guest after 12 hours, then release the dates 12 hours after the reminder.
-availability.datesUnavailable    error              -        conflict · raised by availability.block, availability.hold
-pricing.minNights                error              -        rejected · raised by pricing.priceStay
-bookings.alreadyCancelled        error              -        rejected · raised by bookings.cancel
-bookings.datesUnavailable        error              -        conflict · raised by bookings.request
-bookings.notPending              error              -        rejected · raised by bookings.confirm, bookings.(private) amountDue, bookings.(private) confirmPaid
+NAME                             KIND         POLICY   DESCRIPTION
+properties.create                fn           owner    Add a property to the account
+properties.get                   fn           anyone   Get a property by id
+availability.block               fn           owner    Block dates as the owner (personal use, maintenance)
+availability.check               fn           anyone   Is a property free for a date range? Check-out day is free for the next check-in.
+availability.hold                fn           none     Reserve a date range on a property's calendar
+availability.release             fn           none     Free every date held by a source (e.g. a cancelled booking)
+pricing.priceStay                fn           anyone   Price a stay: nights × nightly rate + cleaning fee. Enforces minimum nights.
+enquiries.create                 fn           anyone   A guest asks about a property
+enquiries.list                   fn           agent    Enquiries for the account, newest first
+enquiries.markWon                fn           none     An enquiry turned into a confirmed booking
+bookings.cancel                  fn           staff    Cancel a booking and free its dates
+bookings.checkout                fn           anyone   Charge the guest and confirm the booking. Refund the charge if confirmation fails.
+bookings.confirm                 fn           staff    Confirm a pending booking and end its payment period.
+bookings.expire                  fn           none     Release the dates for an unpaid booking.
+bookings.get                     fn           staff    Get a booking
+bookings.remindToPay             fn           none     Request a payment reminder while the booking is pending.
+bookings.request                 fn           anyone   Hold dates for a booking and start its payment period.
+tasks.create                     fn           none     Create an operations task
+tasks.list                       fn           agent    Open tasks for the account
+bookings.(private) amountDue     fn private   none     Get the amount due for a pending booking.
+bookings.(private) confirmPaid   fn private   none     Confirm a paid booking and resume its payment run.
+enquiries.winOnBooking           listener     -        Mark the enquiry won when its booking is confirmed
+bookings.emailPaymentReminder    listener     -        on bookings.paymentReminder
+tasks.prepareStay                listener     -        Create the key-handover task and email the guest in their language
+bookings.awaitPayment            workflow     -        waits for paid · Remind an unpaid guest after 12 hours, then release the dates 12 hours after the reminder.
+availability.datesUnavailable    error        -        conflict · raised by availability.block, availability.hold
+pricing.minNights                error        -        rejected · raised by pricing.priceStay
+bookings.alreadyCancelled        error        -        rejected · raised by bookings.cancel
+bookings.datesUnavailable        error        -        conflict · raised by bookings.request
+bookings.notPending              error        -        rejected · raised by bookings.confirm, bookings.(private) amountDue, bookings.(private) confirmPaid
 
 30 of 30 · logic-sdk show <name> for details
 ```
@@ -90,9 +90,9 @@ Policy is a name, `inline`, or `none`. The scan skips tests and `node_modules`.
 Run `bun run logic-sdk show bookings.confirm` in `examples/bookings`.
 
 ```text cli="show bookings.confirm"
-bookings.confirm  mutation
+bookings.confirm  fn
 Confirm a pending booking and end its payment period.
-src/bookings/mutations.ts:41:14
+src/logic/bookings/bookings.ts:68:14
 
 policy      staff
 input       { bookingId: uuid }
@@ -108,7 +108,7 @@ Run `bun run logic-sdk show bookings.awaitPayment` to inspect the workflow.
 ```text cli="show bookings.awaitPayment"
 bookings.awaitPayment  workflow
 Remind an unpaid guest after 12 hours, then release the dates 12 hours after the reminder.
-src/bookings/workflows.ts:9:14
+src/logic/bookings/unpaid.ts:43:14
 
 module      bookings
 input       { bookingId: uuid }
@@ -132,51 +132,51 @@ Run `bun run logic-sdk graph` in `examples/bookings`.
 
 ```text cli="graph"
 properties
-├─ get     query
-└─ create  mutation
+├─ create  fn
+└─ get     fn
 
 availability
-├─ check    query
-├─ block    mutation
-├─ hold     mutation
-└─ release  mutation
+├─ block    fn  runs properties.get
+├─ check    fn
+├─ hold     fn
+└─ release  fn
 
 pricing
-└─ priceStay  query  runs properties.get
+└─ priceStay  fn  runs properties.get
 
 enquiries
-├─ list          query
-├─ create        mutation
-├─ markWon       mutation
+├─ create        fn
+├─ list          fn
+├─ markWon       fn
 └─ winOnBooking  listener  on bookings.confirmed
                            runs enquiries.markWon
 
 bookings
-├─ get                    query
-├─ cancel                 mutation  runs availability.release
+├─ cancel                 fn        runs availability.release
 │                                   emits bookings.cancelled → no listeners
 │                                   cancels bookings.awaitPayment
-├─ confirm                mutation  emits bookings.confirmed → enquiries.winOnBooking, tasks.prepareStay
+├─ checkout               fn        runs bookings.(private) amountDue, bookings.(private) confirmPaid
+├─ confirm                fn        emits bookings.confirmed → enquiries.winOnBooking, tasks.prepareStay
 │                                   cancels bookings.awaitPayment
-├─ request                mutation  runs availability.check, pricing.priceStay, availability.hold
+├─ expire                 fn        runs availability.release
+├─ get                    fn
+├─ remindToPay            fn        emits bookings.paymentReminder → bookings.emailPaymentReminder
+├─ request                fn        runs availability.check, pricing.priceStay, availability.hold
 │                                   starts bookings.awaitPayment
-├─ checkout               action    runs bookings.(private) amountDue, bookings.(private) confirmPaid
-├─ expire                 mutation  runs availability.release
-├─ remindToPay            mutation  emits bookings.paymentReminder → bookings.emailPaymentReminder
-├─ (private) amountDue    query
-├─ (private) confirmPaid  mutation  emits bookings.confirmed → enquiries.winOnBooking, tasks.prepareStay
+├─ (private) amountDue    fn
+├─ (private) confirmPaid  fn        emits bookings.confirmed → enquiries.winOnBooking, tasks.prepareStay
 │                                   resumes bookings.awaitPayment
 ├─ emailPaymentReminder   listener  on bookings.paymentReminder
 └─ awaitPayment           workflow  runs bookings.remindToPay, bookings.expire
 
 tasks
-├─ list         query
-├─ create       mutation
+├─ create       fn
+├─ list         fn
 └─ prepareStay  listener  on bookings.confirmed
                           runs tasks.create
 ```
 
-`ctx.schedule` adds a `schedules` edge. A workflow has `runs` edges to its step functions. Calls in mutations add `starts`, `resumes`, or `cancels` edges. Text, Mermaid, and JSON show these edges.
+`ctx.schedule` adds a `schedules` edge. A workflow has `runs` edges to its step functions. Workflow operations add `starts`, `resumes`, or `cancels` edges. Text, Mermaid, and JSON show these edges.
 
 ## Static reading
 

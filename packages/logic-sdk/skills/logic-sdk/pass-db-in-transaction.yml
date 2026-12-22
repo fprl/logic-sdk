@@ -1,0 +1,15 @@
+id: pass-db-in-transaction
+language: ts
+severity: error
+message: "Inside a transaction, pass { db: tx } to this call."
+rule:
+  pattern: ctx.$CALL($$$ARGS)
+  inside: { pattern: $DB.transaction($$$), stopBy: end }
+  not:
+    has:
+      field: arguments
+      has:
+        nthChild: n+3
+        has: { any: [{ kind: pair, has: { field: key, regex: ^db$ } }, { kind: shorthand_property_identifier, regex: ^db$ }] }
+constraints:
+  CALL: { regex: ^(run|emit|schedule|start|resume|cancel)$ }

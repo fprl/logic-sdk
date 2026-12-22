@@ -1,4 +1,5 @@
 import { defineComponents } from "blume";
+
 import Arrow from "./components/diagram/Arrow.astro";
 import Check from "./components/diagram/Check.astro";
 import Diagram from "./components/diagram/Diagram.astro";

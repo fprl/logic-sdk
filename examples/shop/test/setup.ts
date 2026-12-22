@@ -1,10 +1,11 @@
-import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { databaseQueue, drizzleAdapter } from "logic-sdk/drizzle/pg";
+import { readFileSync } from "node:fs";
+
 import { createRegistry, type Mailer } from "../src/logic/init";
-import type { Scope } from "../src/logic/policies";
 import { modules } from "../src/logic/modules";
+import type { Scope } from "../src/logic/policies";
 
 /** The real Postgres engine, in process (PGlite): no Docker needed. Each test is a rolled-back transaction. */
 const pg = new PGlite();

@@ -25,7 +25,7 @@ bun run dev
 
 Open `http://localhost:3000/products`. The response lists the catalog.
 
-- **Transactions.** `orders.place` runs `catalog.reserve` for stock and prices. If any item is short, the order rolls back.
+- **Transactions.** `orders.place` runs `catalog.reserve` for stock and prices. Both functions use the same transaction. If any item is short, the order rolls back.
 - **Record rules.** `canCancel` guards `orders.cancel` and sets `can.cancel` in `orders.mine` for the UI.
 - **Config.** Each host registry builds `ctx.config` from its environment.
 - **Platforms.** Node and Workers share the Hono API. Next.js uses Server Actions and gives two functions to an AI assistant.
@@ -51,7 +51,7 @@ bun run dev
 The Hono server serves HTTP and oRPC at `http://localhost:3000`.
 
 - **Modules.** The app has `properties`, `availability`, `pricing`, `enquiries`, `bookings`, and `tasks`.
-- **Payments.** The checkout action refunds the charge if confirmation fails.
+- **Payments.** The checkout function refunds the charge if confirmation fails.
 - **Workflow.** `bookings.awaitPayment` sleeps for 12 hours before it requests a reminder. It waits up to 12 more hours before it releases unpaid dates.
 - **Events.** A listener emails guests in their locale after commit.
 - **Concurrent bookings.** An advisory lock and a Postgres exclusion constraint prevent overlapping holds.

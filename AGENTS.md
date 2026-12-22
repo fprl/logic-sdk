@@ -6,6 +6,7 @@ Working on logic-sdk itself. For how apps use it, read the skill we ship: [`pack
 
 ```bash
 bun install
+bun run format   # oxfmt: run it before you commit
 bun run test     # build, typecheck, lint, publint/attw, then core, CLI and both examples' tests
 bun run --filter web dev   # docs site
 ```

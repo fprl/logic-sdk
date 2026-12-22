@@ -1,6 +1,7 @@
+import { Hono } from "hono";
 import { isAppError, type CallerOf } from "logic-sdk";
 import { toResponse } from "logic-sdk/fetch";
-import { Hono } from "hono";
+
 import * as catalog from "./logic/catalog";
 import * as orders from "./logic/orders";
 import type { Scope } from "./logic/policies";

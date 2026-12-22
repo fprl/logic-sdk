@@ -1,5 +1,6 @@
 import { defineConfig } from "blume";
 import { filesystem } from "blume/sources";
+
 import { section as concepts } from "./docs/concepts/meta";
 import { section as guides } from "./docs/guides/meta";
 import { section as start } from "./docs/meta";
@@ -34,22 +35,28 @@ export default defineConfig({
   theme: {
     mode: "system",
     // Local files from npm, so a build never fetches fonts from Google
-    fonts: { body: local("geist-sans", "Geist"), display: local("geist-sans", "Geist"), mono: local("ibm-plex-mono", "IBM Plex Mono") },
+    fonts: {
+      body: local("geist-sans", "Geist"),
+      display: local("geist-sans", "Geist"),
+      mono: local("ibm-plex-mono", "IBM Plex Mono"),
+    },
     accent: { light: "#0069e5", dark: "#5ba2ff" },
     background: { light: "#ffffff", dark: "#0a0a0a" },
   },
   content: {
-    sources: [filesystem({
-      root: ".",
-      include: ["docs/**/*.{md,mdx}"],
-      exclude: [
-        "docs/04-testing.mdx",
-        "docs/05-cli.mdx",
-        "docs/concepts/feature-flags.mdx",
-        "docs/integrations/**",
-        "docs/adapters/**",
-      ],
-    })],
+    sources: [
+      filesystem({
+        root: ".",
+        include: ["docs/**/*.{md,mdx}"],
+        exclude: [
+          "docs/04-testing.mdx",
+          "docs/05-cli.mdx",
+          "docs/concepts/feature-flags.mdx",
+          "docs/integrations/**",
+          "docs/adapters/**",
+        ],
+      }),
+    ],
   },
   navigation: {
     actions: [
@@ -58,10 +65,16 @@ export default defineConfig({
       { href: "https://github.com/fprl/logic-sdk", label: "GitHub" },
     ],
     cta: { href: "/docs/quickstart", label: "Quickstart" },
-    sidebar: sections.flatMap(({ pages, path, title }) => pages?.length ? [{
-      label: title,
-      items: pages.map((slug) => slug === "index" ? path : `${path}/${slug}`),
-    }] : []),
+    sidebar: sections.flatMap(({ pages, path, title }) =>
+      pages.length
+        ? [
+            {
+              label: title,
+              items: pages.map((slug) => (slug === "index" ? path : `${path}/${slug}`)),
+            },
+          ]
+        : [],
+    ),
   },
   redirects: [
     { from: "/docs/testing", to: "/docs/guides/testing" },

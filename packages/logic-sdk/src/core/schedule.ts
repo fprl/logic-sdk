@@ -25,8 +25,12 @@ const FIELDS = {
 
 export function parseSchedule(expression: string): Schedule {
   const parts = expression.trim().split(/\s+/);
-  if (parts.length !== 5)
-    throw new Error(`[logic-sdk] cron schedule "${expression}" needs five fields (minute hour day month weekday), like "0 9 * * 1".`);
+  if (parts.length !== 5) {
+    throw new Error(
+      `[logic-sdk] cron schedule "${expression}" needs five fields (minute hour day month weekday), like "0 9 * * 1".`,
+    );
+  }
+
   const [minute = "", hour = "", day = "", month = "", weekday = ""] = parts;
   const weekdays = parseField(weekday, FIELDS.weekday, expression);
   if (weekdays.delete(7)) weekdays.add(0); // 7 is Sunday too
@@ -52,10 +56,14 @@ function parseField(part: string, field: Field, expression: string): Set<number>
   const fail = () => new Error(`[logic-sdk] cron schedule "${expression}" has an invalid ${field.name}: "${part}".`);
   const value = (token: string) => {
     const index = field.names?.indexOf(token.toLowerCase()) ?? -1;
-    const n = index >= 0 ? index + field.min : /^\d+$/.test(token) ? Number(token) : NaN;
+    let n: number;
+    if (index >= 0) n = index + field.min;
+    else if (/^\d+$/.test(token)) n = Number(token);
+    else throw fail();
     if (!(n >= field.min && n <= field.max)) throw fail();
     return n;
   };
+
   const values = new Set<number>();
   for (const item of part.split(",")) {
     const [range = "", stepText, extra] = item.split("/");
@@ -75,8 +83,10 @@ function parseField(part: string, field: Field, expression: string): Set<number>
       to = b === undefined ? from : value(b);
       if (from > to) throw fail();
     }
+
     for (let n = from; n <= to; n += step) values.add(n);
   }
+
   return values;
 }
 
@@ -95,8 +105,10 @@ function wallClock(date: Date, timeZone: string) {
       minute: "numeric",
       weekday: "short",
     });
+
     formatters.set(timeZone, format);
   }
+
   const parts: Record<string, string> = {};
   for (const { type, value } of format.formatToParts(date)) parts[type] = value;
   return {

@@ -27,7 +27,7 @@ beforeEach(async () => {
 afterEach(() => t.rollback());
 ```
 
-- **Transactions.** Each top-level mutation uses a savepoint. A failed mutation rolls back its own writes. Use one test at a time per `t`.
+- **Transactions.** Each transaction that a function opens is a savepoint in the test transaction. Use one test at a time per `t`.
 - **Services.** Pass each service the test touches. A missing service throws with its name.
 - **Config.** Pass `config` to [override settings](/docs/concepts/config).
 - **Integrations.** Use `t.registry.as(scope)` when the integration builds the caller. It uses the same transaction.
@@ -35,7 +35,7 @@ afterEach(() => t.rollback());
 </Step>
 <Step title="Run the function and check the result">
 
-Arrange data with real functions. Run the mutation as a staff scope.
+Arrange data with real functions. Run the function as a staff scope.
 
 ```ts
 test("confirming a booking sends one email", async () => {
@@ -51,22 +51,24 @@ Read rows through `t.db`. Use `t.stub(fn, impl)` to simulate a function failure.
 </Step>
 <Step title="Inspect waiting jobs">
 
-Set `jobs: "manual"` in `createTestRegistry` to collect deliveries in `t.jobs.queued`. The default, `"inline"`, runs due listeners once after each mutation. Both modes use a test adapter. It checks which jobs the app's adapter can hold or replace.
+Set `jobs: "manual"` in `createTestRegistry` to collect deliveries in `t.jobs.queued`. The default, `"inline"`, runs due listeners once after the call. Both modes use a test adapter. It checks which jobs the app's adapter can hold or replace.
 
 ```ts
 await t.jobs.drain({ until: new Date("2026-07-09T09:00:00Z") });
 ```
 
-- **Inspect.** `t.events` records events even before delivery. Read scheduled calls in `t.jobs.scheduled`.
+- **Inspect.** Read events in `t.events` and scheduled calls in `t.jobs.scheduled`. With a jobs table, the test registry records events and delivers jobs that survive rollback.
 - **Drain.** `drain()` runs jobs due by the test clock and their follow-ups. With `until`, each waiting job sees its due time in `ctx.now()`.
 - **One listener.** Use `t.jobs.perform(tasks.prepareStay, payload, { scope })`. Omit the options for a listener with its own scope. `perform` skips `when` and resolves `"discarded"` if the loader returns `null`.
-- **Failures.** A failing listener makes `run`, `drain`, or `perform` throw after the mutation commits. A listener failure after a `t.registry` call surfaces in `rollback`.
+- **Failures.** A failing listener makes `run`, `drain` or `perform` throw. A listener failure after a `t.registry` call surfaces in `rollback`.
 - **Crons.** [Tick crons](/docs/concepts/crons#manual-runs-and-tests) in either mode.
 
 </Step>
 </Steps>
 
-The test adapter cannot start a registry with extra `jobs.queues`. Use the real adapter to test separate queues.
+If a statement outside a savepoint fails on Postgres, it aborts the test transaction. Open a transaction inside the test before a statement that can fail.
+
+Use the real adapter to test delivery to separate queues.
 
 Use PGlite for in-process Postgres tests. Use a Postgres server for concurrency tests since PGlite runs one connection at a time.
 
@@ -89,6 +91,8 @@ try {
 ```
 
 Use `t.stub` to replace a step function. The SDK still records the step's result. The drain selects the earliest due item again after each job or run turn. Each item sees its due time in `ctx.now()`.
+
+Run a step function twice with the same input. The bookings tests run `remindToPay` twice and check that it sends a single reminder.
 
 ## See also
 

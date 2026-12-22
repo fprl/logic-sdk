@@ -4,6 +4,7 @@ Working on logic-sdk itself. Coding agents: see [AGENTS.md](AGENTS.md). How apps
 
 ```bash
 bun install
+bun run format   # oxfmt
 bun run test     # build, typecheck, lint, publint/attw, core + CLI + both examples
 ```
 

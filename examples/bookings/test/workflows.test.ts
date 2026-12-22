@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
-import * as availability from "../src/availability";
-import * as bookings from "../src/bookings";
-import * as properties from "../src/properties";
+
+import * as availability from "../src/logic/availability";
+import * as bookings from "../src/logic/bookings";
+import * as properties from "../src/logic/properties";
 import { scopeAs, testRegistry } from "./setup";
 
 const { t, mailer } = await testRegistry({ jobs: "manual" });
@@ -14,8 +15,12 @@ async function requestBooking() {
   const property = await owner.run(properties.create, { name: "Casa Azul", nightlyRate: 12000, cleaningFee: 0 });
   const range = { propertyId: property.id, from: "2026-07-01", to: "2026-07-04" };
   const { id: bookingId } = await guest.run(bookings.request, {
-    propertyId: property.id, checkIn: range.from, checkOut: range.to, guestEmail: "g@x.com",
+    propertyId: property.id,
+    checkIn: range.from,
+    checkOut: range.to,
+    guestEmail: "g@x.com",
   });
+
   return { guest, bookingId, range };
 }
 
@@ -31,6 +36,14 @@ test("an unpaid booking sends one reminder and releases the hold at the deadline
   expect(await run()).toMatchObject({ status: "done" });
   expect(await t.as(scopeAs("agent")).run(bookings.get, { bookingId })).toMatchObject({ status: "expired" });
   expect(await guest.run(availability.check, range)).toEqual({ available: true });
+  expect(mailer.sent.map((mail) => mail.subject)).toEqual(["Payment reminder"]);
+});
+
+test("running the payment reminder step twice sends one reminder", async () => {
+  const { guest, bookingId } = await requestBooking();
+  await guest.run(bookings.remindToPay, { bookingId });
+  await guest.run(bookings.remindToPay, { bookingId });
+  await t.jobs.drain();
   expect(mailer.sent.map((mail) => mail.subject)).toEqual(["Payment reminder"]);
 });
 

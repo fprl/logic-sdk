@@ -21,12 +21,12 @@ import { init } from "logic-sdk";
 
 type Member = { actor: { id: string } };
 type Scope = Member | { actor: null };
-const { query } = init<{ scope: Scope }>();
+const { fn } = init<{ scope: Scope }>();
 // ---cut---
 const member = (scope: Scope): scope is Member => scope.actor !== null;
 
 /** Read the current member's ID. */
-export const memberId = query({
+export const memberId = fn({
   authorize: member,
   async handler(ctx) {
     return ctx.scope.actor.id;
@@ -36,7 +36,7 @@ export const memberId = query({
 
 ## Policies
 
-- **Timing.** The policy runs on every call, including nested calls, before input validation or a new transaction.
+- **Timing.** The policy runs on every call, including nested calls, before input validation and the handler.
 - **Access (1).** Return exactly `true` to allow the call to proceed. A type guard narrows `ctx.scope` in the handler.
 - **Denial (2).** Every other return value gives `forbidden`, including a Promise. Policies are synchronous and read only the scope.
 
@@ -56,14 +56,15 @@ Keep [internal functions](/docs/concepts/functions#internal-functions) off the p
 
 ## Record rules (`can*`)
 
-Load through a helper that filters by `ctx.scope.accountId`. For a missing or out-of-account record, throw `ctx.error.notFound()`. Apply the same account filter to writes.
+Load through a helper that filters by the account ID from `ctx.scope`. For a missing or out-of-account record, throw `ctx.error.notFound()`. Apply the same account filter to writes.
 
 ```ts
-const booking = await findBooking(ctx, input.bookingId);
+const booking = await lockBooking(tx, { accountId: ctx.scope.accountId, bookingId: input.bookingId });
+if (!booking) throw ctx.error.notFound();
 if (!canCancel(ctx.scope.actor, booking)) throw ctx.error.deny();
 ```
 
-Make `canCancel` a synchronous predicate. Use it in list queries for UI flags such as `can.cancel`, and check it again in the mutation.
+Make `canCancel` a synchronous predicate. Use it in functions that list records for UI flags such as `can.cancel`. Check it again inside the write transaction.
 
 If a rule must hold at commit, put it in the write's `WHERE` clause or re-select the row `FOR UPDATE` and check again.
 

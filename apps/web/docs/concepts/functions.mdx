@@ -1,32 +1,16 @@
 ---
 title: Functions
-description: The function kind controls what its handler can read, write, and run.
+description: Define typed functions that run from a caller or another function.
 ---
 
-A function is a query, mutation, or action with a `handler` that receives `ctx` first.
-
-<Diagram caption="The function kind limits what its handler can run and which effects it can perform.">
-  <div style="display: flex; gap: 1rem; align-items: stretch;">
-    <Node title="query" subtitle="Reads the database">
-      <Check>Runs queries</Check>
-    </Node>
-    <Node title="mutation" subtitle="Writes in a transaction" tone="accent">
-      <Check>Runs queries and mutations</Check>
-      <Check>Emits events and schedules calls</Check>
-    </Node>
-    <Node title="action" subtitle="Uses external services">
-      <Check>Runs any function</Check>
-      <Check>Gets services</Check>
-    </Node>
-  </div>
-</Diagram>
+Define every function with `fn`. Its `handler` receives `ctx` and the parsed input.
 
 ```ts twoslash
 import { init } from "logic-sdk";
 import { z } from "zod";
 
-const { query } = init<{ scope: { accountId: string } }>();
-const get = query({
+const { fn } = init<{ scope: { accountId: string } }>();
+const get = fn({
   input: z.object({ propertyId: z.uuid() }),
   async handler() {
     return { nightlyRate: 120 };
@@ -35,7 +19,7 @@ const get = query({
 const properties = { get };
 // ---cut---
 /** Price a stay at the property's nightly rate. */
-export const priceStay = query({
+export const priceStay = fn({
   input: z.object({ propertyId: z.uuid(), nights: z.number().int().positive() }),
   async handler(ctx, { propertyId, nights }) {
     const property = await ctx.run(properties.get, { propertyId });
@@ -44,9 +28,26 @@ export const priceStay = query({
 });
 ```
 
-- **Context.** See [context members](/docs/reference/api#context-members). Read `ctx.now()` so tests can set the clock.
-- **Database.** On Postgres, declare `db: DrizzleDb` in the `init` config. For relational queries, use `DrizzleDb<DrizzlePgDatabase<typeof relations>>`. A query's `ctx.db` reads only. A mutation's `ctx.db` is its transaction.
-- **Cancellation.** The registry checks a call's signal before starting. Pass `ctx.signal` to external work in an action.
+## Context
+
+Each function uses the same context type. Listeners and crons also use this context, with `ctx.event` and `ctx.cron`, respectively.
+
+{/* source: packages/logic-sdk/src/core/types.ts (Ctx) */}
+
+| Member | Purpose |
+|---|---|
+| `scope` | Who runs and where |
+| `config`, `services` | Settings and clients from the registry |
+| `db` | The registry's database or the transaction passed by the caller |
+| `error` | Create an expected error to throw |
+| `now()` | Read the clock that tests can set |
+| `signal` | Abort signal to pass to external operations |
+| `stepId` | Idempotency key in a workflow step |
+| `run` | Run another function |
+| `emit`, `schedule` | Emit an event or schedule a call |
+| `start`, `resume`, `cancel` | Control a workflow run |
+
+See [context members](/docs/reference/api#context-members) for signatures.
 
 ## Input
 
@@ -58,23 +59,44 @@ Use `Input<typeof fn>` and `Output<typeof fn>` for a function or its schema. Der
 const fields = properties.create.input.pick({ name: true, nightlyRate: true });
 ```
 
-`run` parses input itself. If parsing at the entry changes the input type, pass the original input. Use a separate schema and translate if the entry accepts different values.
+The registry parses input. Pass input in its original shape. Use a separate schema and translate if the entry accepts different values.
 
-## Helpers and nested calls
+## Database and helpers
 
-Put `ctx` first in helpers. A `QueryCtx` helper can read through a mutation's `ctx`.
+Declare the ORM's database type in `Config["db"]`. The type must also accept transactions. Omit it if the app does not use a database. Open a [transaction](/docs/concepts/transactions) for writes.
 
-Run other functions with `ctx.run`, not directly, so their policy, validation, and `wrap` apply.
+A helper takes the same type, so it accepts `ctx.db` or a transaction.
 
-Import across modules through their indexes. Use events to break write cycles. The registry reports the call path above 64 levels.
+```ts twoslash
+import { init } from "logic-sdk";
+import type { DrizzlePgDatabase } from "logic-sdk/drizzle/pg";
+import { and, eq } from "drizzle-orm";
+import { pgTable, text } from "drizzle-orm/pg-core";
+type Scope = { accountId: string };
+const bookings = pgTable("bookings", { id: text().primaryKey(), accountId: text().notNull() });
+// ---cut---
+type Config = { scope: Scope; db: DrizzlePgDatabase };
+export const { fn } = init<Config>();
+
+async function lockBooking(db: Config["db"], { accountId, bookingId }: { accountId: string; bookingId: string }) {
+  const [booking] = await db.select().from(bookings)
+    .where(and(eq(bookings.accountId, accountId), eq(bookings.id, bookingId)))
+    .for("update");
+  return booking;
+}
+```
+
+Run other functions with `ctx.run` so their policy, validation, and `wrap` apply. The registry reports the call path above 64 levels.
+
+## Modules
+
+A module is a set of exports that you pass to `createRegistry({ modules })`. Its key starts the IDs of its definitions, for example `bookings.confirm`. The SDK does not read files, so any layout works.
 
 ## Private functions
 
-A private function is a function that the module's index does not export. Only `ctx.run` can run it.
+A private function is a function that the module does not export. Only `ctx.run` can run it.
 
-Use a private function for a mutation that needs its action's checks. Put private functions shared across files in `data.ts`.
-
-The call ID is the module name with `(private)`, or with the function's `id`. You cannot schedule a private function or run it from a registry or test caller. Test it through the definition that runs it.
+The call ID is the module name with `(private)`, or with the function's `id`. Test a private function through the registered definition that runs it.
 
 ## Internal functions
 

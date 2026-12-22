@@ -112,7 +112,7 @@ Nothing on Cloudflare or Vercel can join your Postgres transaction. The transact
 **Mature stacks put that work at the edge too, then pass plain data down:**
 
 - **Phoenix 1.8:** plugs build the scope, including the organization from the URL; contexts take the scope as their first argument.
-- **Rails:** `before_action :set_project` loads a record in the controller. In logic-sdk that's `findProject(ctx, id)`, called inside the transaction, so a retry re-reads it and it's account-scoped.
+- **Rails:** `before_action :set_project` loads a record in the controller. In logic-sdk that's `findProject(ctx, tx, id)` inside a transaction, account-scoped and using the caller's database.
 - **Laravel:** middleware lives on HTTP routes; the service container injects dependencies, which are our `services`.
 
 Per-function ctx extension, as opposed to per request or per app, has no clear use in business logic that a helper doesn't cover (inference: neither we nor an independent review could construct one).
@@ -144,14 +144,14 @@ A job may run hours later, after retries. None of these stacks carry the caller'
 
 ## What we take from each
 
-- **Rails:** the after-commit default is the honest baseline for external queues, with the crash window documented, not hidden. Small adapter interface (enqueue, enqueue at).
-- **Fizzy:** where the consequence matters, a row plus a recurring sweep. We offer that as `databaseQueue(database)`, so nobody writes it by hand.
+- **Rails:** the crash window for external queues is documented, not hidden. Small adapter interface (enqueue, enqueue at). Our external queues on their own send when the call ends and can't see a rollback.
+- **Fizzy:** where the consequence matters, a row plus a recurring sweep. We offer that as `databaseQueue()`, so nobody writes it by hand.
 - **Laravel:** options that change correctness live on the job (`$tries`, backoff, uniqueness), not on the worker. Failures are rows you can list and retry. The database queue joins the transaction by default.
 - **Scope at rest:** store ids, rebuild the scope fresh at delivery, discard when what it points at is gone (Rails, Fizzy, Laravel). Our policies already re-run on every `ctx.run`, so a fresh scope gets Laravel's re-check for free.
-- **Phoenix and Oban:** transactional enqueue is worth headlining when the queue is in your database (pg-boss for us). Scope built at the edge, passed first: our `scope`.
-- **Convex:** schedule from a mutation, atomically; crons declared in code, one run at a time.
+- **Phoenix and Oban:** transactional enqueue is worth headlining when the queue is in your database (`databaseQueue()` for us). Scope built at the edge, passed first: our `scope`.
+- **Convex:** schedule atomically with the write (pass `{ db: tx }` in logic-sdk); crons declared in code, one run at a time.
 - **Inngest and Upstash:** one core, a thin adapter per target. Stable ids for anything a queue refers to.
-- **Workflow DevKit:** capabilities that fail closed. Not its size: a World is a storage engine, our dispatcher isn't.
+- **Workflow DevKit:** capabilities that fail closed. Not its size: a World is a storage engine, our jobs adapter isn't.
 - **Nitro:** crons in code, mapped to each platform's trigger.
 
 ## Sources

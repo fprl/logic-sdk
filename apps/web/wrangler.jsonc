@@ -5,10 +5,10 @@
   "assets": {
     "directory": "./dist",
     "html_handling": "drop-trailing-slash",
-    "not_found_handling": "404-page"
+    "not_found_handling": "404-page",
   },
   "routes": [{ "pattern": "logic-sdk.dev", "custom_domain": true }],
   "preview_urls": true,
   // Workers Builds runs `wrangler preview` for every branch other than main, which needs this block, even empty
-  "previews": {}
+  "previews": {},
 }

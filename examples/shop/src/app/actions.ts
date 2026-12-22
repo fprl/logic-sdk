@@ -6,6 +6,7 @@ import { isAppError } from "logic-sdk";
 import { toAITool } from "logic-sdk/ai";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+
 import * as catalog from "../logic/catalog";
 import * as orders from "../logic/orders";
 import { caller } from "../shop/next";
@@ -26,7 +27,7 @@ export async function ask(_: string | null, form: FormData) {
   const shop = caller();
   const result = await generateText({
     model: anthropic("claude-opus-5-5"),
-    system: "You help customers of a small shop. Use the tools; never guess skus or prices.",
+    instructions: "You help customers of a small shop. Use the tools; never guess skus or prices.",
     prompt: String(form.get("prompt")),
     // Only what you list: the agent can browse and order, nothing else
     tools: { listProducts: toAITool(shop, catalog.list), placeOrder: toAITool(shop, orders.place) },
@@ -45,5 +46,6 @@ async function attempt(run: () => Promise<unknown>) {
     if (!isAppError(error)) throw error;
     redirect(`/?error=${encodeURIComponent(error.message)}`); // each error's own message
   }
+
   redirect("/");
 }

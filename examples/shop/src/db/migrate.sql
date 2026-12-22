@@ -33,6 +33,7 @@ create table if not exists logic_jobs (
 create index if not exists logic_jobs_due on logic_jobs (available_at) where status = 'pending';
 create unique index if not exists logic_jobs_unique on logic_jobs (unique_key) where status = 'pending' and attempts = 0;
 create index if not exists logic_jobs_order on logic_jobs (order_key, seq) where status = 'pending';
+create unique index if not exists logic_jobs_order_started on logic_jobs (order_key) where status = 'pending' and attempts > 0;
 create index if not exists logic_jobs_failed on logic_jobs (failed_at, id) where status = 'failed';
 
 create table if not exists logic_cron_runs (

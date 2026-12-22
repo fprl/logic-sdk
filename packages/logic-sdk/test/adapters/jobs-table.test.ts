@@ -1,11 +1,20 @@
 import { PGlite } from "@electric-sql/pglite";
-import { sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/pglite";
-import { pgTable, text } from "drizzle-orm/pg-core";
 import { beforeEach, expect, setSystemTime, test } from "bun:test";
+import { sql } from "drizzle-orm";
+import { pgTable, text } from "drizzle-orm/pg-core";
+import { drizzle } from "drizzle-orm/pglite";
 import { z } from "zod";
-import { cronRunsTable, databaseQueue, drizzleAdapter, jobsSchema, jobsTable, outbox, type DrizzleTx } from "../../src/drizzle/pg.ts";
-import { init, type JobsAdapter } from "../../src/index.ts";
+
+import {
+  cronRunsTable,
+  databaseQueue,
+  drizzleAdapter,
+  jobsSchema,
+  jobsTable,
+  outbox,
+  type DrizzlePgDatabase,
+} from "../../src/drizzle/pg.ts";
+import { init } from "../../src/index.ts";
 
 // The real Postgres engine, in process, with the schema we ship.
 const pg = new PGlite();
@@ -13,23 +22,25 @@ await pg.exec(`
   ${jobsSchema}
   CREATE TABLE items (name text PRIMARY KEY);
 `);
+
 const db = drizzle({ client: pg });
 const database = drizzleAdapter(db);
 const items = pgTable("items", { name: text("name").primaryKey() });
 
 type Scope = { actor: string };
-const { mutation, action, event, listener, cron, error, createRegistry } = init<{ scope: Scope; db: DrizzleTx<typeof db> }>();
+const { fn, event, listener, cron, error, createRegistry } = init<{ scope: Scope; db: DrizzlePgDatabase }>();
 
 const added = event({ payload: z.object({ name: z.string() }) });
 const no = error();
-const add = mutation({
+const add = fn({
   input: z.object({ name: z.string() }),
-  async handler(ctx, { name }) {
-    await ctx.db.insert(items).values({ name });
-    ctx.emit(added, { name });
-    if (name === "rolled-back") throw ctx.error(no);
-  },
+  handler: (ctx, { name }) =>
+    ctx.db.transaction(async (tx) => {
+      await tx.insert(items).values({ name });
+      await ctx.emit(added, { name }, { db: tx });
+    }),
 });
+
 let throws = false;
 const ran: string[] = [];
 const react = listener({
@@ -43,15 +54,39 @@ const react = listener({
 
 const rows = () => db.select().from(jobsTable);
 const makeDue = () => db.update(jobsTable).set({ availableAt: sql`now() - interval '1 second'` });
-function setup(jobs: JobsAdapter = databaseQueue()) {
-  const registry = createRegistry({ modules: { x: { added, no, add, react } }, database: { adapter: database }, jobs: { adapter: jobs, scope: { load: (_ctx, saved) => saved } }, onError: () => {} });
-  return { registry, app: registry.as({ actor: "ana" }) };
-}
-
 beforeEach(async () => {
   await pg.exec("TRUNCATE logic_jobs, logic_cron_runs, items");
   throws = false;
   ran.length = 0;
+});
+
+test("emit and schedule write their rows at the call and deliver only after commit", async () => {
+  const remind = fn({
+    async handler() {
+      ran.push("remind");
+    },
+  });
+
+  const queue = fn({
+    handler: (ctx) =>
+      ctx.db.transaction(async (tx) => {
+        const emitted = await ctx.emit(added, { name: "lamp" }, { db: tx });
+        expect(await tx.select().from(jobsTable)).toMatchObject([{ id: `x.react@${emitted.id}` }]);
+        await ctx.schedule(remind, undefined, { delay: 0, db: tx });
+        expect(await tx.select().from(jobsTable)).toHaveLength(2);
+        expect(ran).toEqual([]);
+      }),
+  });
+
+  const registry = createRegistry({
+    modules: { x: { added, react, remind, queue } },
+    database: { adapter: database },
+    jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } },
+  });
+
+  await registry.as({ actor: "ana" }).run(queue);
+  expect(ran).toEqual(["lamp#1", "remind"]);
+  expect(await rows()).toEqual([]);
 });
 
 test("a job whose scope can't be loaded is discarded: its row is deleted and the sweep counts it", async () => {
@@ -62,6 +97,7 @@ test("a job whose scope can't be loaded is discarded: its row is deleted and the
     onError: () => {},
     jobs: { adapter: databaseQueue(), scope: { load: (_ctx, s) => (gone ? null : s) } },
   });
+
   throws = true;
   await registry.as({ actor: "ana" }).run(add, { name: "lamp" }); // first try fails: the row waits for a retry
   gone = true; // the account was offboarded meanwhile
@@ -72,8 +108,14 @@ test("a job whose scope can't be loaded is discarded: its row is deleted and the
 });
 
 test("a last try that never finished is failed on the next sweep, without running again", async () => {
-  const { app, registry } = setup({ ...databaseQueue(), deliver: async () => {} }); // committed, then the process died
-  await app.run(add, { name: "rug" });
+  const registry = createRegistry({
+    modules: { x: { added, no, add, react } },
+    database: { adapter: database },
+    jobs: { adapter: { ...databaseQueue(), deliver: async () => {} }, scope: { load: (_ctx, saved) => saved } },
+    onError: () => {},
+  });
+
+  await registry.as({ actor: "ana" }).run(add, { name: "rug" }); // committed, then the process died
   await db.update(jobsTable).set({ attempts: 2 }); // it died on its second and last try too
   await makeDue();
   expect(await registry.jobs.sweep()).toEqual({ done: 0, failed: 1, discarded: 0, retrying: 0 });
@@ -83,32 +125,70 @@ test("a last try that never finished is failed on the next sweep, without runnin
 
 test("databaseQueue() takes the registry's database: none is refused, and one adapter can't serve two databases", () => {
   const scope = { load: (_ctx: unknown, saved: Scope) => saved };
-  expect(() => createRegistry({ modules: {}, jobs: { scope, adapter: databaseQueue() } } as never)).toThrow(/databaseQueue\(\) writes in your mutation's transaction with SQL/);
+  expect(() => createRegistry({ modules: {}, jobs: { scope, adapter: databaseQueue() } } as never)).toThrow(
+    "[logic-sdk] databaseQueue() writes jobs with SQL, so it needs createRegistry({ database: { adapter } }) with an adapter that runs SQL (`query`). See Adapters, Other ORMs in the docs.",
+  );
+
   const queue = databaseQueue();
   createRegistry({ modules: {}, database: { adapter: database }, jobs: { scope, adapter: queue } });
   const other = drizzleAdapter(drizzle({ client: pg }));
-  expect(() => createRegistry({ modules: {}, database: { adapter: other }, jobs: { scope, adapter: queue } })).toThrow(/already connected to another registry's database/);
+  expect(() => createRegistry({ modules: {}, database: { adapter: other }, jobs: { scope, adapter: queue } })).toThrow(
+    /already connected to another registry's database/,
+  );
 });
 
 test("a rolling deploy: the old server puts a job it has no code for back, and the new one runs it", async () => {
   const server = (mods: Record<string, object>) =>
-    createRegistry({ modules: mods, database: { adapter: database }, jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } }, onError: () => {} });
+    createRegistry({
+      modules: mods,
+      database: { adapter: database },
+      jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } },
+      onError: () => {},
+    });
+
   const oldServer = server({ x: { added, add } });
   const newServer = server({ x: { added, no, add, react } });
-  const envelope = { id: "e", name: "x.added", payload: { name: "desk" }, scope: { actor: "ana" }, occurredAt: "", depth: 1 };
-  await db.insert(jobsTable).values({ id: "x.react@e", job: { kind: "delivery", id: "x.react@e", listener: "x.react", envelope, attempts: 2 } });
+  const envelope = {
+    id: "e",
+    name: "x.added",
+    payload: { name: "desk" },
+    scope: { actor: "ana" },
+    occurredAt: "",
+    depth: 1,
+  };
+
+  await db.insert(jobsTable).values({
+    id: "x.react@e",
+    job: { kind: "delivery", id: "x.react@e", listener: "x.react", envelope, attempts: 2 },
+  });
 
   expect(await oldServer.jobs.sweep()).toEqual({ done: 0, failed: 0, discarded: 0, retrying: 1 });
-  expect(await rows()).toMatchObject([{ status: "pending", lastError: expect.stringMatching(/x\.react isn't a registered listener/) }]);
+  expect(await rows()).toMatchObject([
+    { status: "pending", lastError: expect.stringMatching(/x\.react isn't a registered listener/) },
+  ]);
+
   await makeDue();
   expect(await newServer.jobs.sweep()).toEqual({ done: 1, failed: 0, discarded: 0, retrying: 0 });
   expect(ran).toEqual(["desk#2"]);
 });
 
 test("crons: several servers ticking the same minute run each cron once, and old runs are pruned", async () => {
-  const tidy = mutation({ async handler(ctx) { await ctx.db.insert(items).values({ name: `tidied ${ran.length}` }); ran.push("tidy"); } });
+  const tidy = fn({
+    handler: (ctx) =>
+      ctx.db.transaction(async (tx) => {
+        await tx.insert(items).values({ name: `tidied ${ran.length}` });
+        ran.push("tidy");
+      }),
+  });
+
   const nightly = cron({ schedule: "0 3 * * *", scope: { actor: "system" }, handler: (ctx) => ctx.run(tidy) });
-  const make = () => createRegistry({ modules: { x: { tidy, nightly } }, database: { adapter: database }, jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } } });
+  const make = () =>
+    createRegistry({
+      modules: { x: { tidy, nightly } },
+      database: { adapter: database },
+      jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } },
+    });
+
   await db.insert(cronRunsTable).values({ id: "x.nightly@old", ranAt: new Date("2026-01-01T00:00:00Z") });
 
   const at = new Date("2026-11-23T03:00:00Z");
@@ -120,15 +200,35 @@ test("crons: several servers ticking the same minute run each cron once, and old
 });
 
 test("ctx.schedule replace: the waiting call with the same input becomes the new one; one that started isn't touched", async () => {
-  const remind = action({ input: z.object({ bookingId: z.string(), channel: z.string() }), async handler(_ctx, { bookingId }) { ran.push(`remind ${bookingId}`); } });
-  const book = mutation({
-    input: z.object({ booking: z.string(), delay: z.number(), channel: z.string().optional(), swap: z.boolean().optional() }),
-    async handler(ctx, { booking, delay, channel = "email", swap }) {
-      // keys in another order are still the same input
-      ctx.schedule(remind, swap ? { channel, bookingId: booking } : { bookingId: booking, channel }, { delay, replace: true });
+  const remind = fn({
+    input: z.object({ bookingId: z.string(), channel: z.string() }),
+    async handler(_ctx, { bookingId }) {
+      ran.push(`remind ${bookingId}`);
     },
   });
-  const registry = createRegistry({ modules: { x: { remind, book, no } }, database: { adapter: database }, jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } } });
+
+  const book = fn({
+    input: z.object({
+      booking: z.string(),
+      delay: z.number(),
+      channel: z.string().optional(),
+      swap: z.boolean().optional(),
+    }),
+    async handler(ctx, { booking, delay, channel = "email", swap }) {
+      // keys in another order are still the same input
+      await ctx.schedule(remind, swap ? { channel, bookingId: booking } : { bookingId: booking, channel }, {
+        delay,
+        replace: true,
+      });
+    },
+  });
+
+  const registry = createRegistry({
+    modules: { x: { remind, book, no } },
+    database: { adapter: database },
+    jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } },
+  });
+
   const app = registry.as({ actor: "ana" });
   await app.run(book, { booking: "b1", delay: 3_600_000 });
   const [first] = await rows();
@@ -148,15 +248,28 @@ test("ctx.schedule replace: the waiting call with the same input becomes the new
 });
 
 test("ctx.schedule replace: due now, it takes over the waiting row and runs once, under the new id", async () => {
-  const remind = action({ input: z.object({ bookingId: z.string() }), async handler(_ctx, { bookingId }) { ran.push(`remind ${bookingId}`); } });
-  const book = mutation({
-    input: z.object({ delay: z.number(), twice: z.boolean().optional() }),
-    async handler(ctx, { delay, twice }) {
-      if (twice) ctx.schedule(remind, { bookingId: "b1" }, { delay: delay + 60_000, replace: true }); // one statement can't upsert a key twice: the core keeps the later
-      ctx.schedule(remind, { bookingId: "b1" }, { delay, replace: true });
+  const remind = fn({
+    input: z.object({ bookingId: z.string() }),
+    async handler(_ctx, { bookingId }) {
+      ran.push(`remind ${bookingId}`);
     },
   });
-  const registry = createRegistry({ modules: { x: { remind, book, no } }, database: { adapter: database }, jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } } });
+
+  const book = fn({
+    input: z.object({ delay: z.number(), twice: z.boolean().optional() }),
+    handler: (ctx, { delay, twice }) =>
+      ctx.db.transaction(async (tx) => {
+        if (twice) await ctx.schedule(remind, { bookingId: "b1" }, { delay: delay + 60_000, replace: true, db: tx });
+        await ctx.schedule(remind, { bookingId: "b1" }, { delay, replace: true, db: tx });
+      }),
+  });
+
+  const registry = createRegistry({
+    modules: { x: { remind, book, no } },
+    database: { adapter: database },
+    jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } },
+  });
+
   const app = registry.as({ actor: "ana" });
   await app.run(book, { delay: 3_600_000, twice: true });
   const waiting = await rows();
@@ -169,12 +282,27 @@ test("ctx.schedule replace: due now, it takes over the waiting row and runs once
 
 test("retry of a failed call drops its key, so it doesn't collide with the one waiting in its place", async () => {
   let failing = true;
-  const remind = action({ input: z.object({ bookingId: z.string() }), async handler(ctx) { if (failing) throw ctx.error(no); } });
-  const book = mutation({
-    input: z.object({ delay: z.number() }),
-    async handler(ctx, { delay }) { ctx.schedule(remind, { bookingId: "b1" }, { delay, replace: true }); },
+  const remind = fn({
+    input: z.object({ bookingId: z.string() }),
+    async handler(ctx) {
+      if (failing) throw ctx.error(no);
+    },
   });
-  const registry = createRegistry({ modules: { x: { remind, book, no } }, database: { adapter: database }, jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } }, onError: () => {} });
+
+  const book = fn({
+    input: z.object({ delay: z.number() }),
+    async handler(ctx, { delay }) {
+      await ctx.schedule(remind, { bookingId: "b1" }, { delay, replace: true });
+    },
+  });
+
+  const registry = createRegistry({
+    modules: { x: { remind, book, no } },
+    database: { adapter: database },
+    jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } },
+    onError: () => {},
+  });
+
   const app = registry.as({ actor: "ana" });
   await app.run(book, { delay: 0 }); // runs now and fails for good: kept
   const [failed] = await rows();
@@ -191,19 +319,35 @@ test("a slow first job doesn't fail the next: a sweep runs that one meanwhile, a
   const first = listener({
     event: () => added,
     async handler() {
-      await db.update(jobsTable).set({ availableAt: sql`now() - interval '1 second'` }).where(sql`attempts = 0`); // past its pickup time
+      await db
+        .update(jobsTable)
+        .set({ availableAt: sql`now() - interval '1 second'` })
+        .where(sql`attempts = 0`); // past its pickup time
+
       swept = await registry.jobs.sweep();
     },
   });
-  const second = listener({ event: () => added, async handler(ctx) { ran.push(`second#${ctx.event.attempt}`); } });
-  const registry = createRegistry({ modules: { x: { added, add, first, second } }, database: { adapter: database }, jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } } });
+
+  const second = listener({
+    event: () => added,
+    async handler(ctx) {
+      ran.push(`second#${ctx.event.attempt}`);
+    },
+  });
+
+  const registry = createRegistry({
+    modules: { x: { added, add, first, second } },
+    database: { adapter: database },
+    jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } },
+  });
+
   await registry.as({ actor: "ana" }).run(add, { name: "desk" });
   expect(swept).toEqual({ done: 1, failed: 0, discarded: 0, retrying: 0 });
   expect(ran).toEqual(["second#1"]);
   expect(await rows()).toEqual([]);
 });
 
-for (const when of ["waiting to run", "running again"] as const)
+for (const when of ["waiting to run", "running again"] as const) {
   test(`after retry(id), the runner that lost the job can't finish it while it's ${when}`, async () => {
     const once = listener({
       event: () => added,
@@ -214,10 +358,17 @@ for (const when of ["waiting to run", "running again"] as const)
         if (when === "running again") await db.update(jobsTable).set({ attempts: 1, receipt: "the new run's" }); // the same attempt number again
       },
     });
-    const registry = createRegistry({ modules: { x: { added, add, once } }, database: { adapter: database }, jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } } });
+
+    const registry = createRegistry({
+      modules: { x: { added, add, once } },
+      database: { adapter: database },
+      jobs: { adapter: databaseQueue(), scope: { load: (_ctx, saved) => saved } },
+    });
+
     await registry.as({ actor: "ana" }).run(add, { name: "desk" }); // the first run returns, done
     expect(await rows()).toMatchObject([{ status: "pending" }]);
   });
+}
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -231,7 +382,13 @@ test("a job slower than its lease stays its runner's: the lease extends while it
       ran.push("slow");
     },
   });
-  const registry = createRegistry({ modules: { x: { added, add, slow } }, database: { adapter: database }, jobs: { adapter: databaseQueue({ lease: 450 }), scope: { load: (_ctx, saved) => saved } } });
+
+  const registry = createRegistry({
+    modules: { x: { added, add, slow } },
+    database: { adapter: database },
+    jobs: { adapter: databaseQueue({ lease: 450 }), scope: { load: (_ctx, saved) => saved } },
+  });
+
   await registry.as({ actor: "ana" }).run(add, { name: "desk" });
   expect(swept).toEqual({ done: 0, failed: 0, discarded: 0, retrying: 0 }); // nothing was free to take
   expect(ran).toEqual(["slow"]);
@@ -250,19 +407,40 @@ test("extending stops after 15 minutes, so a hung job is taken over in the end",
       before.push((await rows())[0]!.availableAt.toISOString());
     },
   });
-  const registry = createRegistry({ modules: { x: { added, add, hung } }, database: { adapter: database }, jobs: { adapter: databaseQueue({ lease: 150 }), scope: { load: (_ctx, saved) => saved } } });
+
+  const registry = createRegistry({
+    modules: { x: { added, add, hung } },
+    database: { adapter: database },
+    jobs: { adapter: databaseQueue({ lease: 150 }), scope: { load: (_ctx, saved) => saved } },
+  });
+
   try {
     await registry.as({ actor: "ana" }).run(add, { name: "desk" });
   } finally {
     setSystemTime();
   }
+
   expect(before).toHaveLength(2);
-  expect(before[1]).toBe(before[0]!);
+  expect(before[1]).toBe(before[0]);
 });
 
 test("a retry's backoff stands: no extension lands after it", async () => {
-  const flaky = listener({ event: () => added, attempts: 2, async handler() { await sleep(120); throw new Error("down"); } });
-  const registry = createRegistry({ modules: { x: { added, add, flaky } }, database: { adapter: database }, jobs: { adapter: databaseQueue({ lease: 150, backoff: () => 600_000 }), scope: { load: (_ctx, saved) => saved } }, onError: () => {} });
+  const flaky = listener({
+    event: () => added,
+    attempts: 2,
+    async handler() {
+      await sleep(120);
+      throw new Error("down");
+    },
+  });
+
+  const registry = createRegistry({
+    modules: { x: { added, add, flaky } },
+    database: { adapter: database },
+    jobs: { adapter: databaseQueue({ lease: 150, backoff: () => 600_000 }), scope: { load: (_ctx, saved) => saved } },
+    onError: () => {},
+  });
+
   await registry.as({ actor: "ana" }).run(add, { name: "desk" });
   await sleep(120);
   expect((await rows())[0]!.availableAt.getTime() - Date.now()).toBeGreaterThan(590_000);
@@ -270,5 +448,7 @@ test("a retry's backoff stands: no extension lands after it", async () => {
 
 test("an outbox refuses a queue that writes in your transaction itself: it would hand its jobs to nothing", () => {
   const transactional = { async enqueue() {}, async deliver() {} };
-  expect(() => outbox(transactional)).toThrow("[logic-sdk] outbox(queue) got a queue that writes its jobs in your transaction itself (it has `enqueue`): use it on its own, without an outbox.");
+  expect(() => outbox(transactional)).toThrow(
+    "[logic-sdk] outbox(queue) got a queue that writes its jobs in your transaction itself (it has `enqueue`): use it on its own, without an outbox.",
+  );
 });

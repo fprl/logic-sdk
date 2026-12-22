@@ -1,9 +1,9 @@
 ---
 title: Quickstart
-description: Set up a module, run one query, and test its result.
+description: Set up a module, run one function, and test its result.
 ---
 
-Run and test a query without a database.
+Run and test a function without a database.
 
 ## 1. Create a project
 
@@ -20,27 +20,27 @@ Your `package.json` lists `logic-sdk` and `zod`.
 
 ## 2. Define a module
 
-Create `logic.ts`. It declares the scope type once for the whole app.
+Create `src/logic/init.ts`. It declares the scope type once for the whole app.
 
 ```ts twoslash
 import { init } from "logic-sdk";
 
-export const { query, createRegistry } = init<{ scope: { currency: string } }>();
+export const { fn, createRegistry } = init<{ scope: { currency: string } }>();
 ```
 
-Create `pricing.ts`.
+Create `src/logic/pricing.ts`.
 
 ```ts twoslash
-// @filename: logic.ts
+// @filename: src/logic/init.ts
 import { init } from "logic-sdk";
-export const { query, createRegistry } = init<{ scope: { currency: string } }>();
-// @filename: pricing.ts
+export const { fn, createRegistry } = init<{ scope: { currency: string } }>();
+// @filename: src/logic/pricing.ts
 // ---cut---
 import { z } from "zod";
-import { query } from "./logic";
+import { fn } from "./init";
 
 /** Price a stay at a fixed nightly rate. */
-export const priceStay = query({
+export const priceStay = fn({
   input: z.object({ nights: z.number().int().positive() }),
   async handler(ctx, { nights }) {
     return { total: nights * 100, currency: ctx.scope.currency };
@@ -50,26 +50,26 @@ export const priceStay = query({
 
 Your module exports `priceStay`. Its input requires a positive whole number of nights.
 
-## 3. Run the query
+## 3. Run the function
 
-Create `registry.ts` to register the module.
+Create `src/logic/registry.ts` to register the module.
 
 ```ts twoslash
-// @filename: logic.ts
+// @filename: src/logic/init.ts
 import { init } from "logic-sdk";
-export const { query, createRegistry } = init<{ scope: { currency: string } }>();
-// @filename: pricing.ts
+export const { fn, createRegistry } = init<{ scope: { currency: string } }>();
+// @filename: src/logic/pricing.ts
 import { z } from "zod";
-import { query } from "./logic";
-export const priceStay = query({
+import { fn } from "./init";
+export const priceStay = fn({
   input: z.object({ nights: z.number().int().positive() }),
   async handler(ctx, { nights }) {
     return { total: nights * 100, currency: ctx.scope.currency };
   },
 });
-// @filename: registry.ts
+// @filename: src/logic/registry.ts
 // ---cut---
-import { createRegistry } from "./logic";
+import { createRegistry } from "./init";
 import * as pricing from "./pricing";
 
 export const registry = createRegistry({ modules: { pricing } });
@@ -78,26 +78,26 @@ export const registry = createRegistry({ modules: { pricing } });
 Replace `index.ts`.
 
 ```ts twoslash
-// @filename: logic.ts
+// @filename: src/logic/init.ts
 import { init } from "logic-sdk";
-export const { query, createRegistry } = init<{ scope: { currency: string } }>();
-// @filename: pricing.ts
+export const { fn, createRegistry } = init<{ scope: { currency: string } }>();
+// @filename: src/logic/pricing.ts
 import { z } from "zod";
-import { query } from "./logic";
-export const priceStay = query({
+import { fn } from "./init";
+export const priceStay = fn({
   input: z.object({ nights: z.number().int().positive() }),
   async handler(ctx, { nights }) {
     return { total: nights * 100, currency: ctx.scope.currency };
   },
 });
-// @filename: registry.ts
-import { createRegistry } from "./logic";
+// @filename: src/logic/registry.ts
+import { createRegistry } from "./init";
 import * as pricing from "./pricing";
 export const registry = createRegistry({ modules: { pricing } });
 // @filename: index.ts
 // ---cut---
-import { priceStay } from "./pricing";
-import { registry } from "./registry";
+import { priceStay } from "./src/logic/pricing";
+import { registry } from "./src/logic/registry";
 
 const caller = registry.as({ currency: "EUR" });
 const price = await caller.run(priceStay, { nights: 3 });
@@ -106,10 +106,10 @@ console.log(JSON.stringify(price));
 
 Run `bun index.ts`. The terminal prints `{"total":300,"currency":"EUR"}`.
 
-- **Module key.** The key `pricing` gives the query its ID, `pricing.priceStay`.
-- **Scope.** `registry.as` sets the currency that reaches the query as `ctx.scope.currency`.
+- **Module key.** The key `pricing` gives the function its ID, `pricing.priceStay`.
+- **Scope.** `registry.as` sets the currency that reaches the function as `ctx.scope.currency`.
 
-## 4. Test the query
+## 4. Test the function
 
 Install Vitest.
 
@@ -120,28 +120,28 @@ bun add -d vitest
 Create `pricing.test.ts`.
 
 ```ts twoslash
-// @filename: logic.ts
+// @filename: src/logic/init.ts
 import { init } from "logic-sdk";
-export const { query, createRegistry } = init<{ scope: { currency: string } }>();
-// @filename: pricing.ts
+export const { fn, createRegistry } = init<{ scope: { currency: string } }>();
+// @filename: src/logic/pricing.ts
 import { z } from "zod";
-import { query } from "./logic";
-export const priceStay = query({
+import { fn } from "./init";
+export const priceStay = fn({
   input: z.object({ nights: z.number().int().positive() }),
   async handler(ctx, { nights }) {
     return { total: nights * 100, currency: ctx.scope.currency };
   },
 });
-// @filename: registry.ts
-import { createRegistry } from "./logic";
+// @filename: src/logic/registry.ts
+import { createRegistry } from "./init";
 import * as pricing from "./pricing";
 export const registry = createRegistry({ modules: { pricing } });
 // @filename: pricing.test.ts
 // ---cut---
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { createTestRegistry } from "logic-sdk/testing";
-import { registry } from "./registry";
-import { priceStay } from "./pricing";
+import { registry } from "./src/logic/registry";
+import { priceStay } from "./src/logic/pricing";
 
 const t = createTestRegistry(registry);
 beforeEach(() => t.begin());

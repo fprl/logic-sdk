@@ -16,7 +16,7 @@ export interface Edge {
   scope?: string[]; // scope keys this run changes: ctx.run(fn, input, { scope: { actor } }) → ["actor"]
 }
 /** Context calls the scan follows, including calls through destructured methods. */
-const CALLS = ["run", "emit", "schedule", "error", "start", "resume", "cancel"] as const;
+const CALLS = ["run", "step", "emit", "schedule", "error", "start", "resume", "cancel"] as const;
 type Call = (typeof CALLS)[number];
 /** The built-in errors a handler raises itself: `ctx.error.notFound()` and `ctx.error.deny()`. */
 const BUILT_INS = ["notFound", "deny"] as const;
@@ -38,18 +38,16 @@ export interface SourceFn {
 }
 export type WorkflowEdge = Edge & { type: "starts" | "resumes" | "cancels" };
 
-const KINDS = ["query", "mutation", "action", "listener", "cron", "workflow", "event", "error"] as const;
+const KINDS = ["fn", "listener", "cron", "workflow", "event", "error"] as const;
 /** What `init()` from "logic-sdk" defines: a definer's kind is the key it was destructured as. */
 export type DefinerKind = (typeof KINDS)[number];
-type FnKind = "query" | "mutation" | "action";
 /**
- * A query, mutation or action in a module's files that its index doesn't export: `ctx.run` runs it as part of the
+ * A function in a module's files that its index doesn't export: `ctx.run` runs it as part of the
  * module that runs it. `key` is the runtime's name for it (`files.(private)`, or `files.<id>`) plus its variable name.
  */
 export interface PrivateFn extends SourceFn {
   module: string;
   name: string; // its variable name
-  kind: FnKind;
   takesInput: boolean;
   declaresOutput: boolean;
 }
@@ -74,23 +72,34 @@ const WRAPPERS = new Set(["TSAsExpression", "TSSatisfiesExpression", "TSNonNullE
 const unwrap = (n: Node | undefined): Node | undefined => (n && WRAPPERS.has(n.type) ? unwrap(n.expression) : n);
 const isFunction = (n: Node | undefined): n is Node =>
   n?.type === "ArrowFunctionExpression" || n?.type === "FunctionExpression" || n?.type === "FunctionDeclaration";
+
 const CAN = /^can[A-Z]/;
 /** `canCancel(...)` or `rules.canCancel(...)`: the called name. */
-const calleeName = (call: Node): string | undefined =>
-  call.callee?.type === "Identifier" ? call.callee.name : call.callee?.computed ? undefined : call.callee?.property?.name;
+const calleeName = (call: Node): string | undefined => {
+  if (call.callee?.type === "Identifier") return call.callee.name;
+  if (call.callee?.computed) return undefined;
+  return call.callee?.property?.name;
+};
 
 /** An identifier or a string name: `export { a as "b" }`. */
 const idName = (n: Node): string => n.name ?? n.value;
-/** The names a declarator binds: `a`, or `query` and `m` in `{ query, mutation: m }`. */
-const boundNames = (id: Node | undefined): string[] =>
-  id?.type === "Identifier" ? [id.name]
-  : id?.type === "ObjectPattern" ? id.properties.flatMap((p: Node) => (p.value?.type === "Identifier" ? [p.value.name] : []))
-  : [];
-/** The names a declaration binds: `export const a = …, b = …`, `export const { query } = init()`, `export function c() {}`. Types bind none we need. */
-const declaredNames = (d: Node | null | undefined): string[] =>
-  d?.type === "VariableDeclaration" ? d.declarations.flatMap((v: Node) => boundNames(v.id))
-  : (d?.type === "FunctionDeclaration" || d?.type === "ClassDeclaration") && d.id ? [d.id.name]
-  : [];
+/** The names a declarator binds: `a`, or `fn` and `on` in `{ fn, listener: on }`. */
+const boundNames = (id: Node | undefined): string[] => {
+  if (id?.type === "Identifier") return [id.name];
+  if (id?.type === "ObjectPattern") {
+    return id.properties.flatMap((p: Node) => (p.value?.type === "Identifier" ? [p.value.name] : []));
+  }
+
+  return [];
+};
+
+/** The names a declaration binds: `export const a = …, b = …`, `export const { fn } = init()`, `export function c() {}`. Types bind none we need. */
+const declaredNames = (d: Node | null | undefined): string[] => {
+  if (d?.type === "VariableDeclaration") return d.declarations.flatMap((v: Node) => boundNames(v.id));
+  if ((d?.type === "FunctionDeclaration" || d?.type === "ClassDeclaration") && d.id) return [d.id.name];
+  return [];
+};
+
 /** Every top-level `const` declarator, exported or not, with its statement (where its JSDoc sits). */
 const topConsts = (program: Node): { statement: Node; d: Node }[] =>
   program.body.flatMap((top: Node) => {
@@ -112,7 +121,7 @@ export class ParseError extends Error {}
 
 /**
  * Where ctx is in `fns`: the parameter at `param`, or any parameter named ctx (helpers: `findBooking(ctx, id)`).
- * `run`/`emit`/`schedule` count only on it: `ctx.run(…)`, or destructured from it. Never `db.run(…)`.
+ * `run`/`step`/`emit`/`schedule` count only on it: `ctx.run(…)`, or destructured from it. Never `db.run(…)`.
  */
 const ctxIn = (fns: Node[], param: number | "any") => {
   const names = new Set(["ctx"]);
@@ -126,9 +135,13 @@ const ctxIn = (fns: Node[], param: number | "any") => {
       const key = prop.key?.name;
       const value = prop.value?.type === "AssignmentPattern" ? prop.value.left : prop.value;
       if (!key) {
-        if (prop.type === "RestElement" && prop.argument?.type === "Identifier") configNames.set(prop.argument.name, prefix);
+        if (prop.type === "RestElement" && prop.argument?.type === "Identifier") {
+          configNames.set(prop.argument.name, prefix);
+        }
+
         continue;
       }
+
       if (value?.type === "ObjectPattern") fromConfigPattern(value, keyPath(prefix, key));
       else {
         configKeys.push(keyPath(prefix, key));
@@ -136,10 +149,11 @@ const ctxIn = (fns: Node[], param: number | "any") => {
       }
     }
   };
+
   const fromPattern = (pattern: Node | undefined, isCtx: boolean) => {
     const p = pattern?.type === "AssignmentPattern" ? pattern.left : pattern;
     if (p?.type === "Identifier" && isCtx) names.add(p.name);
-    if (p?.type === "ObjectPattern")
+    if (p?.type === "ObjectPattern") {
       for (const prop of p.properties) {
         const key = prop.key?.name;
         const value = prop.value?.type === "AssignmentPattern" ? prop.value.left : prop.value;
@@ -147,27 +161,42 @@ const ctxIn = (fns: Node[], param: number | "any") => {
         if (key === "config" && value?.type === "Identifier") configNames.set(value.name, "");
         if (key === "config" && value?.type === "ObjectPattern") fromConfigPattern(value, "");
       }
+    }
   };
-  for (const f of fns) (param === "any" ? f.params : [f.params[param]]).forEach((p: Node) => fromPattern(p, param !== "any"));
+
+  for (const f of fns) {
+    (param === "any" ? f.params : [f.params[param]]).forEach((p: Node) => fromPattern(p, param !== "any"));
+  }
+
   const onCtx = (n: Node | undefined): boolean => {
     const o = unwrap(n);
     return o?.type === "Identifier" && names.has(o.name);
   };
+
   const kindOf = (call: Node): Call | undefined => {
     if (call.callee.type === "Identifier") return direct.get(call.callee.name);
-    const prop = call.callee.type === "MemberExpression" && !call.callee.computed ? call.callee.property?.name : undefined;
+    const prop =
+      call.callee.type === "MemberExpression" && !call.callee.computed ? call.callee.property?.name : undefined;
+
     return CALLS.includes(prop) && onCtx(call.callee.object) ? prop : undefined;
   };
+
   /** `ctx.error.notFound()`, or `error.deny()` with error taken from ctx: the built-in it raises. */
   const builtInOf = (call: Node): BuiltIn | undefined => {
     const c = call.callee;
-    const name = c.type === "MemberExpression" && !c.computed ? BUILT_INS.find((b) => b === c.property?.name) : undefined;
+    const name =
+      c.type === "MemberExpression" && !c.computed ? BUILT_INS.find((b) => b === c.property?.name) : undefined;
+
     if (!name) return undefined;
     const o = unwrap(c.object);
     const isError =
-      o?.type === "Identifier" ? direct.get(o.name) === "error" : o?.type === "MemberExpression" && !o.computed && o.property?.name === "error" && onCtx(o.object);
+      o?.type === "Identifier"
+        ? direct.get(o.name) === "error"
+        : o?.type === "MemberExpression" && !o.computed && o.property?.name === "error" && onCtx(o.object);
+
     return isError ? name : undefined;
   };
+
   /**
    * The config path an expression holds: `ctx.config.orders.maxItems` or `config.orders.maxItems` → "orders.maxItems",
    * `ctx.config` → "" (all of it). `callee`: it's being called, so its last name is a method (`url.startsWith`), not a key.
@@ -179,22 +208,28 @@ const ctxIn = (fns: Node[], param: number | "any") => {
       path.unshift(cur.property.name);
       cur = unwrap(cur.object);
     }
+
     if (callee || path.at(-1) === "length") path.pop();
     const held = cur?.type === "Identifier" ? configNames.get(cur.name) : undefined;
     if (held !== undefined) return path.reduce(keyPath, held);
     if (path[0] === "config" && onCtx(cur)) return path.slice(1).join(".");
     return undefined;
   };
+
   // aliases, in source order: `const { run, config } = ctx`, `const c = ctx.config`, `const { maxItems } = c.orders`
   walk(fns, (n) => {
     if (n.type !== "VariableDeclarator") return;
     const init = unwrap(n.init);
-    if (n.id?.type === "ObjectPattern" && init?.type === "Identifier" && names.has(init.name)) return fromPattern(n.id, false);
+    if (n.id?.type === "ObjectPattern" && init?.type === "Identifier" && names.has(init.name)) {
+      return fromPattern(n.id, false);
+    }
+
     const held = configPath(init);
     if (held === undefined) return;
     if (n.id?.type === "Identifier") configNames.set(n.id.name, held);
     if (n.id?.type === "ObjectPattern") fromConfigPattern(n.id, held);
   });
+
   return { kindOf, builtInOf, configPath, configKeys };
 };
 
@@ -209,7 +244,15 @@ export function analyze(projectRoot: string, registryPath: string): Source {
   const { prepared, privateIds, unregistered } = collectDefinitions(modules, graph);
   const { fns, privates } = followHandlers(prepared, privateIds);
   const reached = new Set(prepared.flatMap((m) => [...m.files.keys()]));
-  return { modules, fns, privates, unregistered: [...unregistered, ...unreachedDefinitions(registryFile, moduleListDirs, modules, reached, reader.read, graph)] };
+  return {
+    modules,
+    fns,
+    privates,
+    unregistered: [
+      ...unregistered,
+      ...unreachedDefinitions(registryFile, moduleListDirs, modules, reached, reader.read, graph),
+    ],
+  };
 }
 
 // ── Reading files ────────────────────────────────────────────────────────────
@@ -223,6 +266,7 @@ function createReader(root: string) {
     conditionNames: ["import", "module", "node", "default"],
     mainFiles: ["index"],
   };
+
   const withTsconfig = new ResolverFactory({ ...options, tsconfig: "auto" });
   const plain = withTsconfig.cloneWithOptions(options); // when a tsconfig can't be read, still resolve the rest
   const resolve = (fromFile: string, spec: string) =>
@@ -234,8 +278,10 @@ function createReader(root: string) {
     if (!r) parsed.set(file, (r = parseFile(root, file)));
     return r;
   };
+
   return { resolve, read };
 }
+
 type Reader = ReturnType<typeof createReader>;
 type Read = Reader["read"];
 type Parsed = ReturnType<typeof parseFile>;
@@ -251,15 +297,21 @@ function parseFile(root: string, file: string) {
     if (line === -1) line = lineStarts.length;
     return { file: relative(root, file), line, column: offset - lineStarts[line - 1]! + 1 };
   };
+
   /** The `/** … *\/` block right above `start` (only whitespace between): its first paragraph, on one line. */
   const docAt = (start: number) => {
     const c = result.comments.findLast((c) => c.end <= start);
     if (!c || c.type !== "Block" || !c.value.startsWith("*") || text.slice(c.end, start).trim()) return undefined;
-    const lines = c.value.slice(1).split("\n").map((l) => l.replace(/^\s*\*?\s?/, "").trim());
+    const lines = c.value
+      .slice(1)
+      .split("\n")
+      .map((l) => l.replace(/^\s*\*?\s?/, "").trim());
+
     const body = lines.slice(lines.findIndex(Boolean)); // drop leading blank lines
     const end = body.findIndex((l) => l === "" || l.startsWith("@")); // a blank line or a tag ends the paragraph
     return body.slice(0, end === -1 ? undefined : end).join(" ") || undefined;
   };
+
   return { file, program: result.program as unknown as Node, loc, docAt };
 }
 
@@ -280,24 +332,30 @@ function registryModules({ read, resolve }: Reader, { declOf }: ModuleGraph, roo
       const variable = topConsts(read(file).program).find(({ d }) => d.id?.name === decl.local);
       object = unwrap(variable?.d.init);
     }
+
     if (object?.type !== "ObjectExpression") return;
     moduleListDirs.push(dirname(file));
 
     const namespaces: Record<string, string> = {};
-    for (const statement of read(file).program.body)
+    for (const statement of read(file).program.body) {
       if (statement.type === "ImportDeclaration" && statement.specifiers[0]?.type === "ImportNamespaceSpecifier") {
         const entry = resolve(file, statement.source.value);
         if (entry) namespaces[statement.specifiers[0].local.name] = entry;
       }
+    }
+
     for (const prop of object.properties) {
       const entry = prop.value?.type === "Identifier" ? namespaces[prop.value.name] : undefined;
       if (prop.key?.name && entry) modules[prop.key.name] = { entry };
     }
   });
-  if (!Object.keys(modules).length)
+
+  if (!Object.keys(modules).length) {
     throw new ParseError(
       `Couldn't find the modules in ${relative(root, registryFile)}. Use an inline or imported modules object with namespace imports such as \`import * as bookings from "./bookings"\`.`,
     );
+  }
+
   return { modules, moduleListDirs };
 }
 
@@ -316,6 +374,7 @@ function moduleGraph({ read, resolve }: Reader) {
     const f = resolve(fromFile, spec);
     return f && SOURCE.test(f) && !/\.d\.[mc]?ts$/.test(f) && !f.split(sep).includes("node_modules") ? f : undefined;
   };
+
   const importCache = new Map<string, Map<string, { from: string; name: string }>>();
   /** What `file` imports from the app, by local name: the file, and the export it names ("*" for a namespace). */
   const importsOf = (file: string) => {
@@ -325,21 +384,29 @@ function moduleGraph({ read, resolve }: Reader) {
     for (const s of read(file).program.body) {
       if (s.type !== "ImportDeclaration" || s.importKind === "type") continue;
       const from = appFile(file, s.source.value);
-      if (from)
-        for (const sp of s.specifiers)
-          out.set(sp.local.name, {
-            from,
-            name: sp.type === "ImportNamespaceSpecifier" ? "*" : sp.type === "ImportDefaultSpecifier" ? "default" : idName(sp.imported),
-          });
+      if (from) {
+        for (const sp of s.specifiers) {
+          let name: string;
+          if (sp.type === "ImportNamespaceSpecifier") name = "*";
+          else if (sp.type === "ImportDefaultSpecifier") name = "default";
+          else name = idName(sp.imported);
+          out.set(sp.local.name, { from, name });
+        }
+      }
     }
+
     return out;
   };
+
   const exportCache = new Map<string, Map<string, Decl>>();
   /** `name` as `file` sees it: declared there, or imported from another file. */
   const declOf = (file: string, name: string): Decl | undefined => {
     const imp = importsOf(file).get(name);
-    return !imp ? { file, local: name } : imp.name === "*" ? undefined : exportsOf(imp.from).get(imp.name);
+    if (!imp) return { file, local: name };
+    if (imp.name === "*") return undefined;
+    return exportsOf(imp.from).get(imp.name);
   };
+
   /** Every name `file` exports, traced to where it's declared. */
   const exportsOf = (file: string): Map<string, Decl> => {
     let out = exportCache.get(file);
@@ -357,17 +424,25 @@ function moduleGraph({ read, resolve }: Reader) {
           if (decl) out.set(idName(sp.exported), decl);
         }
       }
+
       if (s.type === "ExportAllDeclaration" && !s.exported) {
         const from = appFile(file, s.source.value);
-        if (from) for (const [name, decl] of exportsOf(from)) if (name !== "default" && !out.has(name)) out.set(name, decl);
+        if (from) {
+          for (const [name, decl] of exportsOf(from)) if (name !== "default" && !out.has(name)) out.set(name, decl);
+        }
       }
     }
+
     return out;
   };
+
   /** The kind of a call's definer, when it's one from `init()`. */
-  const kindOfCall = (path: string, call: Node) => (call.callee.type === "Identifier" ? definerKind(read, declOf(path, call.callee.name)) : undefined);
+  const kindOfCall = (path: string, call: Node) =>
+    call.callee.type === "Identifier" ? definerKind(read, declOf(path, call.callee.name)) : undefined;
+
   return { read, importsOf, declOf, exportsOf, kindOfCall };
 }
+
 type ModuleGraph = ReturnType<typeof moduleGraph>;
 
 /** The kind of the definer `decl` names: the key it was destructured as from `init()` of "logic-sdk", so aliases work. */
@@ -378,21 +453,33 @@ function definerKind(read: Read, decl: Decl | undefined): DefinerKind | undefine
     .filter((s: Node) => s.type === "ImportDeclaration" && s.source.value === "logic-sdk")
     .flatMap((s: Node) => s.specifiers)
     .find((sp: Node) => sp.type === "ImportSpecifier" && idName(sp.imported) === "init")?.local.name;
+
   if (!init) return undefined;
   for (const { d } of topConsts(program)) {
     const call = unwrap(d.init);
-    if (d.id?.type !== "ObjectPattern" || call?.type !== "CallExpression" || call.callee.type !== "Identifier" || call.callee.name !== init) continue;
+    if (
+      d.id?.type !== "ObjectPattern" ||
+      call?.type !== "CallExpression" ||
+      call.callee.type !== "Identifier" ||
+      call.callee.name !== init
+    ) {
+      continue;
+    }
+
     const key = d.id.properties.find((p: Node) => p.value?.type === "Identifier" && p.value.name === decl.local)?.key;
     const kind = key && KINDS.find((k) => k === idName(key));
     if (kind) return kind;
   }
+
   return undefined;
 }
 
 // ── Definitions ──────────────────────────────────────────────────────────────
 
 /** A definer call's options: `{ input, authorize, handler, … }`. */
-const propsOf = (call: Node): Node[] => (call.arguments[0]?.type === "ObjectExpression" ? call.arguments[0].properties : []);
+const propsOf = (call: Node): Node[] =>
+  call.arguments[0]?.type === "ObjectExpression" ? call.arguments[0].properties : [];
+
 /** Each top-level `const x = …(…)` in a file. */
 const definitionsIn = (program: Node): { statement: Node; d: Node; call: Node }[] =>
   topConsts(program).flatMap(({ statement, d }) => {
@@ -401,14 +488,18 @@ const definitionsIn = (program: Node): { statement: Node; d: Node; call: Node }[
   });
 
 type File = Parsed & { nameOf: (arg: Node | undefined) => string };
-type Found = Pick<SourceFn, "runs" | "workflowCalls" | "emits" | "schedules" | "fails" | "builtIns" | "checks" | "config">;
+type Found = Pick<
+  SourceFn,
+  "runs" | "workflowCalls" | "emits" | "schedules" | "fails" | "builtIns" | "checks" | "config"
+>;
 /** A `const x = definer({…})` in a module's files: exported from its entry under `names`, or private. */
-type Def = { file: File; statement: Node; d: Node; call: Node; names: string[]; private?: FnKind };
+type Def = { file: File; statement: Node; d: Node; call: Node; names: string[] };
 /** A module's files, and the definitions in them its handlers get followed from. */
 type ModuleDefs = { mod: string; files: Map<string, File>; defs: Def[] };
 /** A private function → its `id`, or undefined. Its name depends on the module that runs it, as at runtime. */
 type PrivateIds = Map<string, string | undefined>;
-const privateName = (privateIds: PrivateIds, mod: string, decl: Decl) => `${mod}.${privateIds.get(declKey(decl)) ?? `(private) ${decl.local}`}`;
+const privateName = (privateIds: PrivateIds, mod: string, decl: Decl) =>
+  `${mod}.${privateIds.get(declKey(decl)) ?? `(private) ${decl.local}`}`;
 
 /**
  * Every module's files and definitions, before any handler is followed, so a run of any private function resolves.
@@ -434,22 +525,30 @@ function collectDefinitions(modules: Source["modules"], graph: ModuleGraph) {
     const exported = new Map<string, string[]>(); // a declaration → its export names
     for (const [name, d] of exportsOf(entry)) exported.set(declKey(d), [...(exported.get(declKey(d)) ?? []), name]);
     const paths = new Set([entry, ...[...exportsOf(entry).values()].map((d) => d.file)]);
-    for (const path of paths)
+    for (const path of paths) {
       for (const { from } of importsOf(path).values()) if ((owner.get(from) ?? mod) === mod) paths.add(from);
+    }
+
     /** The function a declaration is, as this module names it: `stock.hold`, `files.(private) record`, or "(dynamic)". */
     const named = (decl: Decl | undefined) =>
-      !decl ? "(dynamic)" : (publicName.get(declKey(decl)) ?? (privateIds.has(declKey(decl)) ? privateName(privateIds, mod, decl) : "(dynamic)"));
+      !decl
+        ? "(dynamic)"
+        : (publicName.get(declKey(decl)) ??
+          (privateIds.has(declKey(decl)) ? privateName(privateIds, mod, decl) : "(dynamic)"));
+
     const files = new Map<string, File>();
     const defs: Def[] = [];
     for (const path of paths) {
-      /** The function a `run`/`emit`/`schedule` argument names: `stock.hold`, `hold`, or "(dynamic)". */
+      /** The function a `run`/`step`/`emit`/`schedule` argument names: `stock.hold`, `hold`, or "(dynamic)". */
       const nameOf = (arg: Node | undefined): string => {
         if (arg?.type === "MemberExpression" && !arg.computed && arg.object?.type === "Identifier") {
           const imp = importsOf(path).get(arg.object.name);
           return named(imp?.name === "*" ? exportsOf(imp.from).get(arg.property.name) : undefined);
         }
+
         return arg?.type === "Identifier" ? named(declOf(path, arg.name)) : "(dynamic)";
       };
+
       const file = { ...read(path), nameOf };
       files.set(path, file);
 
@@ -461,20 +560,29 @@ function collectDefinitions(modules: Source["modules"], graph: ModuleGraph) {
           defs.push({ file, statement, d, call, names });
           continue;
         }
+
         if ((owner.get(path) ?? mod) !== mod) continue;
         const kind = kindOfCall(path, call);
-        if (kind === "query" || kind === "mutation" || kind === "action") {
+        if (kind === "fn") {
           const id = propsOf(call).find((p) => p.key?.name === "id")?.value;
           privateIds.set(declKey(decl), id?.type === "Literal" && typeof id.value === "string" ? id.value : undefined);
-          defs.push({ file, statement, d, call, names, private: kind });
+          defs.push({ file, statement, d, call, names });
         } else if (kind && !listed.has(declKey(decl))) {
           listed.add(declKey(decl));
-          unregistered.push({ module: mod, name: d.id.name, kind, at: file.loc(d.start), doc: file.docAt(statement.start) });
+          unregistered.push({
+            module: mod,
+            name: d.id.name,
+            kind,
+            at: file.loc(d.start),
+            doc: file.docAt(statement.start),
+          });
         }
       }
     }
+
     return { mod, files, defs };
   });
+
   return { prepared, privateIds, unregistered };
 }
 
@@ -488,55 +596,84 @@ function followHandlers(prepared: ModuleDefs[], privateIds: PrivateIds) {
     const helpers = helpersIn(files);
     for (const def of defs) {
       const { file, statement, d, call } = def;
-      const found: Omit<SourceFn, "key"> = { at: file.loc(d.start), runs: [], workflowCalls: [], emits: [], schedules: [], fails: [], builtIns: [], checks: [], config: [], doc: file.docAt(statement.start) };
+      const found: Omit<SourceFn, "key"> = {
+        at: file.loc(d.start),
+        runs: [],
+        workflowCalls: [],
+        emits: [],
+        schedules: [],
+        fails: [],
+        builtIns: [],
+        checks: [],
+        config: [],
+        doc: file.docAt(statement.start),
+      };
+
       const props = propsOf(call);
       const authorize = props.find((p) => p.key?.name === "authorize")?.value;
-      if (authorize)
-        found.authorize =
-          authorize.type === "Identifier" ? authorize.name
-          : authorize.type === "MemberExpression" && !authorize.computed && authorize.object?.type === "Identifier"
-            ? `${authorize.object.name}.${authorize.property.name}`
-            : "inline";
+      if (authorize) {
+        if (authorize.type === "Identifier") found.authorize = authorize.name;
+        else if (
+          authorize.type === "MemberExpression" &&
+          !authorize.computed &&
+          authorize.object?.type === "Identifier"
+        ) {
+          found.authorize = `${authorize.object.name}.${authorize.property.name}`;
+        } else found.authorize = "inline";
+      }
 
-      // ctx is the first parameter: `handler(ctx, input)` in a function, `handler(ctx, payload)` in a listener
-      const handlers = props.filter((p) => p.key?.name === "handler").map((p) => p.value).filter(isFunction);
+      // ctx is the first parameter: `handler(ctx, input)` in a function, `handler(ctx, payload)` and `failed(ctx, ...)` in a listener
+      const handlers = props
+        .filter((p) => p.key?.name === "handler" || p.key?.name === "failed")
+        .map((p) => p.value)
+        .filter(isFunction);
+
       follow(helpers, call.arguments, file, ctxIn(handlers, 0), found, new Set());
       // keep the most specific keys: `orders.maxItems`, not also `orders`
-      found.config = found.config.includes("*") ? ["*"] : found.config.filter((k) => !found.config.some((o) => o.startsWith(k + "."))).sort();
+      found.config = found.config.includes("*")
+        ? ["*"]
+        : found.config.filter((k) => !found.config.some((o) => o.startsWith(k + "."))).sort();
+
       for (const name of def.names) fns.set(`${mod}.${name}`, { ...found, key: `${mod}.${name}` });
-      if (def.private)
+      if (!def.names.length) {
         privates.push({
           ...found,
           key: privateName(privateIds, mod, { file: file.file, local: d.id.name }),
           module: mod,
           name: d.id.name,
-          kind: def.private,
           takesInput: props.some((p) => p.key?.name === "input"),
           declaresOutput: props.some((p) => p.key?.name === "output"),
         });
+      }
     }
   }
+
   return { fns, privates };
 }
 
 type Helpers = Map<string, { node: Node; file: File }[]>;
 /**
- * Functions declared at the top level of a module's files: helpers like findBooking(ctx, id),
+ * Functions declared at the top level of a module's files: helpers like findBooking(ctx, db, id),
  * followed (transitively) for the runs, emits, schedules and record checks they make.
  */
 function helpersIn(files: Map<string, File>): Helpers {
   const helpers: Helpers = new Map();
-  for (const file of files.values())
+  for (const file of files.values()) {
     for (const top of file.program.body) {
-      const s = top.type === "ExportNamedDeclaration" || top.type === "ExportDefaultDeclaration" ? top.declaration : top;
+      const s =
+        top.type === "ExportNamedDeclaration" || top.type === "ExportDefaultDeclaration" ? top.declaration : top;
+
       const add = (name: string, node: Node) => helpers.set(name, [...(helpers.get(name) ?? []), { node, file }]);
       if (s?.type === "FunctionDeclaration" && s.id) add(s.id.name, s);
-      if (s?.type === "VariableDeclaration")
+      if (s?.type === "VariableDeclaration") {
         for (const d of s.declarations) {
           const fn = unwrap(d.init);
           if (d.id?.type === "Identifier" && isFunction(fn)) add(d.id.name, fn);
         }
+      }
     }
+  }
+
   return helpers;
 }
 
@@ -546,6 +683,7 @@ function helpersIn(files: Map<string, File>): Helpers {
  */
 const ownScope = (n: Node | undefined) =>
   (n?.type === "Identifier" && n.name === "scope") || (n?.type === "MemberExpression" && n.property?.name === "scope");
+
 const scopeOf = (options: Node | undefined): { scope?: string[] } => {
   const o = unwrap(options);
   if (!o) return {};
@@ -560,6 +698,7 @@ const scopeOf = (options: Node | undefined): { scope?: string[] } => {
       .map((p: Node) => p.key?.name ?? p.key?.value ?? "(dynamic)"),
   };
 };
+
 const readConfig = (found: Found, key: string | undefined) => {
   if (key === undefined) return;
   const k = key || "*"; // "*": all of it escaped (passed on whole), so any key may be read
@@ -567,7 +706,14 @@ const readConfig = (found: Found, key: string | undefined) => {
 };
 
 /** Walks `node` for what ctx does, into `found`, and into each helper it calls (once: `seen`). */
-function follow(helpers: Helpers, node: unknown, file: File, ctx: ReturnType<typeof ctxIn>, found: Found, seen: Set<Node>): void {
+function follow(
+  helpers: Helpers,
+  node: unknown,
+  file: File,
+  ctx: ReturnType<typeof ctxIn>,
+  found: Found,
+  seen: Set<Node>,
+): void {
   for (const k of ctx.configKeys) readConfig(found, k);
   const callees = new Set<Node>();
   walk(node, (n) => {
@@ -575,6 +721,7 @@ function follow(helpers: Helpers, node: unknown, file: File, ctx: ReturnType<typ
       const key = ctx.configPath(n, callees.has(n));
       if (key) readConfig(found, key); // "" here is `ctx.config` itself, the start of a longer path
     }
+
     if (n.type !== "CallExpression") return;
     if (n.callee.type === "MemberExpression") callees.add(n.callee); // walked after its call: see the method
     for (const arg of n.arguments) {
@@ -582,25 +729,32 @@ function follow(helpers: Helpers, node: unknown, file: File, ctx: ReturnType<typ
       // handed on: a destructured setting, or all of config. A longer path is read as a member expression
       if (arg.type === "Identifier" || key === "") readConfig(found, key);
     }
+
     const name = calleeName(n);
     const kind = ctx.kindOf(n);
     const builtIn = ctx.builtInOf(n);
-    if (kind === "run") found.runs.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start), ...scopeOf(n.arguments[2]) });
-    else if (kind === "emit") found.emits.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start) });
+    if (kind === "run" || kind === "step") {
+      found.runs.push({
+        to: file.nameOf(n.arguments[0]),
+        at: file.loc(n.start),
+        ...(kind === "run" ? scopeOf(n.arguments[2]) : {}),
+      });
+    } else if (kind === "emit") found.emits.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start) });
     else if (kind === "schedule") found.schedules.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start) });
-    else if (kind === "start" || kind === "resume" || kind === "cancel")
+    else if (kind === "start" || kind === "resume" || kind === "cancel") {
       found.workflowCalls.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start), type: `${kind}s` });
-    else if (kind === "error") found.fails.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start) });
+    } else if (kind === "error") found.fails.push({ to: file.nameOf(n.arguments[0]), at: file.loc(n.start) });
     else if (builtIn) {
       if (!found.builtIns.includes(builtIn)) found.builtIns.push(builtIn);
     } else if (name && CAN.test(name)) {
       if (!found.checks.includes(name)) found.checks.push(name);
-    } else if (name && n.callee.type === "Identifier")
+    } else if (name && n.callee.type === "Identifier") {
       for (const h of helpers.get(name) ?? []) {
         if (seen.has(h.node)) continue;
         seen.add(h.node);
         follow(helpers, h.node.body, h.file, ctxIn([h.node], "any"), found, seen);
       }
+    }
   });
 }
 
@@ -611,16 +765,33 @@ function follow(helpers: Helpers, node: unknown, file: File, ctx: ReturnType<typ
  * `export * from "./listeners"`. Like Trigger.dev's `dirs`, without tests: what they define is never registered on
  * purpose. A symlinked file is read where it really lives, and with a TypeScript registry, `.js` files are build output.
  */
-function unreachedDefinitions(registryFile: string, moduleListDirs: string[], modules: Source["modules"], reached: Set<string>, read: Read, { kindOfCall }: ModuleGraph): Unregistered[] {
+function unreachedDefinitions(
+  registryFile: string,
+  moduleListDirs: string[],
+  modules: Source["modules"],
+  reached: Set<string>,
+  read: Read,
+  { kindOfCall }: ModuleGraph,
+): Unregistered[] {
   const unregistered: Unregistered[] = [];
-  const folderOf = (entry: string) => (/^index\.[^.]+$/.test(basename(entry)) ? dirname(entry) : entry.replace(/\.[^./]+$/, ""));
+  const folderOf = (entry: string) =>
+    /^index\.[^.]+$/.test(basename(entry)) ? dirname(entry) : entry.replace(/\.[^./]+$/, "");
+
   // nearest first: a module nested in another's folder takes its own files
   const folders = Object.entries(modules)
     .map(([mod, { entry }]) => ({ mod, folder: folderOf(entry) + sep }))
     .sort((a, b) => b.folder.length - a.folder.length);
-  const skipped = /\.[mc]?tsx?$/.test(registryFile) ? /\.(test|spec)\.|\.d\.[mc]?ts$|\.[mc]?jsx?$/ : /\.(test|spec)\.|\.d\.[mc]?ts$/;
-  const roots = [dirname(registryFile), ...moduleListDirs, ...Object.values(modules).map((m) => dirname(m.entry))]
-    .filter((dir, i, all) => all.indexOf(dir) === i && !all.some((other) => dir.startsWith(other + sep)));
+
+  const skipped = /\.[mc]?tsx?$/.test(registryFile)
+    ? /\.(test|spec)\.|\.d\.[mc]?ts$|\.[mc]?jsx?$/
+    : /\.(test|spec)\.|\.d\.[mc]?ts$/;
+
+  const roots = [
+    dirname(registryFile),
+    ...moduleListDirs,
+    ...Object.values(modules).map((m) => dirname(m.entry)),
+  ].filter((dir, i, all) => all.indexOf(dir) === i && !all.some((other) => dir.startsWith(other + sep)));
+
   const scan = (dir: string): void => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, e.name);
@@ -629,11 +800,19 @@ function unreachedDefinitions(registryFile: string, moduleListDirs: string[], mo
       const file = read(path);
       for (const { statement, d, call } of definitionsIn(file.program)) {
         const kind = kindOfCall(path, call);
-        if (kind)
-          unregistered.push({ module: folders.find((f) => path.startsWith(f.folder))?.mod ?? null, name: d.id.name, kind, at: file.loc(d.start), doc: file.docAt(statement.start) });
+        if (kind) {
+          unregistered.push({
+            module: folders.find((f) => path.startsWith(f.folder))?.mod ?? null,
+            name: d.id.name,
+            kind,
+            at: file.loc(d.start),
+            doc: file.docAt(statement.start),
+          });
+        }
       }
     }
   };
+
   for (const dir of roots) scan(dir);
   return unregistered;
 }

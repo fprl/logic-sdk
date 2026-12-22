@@ -1,40 +1,51 @@
 ---
 title: Events
-description: A mutation emits an event, and its listeners run after commit.
+description: A function emits an event and the registry delivers its listener jobs.
 ---
 
-An event records something that happened in a mutation so listeners can react to it.
+An event records something that happened so listeners can react to it.
 
-<Diagram caption="The registry prepares listener jobs in the transaction and delivers them only after commit.">
+<Diagram caption="The registry prepares jobs at emit and delivers them when the call that owns the transaction ends.">
   <Flow>
-    <Node title="Mutation" subtitle="Changes the app's data" />
+    <Node title="Function" subtitle="Changes the app's data" />
     <Arrow n={1} label="emit" />
     <Node title="Event" subtitle="Holds a payload snapshot" />
-    <Arrow n={2} label="prepare" />
+    <Arrow n={2} label="queue" />
     <Node title="Job" subtitle="One per matching listener" />
-    <Arrow n={3} label="after commit" />
+    <Arrow n={3} label="deliver" />
     <Node title="Listener" subtitle="Runs with its scope" tone="accent" />
   </Flow>
 </Diagram>
 
 ```ts twoslash
 import { init } from "logic-sdk";
+import type { DrizzlePgDatabase } from "logic-sdk/drizzle/pg";
 import { z } from "zod";
 
-type Scope = { actor: string | null };
-type Services = { mailer: { sendConfirmation: (id: string) => Promise<void> } };
-const { event, mutation, listener } = init<{ scope: Scope; services: Services }>();
-declare function confirmBooking(ctx: unknown, bookingId: string): Promise<{ id: string }>;
+type Config = {
+  scope: { accountId: string; actor: string | null };
+  db: DrizzlePgDatabase;
+  services: { mailer: { sendConfirmation: (id: string) => Promise<void> } };
+};
+const { event, fn, listener, error } = init<Config>();
+type BookingKey = { accountId: string; bookingId: string };
+declare function lockBooking(db: DrizzlePgDatabase, key: BookingKey): Promise<{ id: string; status: string } | undefined>;
+declare function setStatus(db: DrizzlePgDatabase, values: BookingKey & { status: string }): Promise<{ id: string }>;
+const notPending = error({ details: z.object({ status: z.string() }) });
 // ---cut---
 export const confirmed = event({ payload: z.object({ bookingId: z.uuid() }) });
 
-export const confirm = mutation({
+export const confirm = fn({
   input: z.object({ bookingId: z.uuid() }),
-  async handler(ctx, { bookingId }) {
-    const booking = await confirmBooking(ctx, bookingId);
-    ctx.emit(confirmed, { bookingId: booking.id });
-    return booking;
-  },
+  handler: (ctx, { bookingId }) => ctx.db.transaction(async (tx) => {
+    const key = { accountId: ctx.scope.accountId, bookingId };
+    const booking = await lockBooking(tx, key);
+    if (!booking) throw ctx.error.notFound();
+    if (booking.status !== "pending") throw ctx.error(notPending, { status: booking.status });
+    const updated = await setStatus(tx, { ...key, status: "confirmed" });
+    await ctx.emit(confirmed, { bookingId: updated.id }, { db: tx });
+    return updated;
+  }),
 });
 
 export const sendConfirmation = listener({
@@ -45,18 +56,35 @@ export const sendConfirmation = listener({
 });
 ```
 
-- **Emit (1).** Pass plain JSON. `ctx.emit` takes a snapshot that the registry validates before commit.
-- **Prepare (2).** The registry makes a job per matching listener. See [`when`](/docs/concepts/jobs#listener-options).
-- **Deliver (3).** After commit, the listener gets the parsed payload. Each mutation it runs has its own transaction.
+- **Emit (1).** Pass plain JSON. The registry copies and validates the payload at `ctx.emit`. Await it.
+- **Queue (2).** The registry makes a job per matching listener. A jobs table writes its jobs through the database you pass.
+- **Deliver (3).** The listener gets the parsed payload. Make dependent mail and API operations part of the listener.
 - **Registration.** Export both definitions. Use `event: () => confirmed` to defer the reference.
 - **Idempotency.** Record processed `ctx.event.id` values per listener. All listeners of one event share its ID.
-- **Failures.** Production reports listener failures to `onError`. The call still succeeds. Inline tests make it throw.
+- **Failures.** Production reports listener failures to `onError`. Inline tests make the call throw on failure.
+
+## Delivery
+
+Pass `{ db: tx }` to each `ctx.emit` inside a transaction. The registry hands jobs up through nested calls that share this transaction.
+
+A call that received a database hands its jobs to its caller. A call that did not sends them when it ends. See [delivery rules](/docs/concepts/jobs#delivery) for follow-up jobs.
+
+| Adapter | What it delivers |
+|---|---|
+| Jobs table | Jobs that commit, even if the function throws later. |
+| `inProcess()` or a queue on its own | Jobs collected by a successful call. |
+
+A queue on its own cannot detect a rollback. If the function catches a rollback, its collected jobs can still run. If it throws after a commit, its collected jobs are lost. Jobs from nested calls have no order guarantee without a jobs table.
+
+With an outbox, a signal for a job that rolled back can still reach the queue. The consumer finds no row and does no work.
+
+See [Transactions](/docs/concepts/transactions).
 
 ## Event records
 
-`ctx.emit` returns `{ id, name, payload, occurredAt }`. Save the ID in the mutation to match a row to the event.
+Await `ctx.emit` to get `{ id, name, payload, occurredAt }`. Save the ID in the same transaction to match a row to the event.
 
-`EventOf<typeof registry>` uses unparsed payload types. Reuse the event's `payload` schema to check stored rows. Upgrade old payloads in your app.
+`EventOf<typeof registry>` uses the raw payload types. Reuse the event's `payload` schema to check stored rows. Upgrade old payloads in your app.
 
 ## Serverless
 

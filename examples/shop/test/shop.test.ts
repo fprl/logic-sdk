@@ -1,11 +1,12 @@
-import assert from "node:assert";
-import { createTestRegistry } from "logic-sdk/testing";
-import { afterEach, beforeEach, expect, test } from "vitest";
-import * as catalog from "../src/logic/catalog";
 import { Hono } from "hono";
+import { createTestRegistry } from "logic-sdk/testing";
+import assert from "node:assert";
+import { afterEach, beforeEach, expect, test } from "vitest";
+
 import { api, scopeOf, type Api } from "../src/api";
-import { asSystem } from "../src/logic/policies";
+import * as catalog from "../src/logic/catalog";
 import * as orders from "../src/logic/orders";
+import { asSystem } from "../src/logic/policies";
 import { ana, guest, leo, memoryMailer, sam, shop } from "./setup";
 
 const mailer = memoryMailer();
@@ -14,13 +15,17 @@ beforeEach(async () => {
   mailer.sent.length = 0;
   await t.begin();
 });
+
 afterEach(() => t.rollback());
 
 const mug = (quantity = 1) => ({ items: [{ sku: "mug", quantity }] });
 
 test("ana pays catalog prices, stock goes down, and the receipt goes out after commit", async () => {
   const order = await t.as(ana).run(orders.place, {
-    items: [{ sku: "mug", quantity: 2 }, { sku: "tee", quantity: 1 }],
+    items: [
+      { sku: "mug", quantity: 2 },
+      { sku: "tee", quantity: 1 },
+    ],
   });
 
   expect(order.total).toBe(2 * 12_00 + 25_00);
@@ -52,7 +57,11 @@ test("one item short: the whole order fails, nothing is taken, nothing is emaile
 });
 
 test("an unknown product is a mistake, not a sold-out item", async () => {
-  const error = await t.as(ana).run(orders.place, { items: [{ sku: "mugg", quantity: 1 }] }).catch((e) => e);
+  const error = await t
+    .as(ana)
+    .run(orders.place, { items: [{ sku: "mugg", quantity: 1 }] })
+    .catch((e) => e);
+
   expect(error).toMatchObject({ kind: "rejected", code: "catalog.unknownProduct" });
 });
 
@@ -60,7 +69,11 @@ test("customers cancel until it ships; staff can still cancel a shipped order", 
   const { id: orderId } = await t.as(ana).run(orders.place, mug(2));
   await t.as(sam).run(orders.ship, { orderId });
 
-  const denied = await t.as(ana).run(orders.cancel, { orderId }).catch((e) => e);
+  const denied = await t
+    .as(ana)
+    .run(orders.cancel, { orderId })
+    .catch((e) => e);
+
   expect(denied.kind).toBe("forbidden");
 
   const cancelled = await t.as(sam).run(orders.cancel, { orderId });
@@ -70,16 +83,42 @@ test("customers cancel until it ships; staff can still cancel a shipped order", 
 
 test("only staff ship, and only orders still placed; a cancelled order stays cancelled", async () => {
   const { id: orderId } = await t.as(ana).run(orders.place, mug());
-  expect((await t.as(ana).run(orders.ship, { orderId }).catch((e) => e)).kind).toBe("forbidden");
+  expect(
+    (
+      await t
+        .as(ana)
+        .run(orders.ship, { orderId })
+        .catch((e) => e)
+    ).kind,
+  ).toBe("forbidden");
 
   await t.as(ana).run(orders.cancel, { orderId });
-  expect((await t.as(sam).run(orders.ship, { orderId }).catch((e) => e)).code).toBe("orders.notPlaced");
-  expect((await t.as(ana).run(orders.cancel, { orderId }).catch((e) => e)).code).toBe("orders.alreadyCancelled");
+  expect(
+    (
+      await t
+        .as(sam)
+        .run(orders.ship, { orderId })
+        .catch((e) => e)
+    ).code,
+  ).toBe("orders.notPlaced");
+
+  expect(
+    (
+      await t
+        .as(ana)
+        .run(orders.cancel, { orderId })
+        .catch((e) => e)
+    ).code,
+  ).toBe("orders.alreadyCancelled");
 });
 
 test("someone else's order doesn't exist for you", async () => {
   const { id: orderId } = await t.as(ana).run(orders.place, mug());
-  const error = await t.as(leo).run(orders.cancel, { orderId }).catch((e) => e);
+  const error = await t
+    .as(leo)
+    .run(orders.cancel, { orderId })
+    .catch((e) => e);
+
   expect(error.code).toBe("orders.notFound");
 });
 
@@ -103,6 +142,7 @@ test("over HTTP: guests browse, but sign in to order", async () => {
       return next();
     })
     .route("/", api);
+
   const post = (user?: string) =>
     app.request("/orders", {
       method: "POST",
@@ -114,7 +154,7 @@ test("over HTTP: guests browse, but sign in to order", async () => {
   expect((await post()).status).toBe(403); // `authorize: signedIn` says no
   const placed = await post("ana");
   expect(placed.status).toBe(201);
-  const { id } = await placed.json() as { id: string };
+  const { id } = await placed.json<{ id: string }>();
 
   const cancel = () => app.request(`/orders/${id}/cancel`, { method: "POST", headers: { "x-user": "ana" } });
   expect((await cancel()).status).toBe(200);

@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { mutation } from "../init";
+import { fn } from "../init";
 import { log } from "../shared/audit";
 
 /** Reserve stock */
-export const hold = mutation({
+export const hold = fn({
   input: z.object({ sku: z.string() }),
   handler: async (ctx, { sku }) => {
     await ctx.run(log);

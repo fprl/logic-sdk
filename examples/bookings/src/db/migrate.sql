@@ -43,6 +43,8 @@ create table if not exists bookings (
   status text not null default 'pending'
 );
 
+alter table bookings add column if not exists reminded_at timestamptz;
+
 create table if not exists tasks (
   id uuid primary key default gen_random_uuid(),
   account_id text not null,
