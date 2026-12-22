@@ -5,6 +5,16 @@ description: Define typed functions that run from a caller or another function.
 
 Define every function with `fn`. Its `handler` receives `ctx` and the parsed input.
 
+<Diagram caption="A call checks the policy, then the input, before the handler runs.">
+  <Flow>
+    <Node title="Caller" subtitle="Route, agent, job, test" />
+    <Node title="authorize" subtitle="May this scope call it?" />
+    <Node title="input" subtitle="Parse what comes in" />
+    <Node title="handler" subtitle="Run your business logic" tone="accent" />
+    <Node title="output" subtitle="Parse what goes out" />
+  </Flow>
+</Diagram>
+
 ```ts twoslash
 import { init } from "logic-sdk";
 import { z } from "zod";
