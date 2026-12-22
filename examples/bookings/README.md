@@ -28,11 +28,13 @@ curl -X POST localhost:3000/rpc/properties/create \
   -d '{"json":{"name":"Casa","nightlyRate":10000,"cleaningFee":0,"minNights":1}}'
 ```
 
+The tables are in `src/db/schema.ts`. Run `bun run db:generate` after schema changes or SDK upgrades, then `bun run db:migrate`. The exclusion constraint is at the end of the initial migration, by hand: Drizzle can't describe it. Tests use the same migrations.
+
 ## Who may call what
 
 - **Policies** are plain functions in `src/logic/policies.ts` (`anyone`, `member`, `staff`, `owner`, `agent`). A function opts in with `authorize: staff`; the guard narrows `ctx.scope`, so `ctx.scope.actor` is never null inside.
 - **`src/rpc.ts` is the API:** the functions a client may call, as oRPC procedures (`toORPCProcedure`, which needs `authorize`). The rest are internal: other modules `run` them, nobody calls them over the wire.
 - **Record rules** run in `handler`, after loading with `accountId`: `if (!canCancel(ctx.scope.actor, booking)) throw ctx.error.deny()` (`src/logic/bookings/bookings.ts`). Another account's booking is a 404.
-- **`checkout` doesn't pretend to be an admin.** A guest may pay but not read or confirm bookings, so checkout runs two private functions with no policy (`amountDue`, `confirmPaid` in `src/logic/bookings/checkout.ts`, which the index doesn't export). Nothing else can run them, and the scope stays the guest's.
+- **Checkout uses the guest's scope.** It reads the booking, charges the guest, then opens a transaction to confirm it. A failed confirmation refunds the charge.
 
 Read in this order: `src/logic/init.ts` → `src/logic/policies.ts` → `src/logic/registry.ts` → `src/logic/bookings/bookings.ts` → `src/logic/bookings/unpaid.ts` → `src/logic/enquiries.ts` → `src/rpc.ts` → `src/server.ts` → `test/app.test.ts`.

@@ -33,7 +33,16 @@ const registry = createRegistry({ modules, jobs: { adapter: inProcess() } });
 ```ts
 // src/db/schema.ts
 export { jobsTable, cronRunsTable } from "logic-sdk/drizzle/pg";
+```
 
+Generate the migration with Drizzle Kit, then apply it. Do both again after each upgrade of `logic-sdk`.
+
+```bash
+npx drizzle-kit generate
+npx drizzle-kit migrate
+```
+
+```ts
 // src/logic/registry.ts
 import { init } from "logic-sdk";
 import {
@@ -57,6 +66,13 @@ const registry = createRegistry({
 - **Migrations.** Include `jobsTable` for jobs and `cronRunsTable` for crons. Share the jobs table only among workers with the same modules.
 
 ## Drizzle SQLite
+
+```ts
+// src/db/schema.ts
+export { jobsTable, cronRunsTable } from "logic-sdk/drizzle/sqlite";
+```
+
+Generate and apply the migration as on Postgres.
 
 ```ts
 import { drizzle } from "drizzle-orm/node-sqlite";

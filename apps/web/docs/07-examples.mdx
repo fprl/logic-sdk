@@ -20,6 +20,7 @@ From the repository root, run these commands. Starting the database needs Docker
 cd examples/shop
 bun run db
 bun run db:migrate
+bun run db:seed
 bun run dev
 ```
 
@@ -56,6 +57,8 @@ The Hono server serves HTTP and oRPC at `http://localhost:3000`.
 - **Events.** A listener emails guests in their locale after commit.
 - **Concurrent bookings.** An advisory lock and a Postgres exclusion constraint prevent overlapping holds.
 - **Tests.** `bun run test` uses PGlite. `bun run test:pg` uses Docker Postgres and tests concurrent requests.
+
+Both apps use Drizzle Kit to generate migrations from `src/db/schema.ts`. Run `bun run db:generate` after schema changes or SDK upgrades. Apply the migrations with `bun run db:migrate`. The tests use the same migrations.
 
 ## See also
 

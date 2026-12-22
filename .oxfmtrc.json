@@ -17,6 +17,7 @@
     "**/.blume",
     "**/.wrangler",
     "**/drizzle/**",
+    "**/src/db/migrations/**",
     "**/worker-configuration.d.ts",
     "packages/cli/test/fixtures/**"
   ],

@@ -3,8 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "db": "docker compose up -d",
-    "db:migrate": "docker compose exec -T postgres psql -U postgres < src/db/migrate.sql",
+    "db": "docker compose up -d --wait",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
+    "db:seed": "tsx src/db/seed.ts",
     "dev": "tsx watch src/node.ts",
     "dev:worker": "wrangler dev",
     "dev:next": "APP_URL=http://localhost:3200 next dev --port 3200",
@@ -31,6 +33,7 @@
     "@logic-sdk/cli": "workspace:*",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "drizzle-kit": "1.0.0-rc.6",
     "tsx": "^4.23.15",
     "vitest": "^5.1.1",
     "wrangler": "^4.164.0"

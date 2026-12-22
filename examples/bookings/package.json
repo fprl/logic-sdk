@@ -11,8 +11,9 @@
     "./properties": "./src/logic/properties.ts"
   },
   "scripts": {
-    "db": "docker compose up -d",
-    "db:migrate": "tsx src/db/migrate.ts",
+    "db": "docker compose up -d --wait",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
     "dev": "tsx watch src/server.ts",
     "test": "vitest run",
     "typecheck": "tsc",
@@ -32,6 +33,7 @@
     "@electric-sql/pglite": "^0.5.16",
     "@logic-sdk/cli": "workspace:*",
     "@orpc/client": "2.0.0-beta.51",
+    "drizzle-kit": "1.0.0-rc.6",
     "tsx": "^4.23.15",
     "vitest": "^5.1.1"
   }

@@ -39,39 +39,37 @@ Run from the app root. `logic-sdk` delegates to `@logic-sdk/cli`.
 Run `bun run logic-sdk list` in `examples/bookings`.
 
 ```text cli="list"
-NAME                             KIND         POLICY   DESCRIPTION
-properties.create                fn           owner    Add a property to the account
-properties.get                   fn           anyone   Get a property by id
-availability.block               fn           owner    Block dates as the owner (personal use, maintenance)
-availability.check               fn           anyone   Is a property free for a date range? Check-out day is free for the next check-in.
-availability.hold                fn           none     Reserve a date range on a property's calendar
-availability.release             fn           none     Free every date held by a source (e.g. a cancelled booking)
-pricing.priceStay                fn           anyone   Price a stay: nights × nightly rate + cleaning fee. Enforces minimum nights.
-enquiries.create                 fn           anyone   A guest asks about a property
-enquiries.list                   fn           agent    Enquiries for the account, newest first
-enquiries.markWon                fn           none     An enquiry turned into a confirmed booking
-bookings.cancel                  fn           staff    Cancel a booking and free its dates
-bookings.checkout                fn           anyone   Charge the guest and confirm the booking. Refund the charge if confirmation fails.
-bookings.confirm                 fn           staff    Confirm a pending booking and end its payment period.
-bookings.expire                  fn           none     Release the dates for an unpaid booking.
-bookings.get                     fn           staff    Get a booking
-bookings.remindToPay             fn           none     Request a payment reminder while the booking is pending.
-bookings.request                 fn           anyone   Hold dates for a booking and start its payment period.
-tasks.create                     fn           none     Create an operations task
-tasks.list                       fn           agent    Open tasks for the account
-bookings.(private) amountDue     fn private   none     Get the amount due for a pending booking.
-bookings.(private) confirmPaid   fn private   none     Confirm a paid booking and resume its payment run.
-enquiries.winOnBooking           listener     -        Mark the enquiry won when its booking is confirmed
-bookings.emailPaymentReminder    listener     -        on bookings.paymentReminder
-tasks.prepareStay                listener     -        Create the key-handover task and email the guest in their language
-bookings.awaitPayment            workflow     -        waits for paid · Remind an unpaid guest after 12 hours, then release the dates 12 hours after the reminder.
-availability.datesUnavailable    error        -        conflict · raised by availability.block, availability.hold
-pricing.minNights                error        -        rejected · raised by pricing.priceStay
-bookings.alreadyCancelled        error        -        rejected · raised by bookings.cancel
-bookings.datesUnavailable        error        -        conflict · raised by bookings.request
-bookings.notPending              error        -        rejected · raised by bookings.confirm, bookings.(private) amountDue, bookings.(private) confirmPaid
+NAME                            KIND       POLICY   DESCRIPTION
+properties.create               fn         owner    Add a property to the account
+properties.get                  fn         anyone   Get a property by id
+availability.block              fn         owner    Block dates as the owner (personal use, maintenance)
+availability.check              fn         anyone   Is a property free for a date range? Check-out day is free for the next check-in.
+availability.hold               fn         none     Reserve a date range on a property's calendar
+availability.release            fn         none     Free every date held by a source (e.g. a cancelled booking)
+pricing.priceStay               fn         anyone   Price a stay: nights × nightly rate + cleaning fee. Enforces minimum nights.
+enquiries.create                fn         anyone   A guest asks about a property
+enquiries.list                  fn         agent    Enquiries for the account, newest first
+enquiries.markWon               fn         none     An enquiry turned into a confirmed booking
+bookings.cancel                 fn         staff    Cancel a booking and free its dates
+bookings.checkout               fn         anyone   Charge the guest and confirm the booking. Refund the charge if confirmation fails.
+bookings.confirm                fn         staff    Confirm a pending booking and end its payment period.
+bookings.expire                 fn         none     Release the dates for an unpaid booking.
+bookings.get                    fn         staff    Get a booking
+bookings.remindToPay            fn         none     Request a payment reminder while the booking is pending.
+bookings.request                fn         anyone   Hold dates for a booking and start its payment period.
+tasks.create                    fn         none     Create an operations task
+tasks.list                      fn         agent    Open tasks for the account
+enquiries.winOnBooking          listener   -        Mark the enquiry won when its booking is confirmed
+bookings.emailPaymentReminder   listener   -        on bookings.paymentReminder
+tasks.prepareStay               listener   -        Create the key-handover task and email the guest in their language
+bookings.awaitPayment           workflow   -        waits for paid · Remind an unpaid guest after 12 hours, then release the dates 12 hours after the reminder.
+availability.datesUnavailable   error      -        conflict · raised by availability.block, availability.hold
+pricing.minNights               error      -        rejected · raised by pricing.priceStay
+bookings.alreadyCancelled       error      -        rejected · raised by bookings.cancel
+bookings.datesUnavailable       error      -        conflict · raised by bookings.request
+bookings.notPending             error      -        rejected · raised by bookings.checkout, bookings.confirm
 
-30 of 30 · logic-sdk show <name> for details
+28 of 28 · logic-sdk show <name> for details
 ```
 
 Use `--kind workflow` to list workflows. The description names their waits.
@@ -80,7 +78,7 @@ Use `--kind workflow` to list workflows. The description names their waits.
 NAME                    KIND       POLICY   DESCRIPTION
 bookings.awaitPayment   workflow   -        waits for paid · Remind an unpaid guest after 12 hours, then release the dates 12 hours after the reminder.
 
-1 of 30 · logic-sdk show <name> for details
+1 of 28 · logic-sdk show <name> for details
 ```
 
 Policy is a name, `inline`, or `none`. The scan skips tests and `node_modules`.
@@ -152,22 +150,20 @@ enquiries
                            runs enquiries.markWon
 
 bookings
-├─ cancel                 fn        runs availability.release
-│                                   emits bookings.cancelled → no listeners
-│                                   cancels bookings.awaitPayment
-├─ checkout               fn        runs bookings.(private) amountDue, bookings.(private) confirmPaid
-├─ confirm                fn        emits bookings.confirmed → enquiries.winOnBooking, tasks.prepareStay
-│                                   cancels bookings.awaitPayment
-├─ expire                 fn        runs availability.release
-├─ get                    fn
-├─ remindToPay            fn        emits bookings.paymentReminder → bookings.emailPaymentReminder
-├─ request                fn        runs availability.check, pricing.priceStay, availability.hold
-│                                   starts bookings.awaitPayment
-├─ (private) amountDue    fn
-├─ (private) confirmPaid  fn        emits bookings.confirmed → enquiries.winOnBooking, tasks.prepareStay
-│                                   resumes bookings.awaitPayment
-├─ emailPaymentReminder   listener  on bookings.paymentReminder
-└─ awaitPayment           workflow  runs bookings.remindToPay, bookings.expire
+├─ cancel                fn        runs availability.release
+│                                  emits bookings.cancelled → no listeners
+│                                  cancels bookings.awaitPayment
+├─ checkout              fn        emits bookings.confirmed → enquiries.winOnBooking, tasks.prepareStay
+│                                  resumes bookings.awaitPayment
+├─ confirm               fn        emits bookings.confirmed → enquiries.winOnBooking, tasks.prepareStay
+│                                  cancels bookings.awaitPayment
+├─ expire                fn        runs availability.release
+├─ get                   fn
+├─ remindToPay           fn        emits bookings.paymentReminder → bookings.emailPaymentReminder
+├─ request               fn        runs availability.check, pricing.priceStay, availability.hold
+│                                  starts bookings.awaitPayment
+├─ emailPaymentReminder  listener  on bookings.paymentReminder
+└─ awaitPayment          workflow  runs bookings.remindToPay, bookings.expire
 
 tasks
 ├─ create       fn
