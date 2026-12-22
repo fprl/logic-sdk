@@ -1,61 +1,106 @@
 ---
 title: Transactions
-description: A mutation and its nested mutations commit or roll back together.
+description: Open a transaction and pass its database to the functions you run.
 ---
 
-A transaction groups the writes of a mutation into one commit.
+A transaction groups writes into one commit. A function that writes opens a transaction with its ORM, even for one write.
 
-<Diagram caption="A top-level mutation and its nested mutations share one transaction and one outcome.">
+<Diagram caption="With a jobs table, the writes and jobs share one outcome.">
   <Fan>
-    <Node slot="from" title="Transaction" subtitle="Starts with one mutation" tone="accent">
-      <Check>Nested mutations join</Check>
-      <Check>Nested queries read its state</Check>
+    <Node slot="from" title="Transaction" subtitle="Open with ctx.db.transaction" tone="accent">
+      <Check>Write through tx</Check>
+      <Check>Run with db: tx</Check>
+      <Check>Emit with db: tx</Check>
     </Node>
-    <Node title="Commit" subtitle="Events go to listeners" />
-    <Node title="Roll back" subtitle="Discards writes and events" tone="muted" />
+    <Node title="Commit" subtitle="Save writes and jobs" />
+    <Node title="Roll back" subtitle="Discard writes and jobs" tone="muted" />
   </Fan>
 </Diagram>
 
-```ts
-async handler(ctx, input) {
-  const booking = await findBooking(ctx, input.bookingId);
-  await ctx.run(availability.hold, rangeOf(booking));
-  return setStatus(ctx, booking.id, "confirmed");
-}
+This example locks a booking and checks its status. It releases the dates and marks the booking as cancelled.
+
+```ts twoslash
+import { init } from "logic-sdk";
+import type { DrizzlePgDatabase } from "logic-sdk/drizzle/pg";
+import { pgTable, text } from "drizzle-orm/pg-core";
+import { and, eq } from "drizzle-orm";
+import { z } from "zod";
+
+const { fn, event } = init<{ scope: { accountId: string }; db: DrizzlePgDatabase }>();
+const bookings = pgTable("bookings", {
+  id: text().primaryKey(),
+  accountId: text().notNull(),
+  status: text().notNull(),
+});
+const availability = {
+  release: fn({ input: z.object({ sourceId: z.string() }), async handler() {} }),
+};
+const cancelled = event({ payload: z.object({ bookingId: z.string() }) });
+// ---cut---
+export const cancel = fn({
+  input: z.object({ bookingId: z.string() }),
+  handler: (ctx, { bookingId }) => ctx.db.transaction(async (tx) => {
+    const where = and(
+      eq(bookings.id, bookingId),
+      eq(bookings.accountId, ctx.scope.accountId),
+    );
+    const [booking] = await tx.select().from(bookings).where(where).for("update");
+    if (!booking) throw ctx.error.notFound();
+    if (booking.status === "cancelled") return;
+
+    await ctx.run(availability.release, { sourceId: booking.id }, { db: tx });
+    await tx.update(bookings).set({ status: "cancelled" }).where(where);
+    await ctx.emit(cancelled, { bookingId }, { db: tx });
+  }),
+});
 ```
 
-- **Entry.** The registry checks the top-level policy and validates input before it opens the transaction.
-- **Nesting.** Use `ctx.run` to share a mutation's transaction, including across modules.
-- **Commit (1).** [Delivery](/docs/concepts/events) starts after commit.
-- **Roll back (2).** An uncaught failure rolls back the mutation.
-- **Independent commits.** Run each mutation from an action, listener, or cron when one item must commit or fail on its own.
+**Inside a transaction, use `tx` and pass `{ db: tx }` to `run`, `emit`, `schedule`, `start`, `resume` and `cancel`. Await each one before the next.**
+
+## Share a transaction
+
+With `{ db: tx }`, the next function gets `tx` as its `ctx.db`. Its nested calls inherit that database. If it opens its own transaction, the ORM makes a savepoint.
+
+<Callout type="warning">
+  If you forget `{ db: tx }` on Postgres, a nested write commits on its own and an event goes out on its own. If the outer transaction rolls back, both stay. The SDK cannot detect this.
+
+  On PGlite, the nested write can hang because both calls use one connection. On SQLite, a nested write that opens another transaction waits five seconds and fails.
+</Callout>
+
+## Read before you write
+
+Read and lock the rows that a write depends on inside the same transaction. For example, use `FOR UPDATE` to lock a booking before you change its status.
+
+If a rule depends on rows that do not exist, lock before you check. The bookings example takes a Postgres advisory lock for each property.
 
 ## Caught failures
 
-If a caller catches a nested mutation's error and returns, commit throws with the failure path and the original error as `cause`. You can catch a nested query's application error and still commit.
+Use a savepoint to handle a failure and continue the outer transaction.
 
-Keep external effects in actions, listeners, and crons. A savepoint can roll back its writes and leave events queued in the outer transaction.
+```ts
+try {
+  await tx.transaction(async (nested) => {
+    await ctx.run(availability.hold, input, { db: nested });
+  });
+} catch (error) {
+  // Handle the failure here.
+}
+```
 
-## After the mutation returns
+Only the savepoint's writes roll back. With a jobs table, its events and scheduled calls roll back too. If a SQL statement fails without a savepoint, Postgres refuses later statements in that transaction.
 
-A mutation's `ctx` works only while its transaction is open. If the handler starts work and does not await it (a timer, a promise), that work cannot use `ctx.db`, `ctx.emit`, `ctx.schedule` or `ctx.run` after the mutation returns. Each one throws, and names the mutation.
+## Lost races
 
-Await the work in the handler, or make it separate work: emit an event, or use `ctx.schedule`.
+A deadlock or serialization failure reaches the caller. The SDK does not retry a transaction. A job or workflow step can run again if it has attempts left.
 
-Drivers do not agree here. node-postgres runs a late statement on the connection it gave back, outside a transaction or inside the next request's. The library stops the statement first, on every adapter.
+Lock rows in the same order in every transaction. Use shared `unique` and `replace` keys in the same order too.
 
-## Lost races are retried
+## Await every operation
 
-A retryable failure restarts the entire mutation in a fresh transaction and rebuilds events. Even a caught nested mutation failure can cause a retry.
+A statement without `await` can run after its transaction ends. postgres.js and PGlite can refuse it. node-postgres can run it inside another request's transaction.
 
-Postgres adapters retry deadlocks (`40P01`) and serialization failures (`40001`). The default is three attempts with a short random pause. Set `database.transactionAttempts` to `1` for one attempt. A job's `attempts` controls job retries separately.
-
-## Concurrent writes
-
-Lock rows in a consistent order, such as by ID, to avoid deadlocks.
-
-If a rule depends on rows that do not exist yet, lock before you check. The bookings example takes a Postgres advisory lock per property. An exclusion constraint also stops overlapping stays.
+The lint rule [`typescript/no-floating-promises`](https://oxc.rs/docs/guide/usage/linter/rules/typescript/no-floating-promises) finds them.
 
 ## See also
 
-[Events](/docs/concepts/events), [Errors](/docs/concepts/errors), [Adapters](/docs/reference/adapters)
+[Events](/docs/concepts/events), [Workflows](/docs/concepts/workflows), [Adapters](/docs/reference/adapters)

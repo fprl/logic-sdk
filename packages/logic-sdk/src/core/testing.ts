@@ -1,24 +1,26 @@
-import {
-  type Caller,
-  type DatabaseAdapter,
-  type DeepPartial,
-  type CallJob,
-  type Cron,
-  type Delivery,
-  type Envelope,
-  type Fn,
-  type FnIn,
-  type FnOut,
-  type JobOutcome,
-  type JobsAdapter,
-  type Listener,
-  type Registry,
-} from "./types.ts";
 import { callerOf, type AppError } from "./errors.ts";
 import { inProcess } from "./in-process.ts";
 import { replaceKeyOf } from "./jobs.ts";
-import { workflowWake } from "./workflows.ts";
+import type {
+  Caller,
+  DatabaseAdapter,
+  DeepPartial,
+  CallJob,
+  Cron,
+  Delivery,
+  Envelope,
+  Fn,
+  FnIn,
+  FnOut,
+  JobOutcome,
+  JobsAdapter,
+  Listener,
+  Overrides,
+  Registry,
+  SqlDatabase,
+} from "./types.ts";
 import { INTERNAL } from "./types.ts";
+import { workflowWake } from "./workflows.ts";
 
 export interface TestOptions<Cf = unknown, Sv = unknown> {
   /**
@@ -32,9 +34,9 @@ export interface TestOptions<Cf = unknown, Sv = unknown> {
   /** Freeze time. */
   now?: Date | (() => Date);
   /**
-   * `"inline"` (default): listeners run right after each mutation, inside the test. `"manual"`: jobs wait in
+   * `"inline"` (default): listeners run when their jobs go out, inside the test. `"manual"`: jobs wait in
    * `t.jobs.queued` until you `drain()` them, to test one module without the others reacting. Like Oban's
-   * `testing: :inline | :manual`. Either way, what waits (a listener's `delay`, `ctx.schedule`) waits for `drain()`, and
+   * `testing: :inline | :manual`. Either way, jobs due later wait for `drain()`, and
    * your app's adapter (a database queue, an outbox, Cloudflare) is never used.
    */
   jobs?: "inline" | "manual";
@@ -74,7 +76,7 @@ export interface TestRegistry<S extends object, Mods extends Record<string, obje
   as(scope: S): Caller<S, E>;
   /** Replace a function's implementation for this test. Matched by identity, so `run(availability.hold, …)` hits the stub. */
   stub<F extends Fn>(fn: F, impl: (ctx: unknown, input: FnIn<F>) => Promise<FnOut<F>>): void;
-  /** Every event emitted (and committed) in this test, in order. */
+  /** Events recorded in this test. With a jobs table, only those whose rows survived a savepoint rollback; otherwise, those from successful calls. */
   readonly events: readonly Envelope[];
   /** The test transaction itself: read rows to assert on them. */
   readonly db: any;
@@ -105,8 +107,13 @@ class Rollback extends Error {}
  * production would.
  */
 const testJobs = (
-  mode: TestOptions["jobs"], app: JobsAdapter | undefined, queued: Delivery[], scheduled: CallJob[],
-  heldAt: WeakMap<CallJob | Delivery, number>, now: () => Date, draining: () => boolean,
+  mode: TestOptions["jobs"],
+  app: JobsAdapter | undefined,
+  queued: Delivery[],
+  scheduled: CallJob[],
+  heldAt: WeakMap<CallJob | Delivery, number>,
+  now: () => Date,
+  draining: () => boolean,
 ): JobsAdapter => ({
   name: app?.name,
   holds: app?.holds,
@@ -121,11 +128,13 @@ const testJobs = (
         if (mode !== "manual" && !draining()) await runner.run(job);
         continue;
       }
+
       const key = replaceKeyOf(job);
       if (key) {
         const waiting = scheduled.findIndex((c) => replaceKeyOf(c) === key);
         if (waiting >= 0) scheduled.splice(waiting, 1);
       }
+
       const waits = job.runAt !== undefined || ((mode === "manual" || draining()) && job.kind !== "cron");
       if (!waits) await runner.run({ ...job, attempts: 1 }); // one try, like inProcess(): reported, so the test sees it
       else if (job.kind !== "cron") {
@@ -138,6 +147,35 @@ const testJobs = (
 });
 
 /**
+ * A test never writes rows in your jobs table, so a marker takes their place: written through the same `db`, it's gone if
+ * that transaction rolls back, and what it stood for is neither recorded nor delivered, as in production.
+ */
+async function testMarkers(database: SqlDatabase, tx: unknown): Promise<NonNullable<Overrides["markers"]>> {
+  await database.query(tx, "CREATE TEMP TABLE logic_test_markers (id integer)", []);
+  const numbers = new Map<string, number>();
+  return {
+    async write(db, id) {
+      const number = numbers.size + 1;
+      numbers.set(id, number);
+      await database.query(db, `INSERT INTO logic_test_markers (id) VALUES (${number})`, []);
+    },
+    async kept(events, jobs) {
+      if (!events.length && !jobs.length) return { events, jobs };
+      const rows = await database.query(tx, "SELECT id FROM logic_test_markers", []);
+      const left = new Set(rows.map((row) => Number(row.id)));
+      const isLeft = (id: string) => left.has(numbers.get(id)!);
+      return {
+        events: events.filter((event) => isLeft(event.id)),
+        // a wake for a run that was rolled back finds no run
+        jobs: jobs.filter(
+          (job) => job.kind === "workflow" || isLeft(job.kind === "delivery" ? job.envelope.id : job.id),
+        ),
+      };
+    },
+  };
+}
+
+/**
  * A test's services: the ones it passed, and an error naming any other the moment it's touched, so a test never falls
  * through to the registry's (real) clients. Like Mox's "no expectation found". A key passed as `undefined` is absent.
  */
@@ -145,7 +183,9 @@ function onlyPassed(services: object): object {
   return new Proxy(services, {
     get(target, key, receiver) {
       if (typeof key === "symbol" || key in target) return Reflect.get(target, key, receiver); // symbols: console.log reads them
-      throw new Error(`[logic-sdk] services.${key} wasn't passed to createTestRegistry: pass it, createTestRegistry(registry, { services: { ${key} } }).`);
+      throw new Error(
+        `[logic-sdk] services.${key} wasn't passed to createTestRegistry: pass it, createTestRegistry(registry, { services: { ${key} } }).`,
+      );
     },
   });
 }
@@ -159,8 +199,8 @@ function onlyPassed(services: object): object {
  * afterEach(() => t.rollback());
  * ```
  *
- * Every top-level mutation inside becomes a savepoint, so a failing mutation rolls back just its own writes, like it
- * would in production. Tests that share `t` run one at a time (one connection, nested savepoints).
+ * Each transaction opened inside becomes a savepoint, so it can roll back its own writes. Tests that share `t`
+ * run one at a time (one connection, nested savepoints).
  */
 export function createTestRegistry<S extends object, Mods extends Record<string, object>, Cf, Sv, E>(
   registry: Registry<S, Mods, Cf, Sv, E>,
@@ -168,21 +208,33 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
 ): TestRegistry<S, Mods, Cf, Sv, E> {
   const { options: registryOptions } = registry[INTERNAL];
   const fixed = options.now;
-  const now = typeof fixed === "function" ? fixed : fixed === undefined ? undefined : () => new Date(fixed.getTime());
+  let now: (() => Date) | undefined;
+  if (typeof fixed === "function") now = fixed;
+  else if (fixed !== undefined) now = () => new Date(fixed.getTime());
   /** While `drain()` runs a job that waited, the time it was due: what `ctx.now()` reads then. */
   let travelled: number | undefined;
   let draining = false;
   const baseClock = now ?? registryOptions.now ?? (() => new Date());
-  const clock = () => travelled === undefined ? baseClock() : new Date(travelled);
+  const clock = () => (travelled === undefined ? baseClock() : new Date(travelled));
   let open: Open<S, Mods, Cf, Sv, E> | undefined;
 
   const current = () => {
-    if (!open) throw new Error("[logic-sdk] No test transaction. Add beforeEach(() => t.begin()) and afterEach(() => t.rollback()).");
+    if (!open) {
+      throw new Error(
+        "[logic-sdk] No test transaction. Add beforeEach(() => t.begin()) and afterEach(() => t.rollback()).",
+      );
+    }
+
     return open;
   };
 
   /** `db` is the test's transaction, and `database` the adapter nested in it (none without a database). */
-  function start(db: unknown, database: DatabaseAdapter<unknown, unknown> | undefined, close: () => Promise<void>): Open<S, Mods, Cf, Sv, E> {
+  function start(
+    db: unknown,
+    database: DatabaseAdapter<unknown, unknown> | undefined,
+    close: () => Promise<void>,
+    markers?: Overrides["markers"],
+  ): Open<S, Mods, Cf, Sv, E> {
     const events: Envelope[] = [];
     const stubs: Open<S, Mods, Cf, Sv, E>["stubs"] = new Map();
     const queued: Delivery[] = [];
@@ -196,12 +248,14 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
       now: clock,
       stubs,
       record: (e) => events.push(e),
+      markers,
       adapter: testJobs(options.jobs, registryOptions.jobs?.adapter, queued, scheduled, heldAt, clock, () => draining),
       onError(error, info) {
         if (info.outcome !== "discarded") failures.push(error);
         registryOptions.onError?.(error, info);
       },
     });
+
     return { registry: derived, db, events, stubs, queued, scheduled, heldAt, failures, close };
   }
 
@@ -215,9 +269,11 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
       state.failures.splice(firstNewFailure);
       throw e;
     }
+
     throwFailures(state);
     return out;
   }
+
   function throwFailures(state: Open<S, Mods, Cf, Sv, E>) {
     if (!state.failures.length) return;
     const [first] = state.failures.splice(0);
@@ -226,21 +282,32 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
 
   return {
     async begin() {
-      if (open)
+      if (open) {
         throw new Error(
           "[logic-sdk] t.begin() ran again before t.rollback(). Roll back in afterEach, and don't run tests that share `t` at the same time (test.concurrent).",
         );
+      }
+
       const database = registryOptions.database?.adapter;
       if (!database) {
         open = start(undefined, undefined, async () => {});
         return;
       }
-      if (!database.nest) throw new Error("[logic-sdk] This database adapter can't nest transactions, so tests can't roll back.");
+
+      if (!database.nest) {
+        throw new Error("[logic-sdk] This database adapter can't nest transactions, so tests can't roll back.");
+      }
+
       // Drizzle transactions live inside a callback: park it there until rollback.
       const opened = Promise.withResolvers<unknown>();
       const released = Promise.withResolvers<void>();
+      let markers: Overrides["markers"];
       const done = database
         .transaction(async (tx) => {
+          if (registryOptions.jobs?.adapter?.enqueue && "query" in database) {
+            markers = await testMarkers(database as SqlDatabase, tx);
+          }
+
           opened.resolve(tx);
           await released.promise;
           throw new Rollback();
@@ -248,11 +315,17 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
         .catch((e) => {
           if (!(e instanceof Rollback)) throw e;
         });
+
       const tx = await Promise.race([opened.promise, done]); // `done` settles first only if the transaction failed to open
-      open = start(tx, database.nest(tx), async () => {
-        released.resolve();
-        await done;
-      });
+      open = start(
+        tx,
+        database.nest(tx),
+        async () => {
+          released.resolve();
+          await done;
+        },
+        markers,
+      );
     },
     /** Also throws a listener failure nothing surfaced yet (a call through `t.registry`), so the test fails. */
     async rollback() {
@@ -266,6 +339,7 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
         const state = current();
         return settle(state, () => state.registry.as(scope).run(fn, ...args));
       };
+
       return callerOf(scope, run);
     },
     stub: (fn, impl) => void current().stubs.set(fn, impl),
@@ -289,7 +363,10 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
         const state = current();
         const start = clock().getTime();
         const cutoff = until?.getTime() ?? start;
-        if (Number.isNaN(cutoff)) throw new Error(`[logic-sdk] drain({ until }) needs a valid date (got ${String(until)}).`);
+        if (Number.isNaN(cutoff)) {
+          throw new Error(`[logic-sdk] drain({ until }) needs a valid date (got ${String(until)}).`);
+        }
+
         const ordinary = new WeakMap<Delivery | CallJob, number>();
         let runs = new Map<string, { at: string | number; generation: number }>();
         let lastRun: string | undefined;
@@ -311,20 +388,29 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
               }
             }
 
-            const due = await state.registry[INTERNAL].dueWorkflows?.(cutoff) ?? [];
+            const due = (await state.registry[INTERNAL].dueWorkflows?.(cutoff)) ?? [];
             const next = new Map<string, { at: string | number; generation: number }>();
             for (const row of due) {
               const key = JSON.stringify([row.workflow, row.runId]);
               const previous = runs.get(key);
-              next.set(key, { at: row.at, generation: key !== lastRun && previous?.at === row.at ? previous.generation : createdIn });
+              next.set(key, {
+                at: row.at,
+                generation: key !== lastRun && previous?.at === row.at ? previous.generation : createdIn,
+              });
             }
+
             runs = next;
             const run = due[0];
             const pickRun = run && run.ms <= jobTime;
             if (!job && !pickRun) return;
             lastRun = pickRun ? JSON.stringify([run.workflow, run.runId]) : undefined;
             const generation = lastRun === undefined ? ordinary.get(job!)! : runs.get(lastRun)!.generation;
-            if (generation > 100) throw new Error("[logic-sdk] drain() ran 100 generations and jobs are still due: does one reschedule itself inside `until`?");
+            if (generation > 100) {
+              throw new Error(
+                "[logic-sdk] drain() ran 100 generations and jobs are still due: does one reschedule itself inside `until`?",
+              );
+            }
+
             travelled = Math.max(clock().getTime(), pickRun ? run.ms : jobTime);
             createdIn = generation + 1;
             if (pickRun) {
@@ -345,16 +431,28 @@ export function createTestRegistry<S extends object, Mods extends Record<string,
         if (target.kind === "cron") {
           const { at, attempt } = (rest[0] ?? {}) as { at?: Date; attempt?: number };
           const cron = state.registry.definitions.crons.find((c) => c.cron === target);
-          if (!cron) throw new Error("[logic-sdk] t.jobs.perform got a cron that isn't registered: export it from its module.");
+          if (!cron) {
+            throw new Error("[logic-sdk] t.jobs.perform got a cron that isn't registered: export it from its module.");
+          }
+
           const when = at ?? clock();
-          if (Number.isNaN(when.getTime())) throw new Error(`[logic-sdk] t.jobs.perform({ at }) needs a valid date (got ${String(at)}).`);
+          if (Number.isNaN(when.getTime())) {
+            throw new Error(`[logic-sdk] t.jobs.perform({ at }) needs a valid date (got ${String(at)}).`);
+          }
+
           const [job] = state.registry[INTERNAL].due(when, cron.id);
           return settle(state, () => state.registry.jobs.run(job!, { attempt }));
         }
+
         const listener = target;
         const [payload, { scope, attempt } = {}] = rest as [unknown, { scope?: S; attempt?: number }?];
         const registered = state.registry.definitions.listeners.find((l) => l.listener === listener);
-        if (!registered) throw new Error("[logic-sdk] t.jobs.perform got a listener that isn't registered: export it from its module.");
+        if (!registered) {
+          throw new Error(
+            "[logic-sdk] t.jobs.perform got a listener that isn't registered: export it from its module.",
+          );
+        }
+
         const job = state.registry[INTERNAL].delivery(registered, payload, scope);
         return settle(state, () => state.registry.jobs.run(job, { attempt }));
       },

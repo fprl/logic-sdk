@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
-import * as bookings from "../src/bookings";
-import * as properties from "../src/properties";
-import * as tasks from "../src/tasks";
+
+import * as bookings from "../src/logic/bookings";
+import * as properties from "../src/logic/properties";
+import * as tasks from "../src/logic/tasks";
 import { scopeAs, testRegistry } from "./setup";
 
 // Manual: jobs wait until the test runs them, like Oban's `testing: :manual`.
@@ -9,8 +10,17 @@ const { t, mailer } = await testRegistry({ jobs: "manual" });
 
 async function confirmedBooking() {
   const owner = t.as(scopeAs("owner"));
-  const p = await owner.run(properties.create, { name: "Casa Azul", nightlyRate: 120_00, cleaningFee: 60_00, minNights: 2 });
-  const b = await t.as(scopeAs(null)).run(bookings.request, { propertyId: p.id, checkIn: "2026-07-01", checkOut: "2026-07-03", guestEmail: "g@x.com" });
+  const p = await owner.run(properties.create, {
+    name: "Casa Azul",
+    nightlyRate: 120_00,
+    cleaningFee: 60_00,
+    minNights: 2,
+  });
+
+  const b = await t
+    .as(scopeAs(null))
+    .run(bookings.request, { propertyId: p.id, checkIn: "2026-07-01", checkOut: "2026-07-03", guestEmail: "g@x.com" });
+
   return t.as(scopeAs("agent", "acc_1", "en")).run(bookings.confirm, { bookingId: b.id });
 }
 

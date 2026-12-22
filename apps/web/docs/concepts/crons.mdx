@@ -18,8 +18,8 @@ A cron defines work on a schedule.
 ```ts twoslash
 import { init } from "logic-sdk";
 
-const { cron, query } = init<{ scope: { kind: "system"; job: string; actor: null } }>();
-const list = query({ async handler() { return ["Prepare keys"]; } });
+const { cron, fn } = init<{ scope: { kind: "system"; job: string; actor: null } }>();
+const list = fn({ async handler() { return ["Prepare keys"]; } });
 declare function emailDigest(tasks: string[]): Promise<void>;
 // ---cut---
 export const sendDigest = cron({
@@ -36,13 +36,13 @@ export const sendDigest = cron({
 - **Queue (2).** Export each cron. The tick queues job ID `<cron id>@<minute>`.
 - **Scope.** Declare a system scope. Each `ctx.run` checks policy. The cron reads its scope from code. Follow-up jobs use `jobs.scope`.
 - **Context.** `ctx.cron` contains the ID, scheduled minute, and attempt. Retries keep the minute. Hooks see `kind: "cron"` and `meta`.
-- **Failure.** A retry repeats the handler. Make it idempotent. Put changes that must commit together in one mutation. The `failed` handler receives `ctx.cron`.
+- **Failure.** A retry repeats the handler. Make it idempotent. Put changes that must commit together in one transaction. The `failed` handler receives `ctx.cron`.
 
 ## Ticks and duplicate runs
 
 Use [Node](/docs/guides/node) or [Cloudflare](/docs/guides/cloudflare). On other hosts, schedule `tick(at)` each minute and sweep stored jobs.
 
-Migrate `cronRunsTable` alongside `jobsTable`. The table keeps tick records for one day to deduplicate runs. Without it, duplicate ticks queue duplicate runs. Runs from different minutes can overlap.
+Migrate `cronRunsTable` alongside `jobsTable`. The table keeps tick records for one day to deduplicate runs. A tick fails without it. Runs from different minutes can overlap.
 
 ## Schedule syntax
 

@@ -1,0 +1,19 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 120,
+  "sortImports": {
+    "groups": [["builtin", "external"], ["internal", "subpath"], ["parent", "sibling", "index"], "style", "unknown"]
+  },
+  "ignorePatterns": [
+    "**/*.md",
+    "**/*.mdx",
+    "**/*.astro",
+    "**/*.yml",
+    "**/dist",
+    "**/.blume",
+    "**/.wrangler",
+    "**/drizzle/**",
+    "**/worker-configuration.d.ts",
+    "packages/cli/test/fixtures/**"
+  ]
+}

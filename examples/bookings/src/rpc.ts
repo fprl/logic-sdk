@@ -1,10 +1,11 @@
 import { toORPCProcedure } from "logic-sdk/orpc";
-import * as availability from "./availability";
-import * as bookings from "./bookings";
-import * as enquiries from "./enquiries";
-import * as pricing from "./pricing";
-import * as properties from "./properties";
-import * as tasks from "./tasks";
+
+import * as availability from "./logic/availability";
+import * as bookings from "./logic/bookings";
+import * as enquiries from "./logic/enquiries";
+import * as pricing from "./logic/pricing";
+import * as properties from "./logic/properties";
+import * as tasks from "./logic/tasks";
 
 /** The API: every function a client may call, in one place. The rest are internal: other modules run them. */
 export const router = {

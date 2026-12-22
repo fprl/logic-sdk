@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { error, member, mutation, workflow } from "../logic";
+import { error, member, fn, workflow } from "../logic";
 import * as stock from "../stock";
 import { findOrder } from "./data";
 
@@ -11,7 +11,7 @@ export const followUp = workflow({
 });
 
 /** Its own error, one two runs deep, a private function's policy, and its built-ins */
-export const place = mutation({
+export const place = fn({
   input: z.object({ id: z.string() }),
   authorize: member,
   async handler(ctx, { id }) {
@@ -23,10 +23,10 @@ export const place = mutation({
 });
 
 // private and unnamed: its policy refuses as "orders.forbidden"
-const audit = mutation({ authorize: member, handler: async () => {} });
+const audit = fn({ authorize: member, handler: async () => {} });
 
 /** No input and no policy: only a deny of its own */
-export const refund = mutation({
+export const refund = fn({
   async handler(ctx) {
     const { error } = ctx;
     throw error.deny();

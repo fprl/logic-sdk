@@ -1,4 +1,5 @@
 import { asSchema, jsonSchema, tool, type Tool } from "ai";
+
 import { describeIssues, isAppError } from "../core/errors.ts";
 import type { CallerLike, FnIn, FnOut, PublishableFn, ScopeOfFn } from "../core/types.ts";
 
@@ -56,7 +57,12 @@ export function toAITool<F extends PublishableFn>(
   fn: F,
   options: AIToolOptions = {},
 ): Tool<FnIn<F>, FnOut<F>> {
-  if (!fn.authorize) throw new Error("[logic-sdk] toAITool publishes a function, so it needs authorize: say who may call it (everyone is `authorize: anyone`).");
+  if (!fn.authorize) {
+    throw new Error(
+      "[logic-sdk] toAITool publishes a function, so it needs authorize: say who may call it (everyone is `authorize: anyone`).",
+    );
+  }
+
   const onError = options.onError ?? ((e) => console.error("[logic-sdk] tool failed unexpectedly", e));
   return tool({
     description: options.description ?? (fn.meta as AIMeta | undefined)?.ai?.description,
@@ -68,8 +74,11 @@ export function toAITool<F extends PublishableFn>(
       } catch (e) {
         // the model gets the code, the message and the details, so it can recover (suggest other dates, ask again)
         if (isAppError(e)) {
-          throw new Error(`${e.code}: ${e.message}${e.details === undefined ? "" : ` ${JSON.stringify(e.details)}`}`, { cause: e });
+          throw new Error(`${e.code}: ${e.message}${e.details === undefined ? "" : ` ${JSON.stringify(e.details)}`}`, {
+            cause: e,
+          });
         }
+
         onError(e);
         throw new Error("internal_error");
       }

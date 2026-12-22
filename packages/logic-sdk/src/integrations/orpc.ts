@@ -1,14 +1,15 @@
 import { ORPCError, os, type DecoratedProcedure } from "@orpc/server";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
+
 import { isAppError, type ErrorKind } from "../core/errors.ts";
-import type { CallerLike, Fn, Kind, PublishableFn, ScopeOfFn } from "../core/types.ts";
+import type { CallerLike, Fn, PublishableFn, ScopeOfFn } from "../core/types.ts";
 
 /** oRPC context a procedure expects: bind who is calling per request, in your handler or middleware. */
 export type ORPCContext<S extends object> = { caller: CallerLike<S> };
 
 /** `toORPCProcedure(fn)`: an oRPC procedure, so `.use`, `.meta` and `.errors` work as on your own. */
 export type ProcedureOf<F> =
-  F extends Fn<Kind, infer I, infer O>
+  F extends Fn<infer I, infer O>
     ? DecoratedProcedure<ORPCContext<ScopeOfFn<F>>, object, StandardSchemaV1<I, I>, StandardSchemaV1<O, O>, {}>
     : never;
 
@@ -32,15 +33,29 @@ export const orpcCodeOf: Record<ErrorKind, string> = {
  * ```
  */
 export function toORPCProcedure<F extends PublishableFn>(fn: F): ProcedureOf<F> {
-  if (!fn.authorize) throw new Error("[logic-sdk] toORPCProcedure publishes a function, so it needs authorize: say who may call it (everyone is `authorize: anyone`).");
-  const base = os.$context<ORPCContext<object>>().$config({ disableInputValidation: true, disableOutputValidation: true });
+  if (!fn.authorize) {
+    throw new Error(
+      "[logic-sdk] toORPCProcedure publishes a function, so it needs authorize: say who may call it (everyone is `authorize: anyone`).",
+    );
+  }
+
+  const base = os
+    .$context<ORPCContext<object>>()
+    .$config({ disableInputValidation: true, disableOutputValidation: true });
+
   const withInput = fn.input ? base.input(fn.input) : base;
   const b = fn.output ? withInput.output(fn.output) : withInput;
   return b.handler(async ({ input, context, signal }) => {
     try {
       return await context.caller.run(fn, input, { signal });
     } catch (e) {
-      if (isAppError(e)) throw new ORPCError(orpcCodeOf[e.kind], { message: e.message, data: { kind: e.kind, code: e.code, details: e.details } });
+      if (isAppError(e)) {
+        throw new ORPCError(orpcCodeOf[e.kind], {
+          message: e.message,
+          data: { kind: e.kind, code: e.code, details: e.details },
+        });
+      }
+
       throw e;
     }
   }) as ProcedureOf<F>; // SAFETY: the same procedure, typed from the function: its input, output and init's scope

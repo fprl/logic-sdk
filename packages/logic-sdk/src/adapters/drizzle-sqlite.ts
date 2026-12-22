@@ -1,8 +1,9 @@
 import { sql, type SQL } from "drizzle-orm";
 import { index, integer, sqliteTable, primaryKey, text, uniqueIndex } from "drizzle-orm/sqlite-core";
-import type { StoredJob, ReadWrite, SqlDatabase, WorkflowFailure, WorkflowRunStatus } from "../core/types.ts";
-import type { StepKind, StepStatus } from "../core/workflows.ts";
+
 import { causes } from "../core/errors.ts";
+import type { StoredJob, SqlDatabase, WorkflowFailure, WorkflowRunStatus } from "../core/types.ts";
+import type { StepKind, StepStatus } from "../core/workflows.ts";
 
 /** A Drizzle database on a synchronous SQLite driver: node:sqlite, bun:sqlite, better-sqlite3. */
 interface SyncSqlite {
@@ -11,20 +12,16 @@ interface SyncSqlite {
   $client: { close(): unknown };
 }
 
-/** What mutations get: a connection of their own, inside the transaction the adapter opened. */
-export type DrizzleTx<Db> = Omit<Db, "transaction" | "$client">;
-
-/** What queries get: the reading connection, minus write methods. SQLite refuses a write on it too (`query_only`). */
-export type DrizzleReader<Db> = Omit<Db, "insert" | "update" | "delete" | "run" | "transaction" | "batch" | "$client">;
-
-/** Your database in `Config`: `db: DrizzleDb<ReturnType<typeof open>>`, where `open` is what `drizzleAdapter` gets. */
-export type DrizzleDb<Db> = ReadWrite<DrizzleReader<Db>, DrizzleTx<Db>>;
+/** The database and its transactions, with an async transaction callback. */
+export type DrizzleSqliteDatabase<Db> = Omit<Db, "transaction" | "$client"> & {
+  transaction<T>(work: (tx: DrizzleSqliteDatabase<Db>) => Promise<T>): Promise<T>;
+};
 
 /** Milliseconds to wait for another writer before failing. Rails' default `timeout`. */
 const BUSY_TIMEOUT = 5000;
 
 /**
- * Use SQLite on a disk for mutations, through Drizzle on a synchronous driver, set up like Rails: WAL, and
+ * Use SQLite on a disk through Drizzle on a synchronous driver, set up like Rails: WAL, and
  * `BEGIN IMMEDIATE`. `open` opens a connection: one stays to read, and each transaction gets its own, closed when it
  * ends, so a write that arrives late is refused instead of landing outside it. Call this once per process.
  *
@@ -34,18 +31,20 @@ const BUSY_TIMEOUT = 5000;
  */
 export function drizzleAdapter<Db extends SyncSqlite>(
   open: () => Db,
-): SqlDatabase<DrizzleReader<Db>, DrizzleTx<Db>> {
+): SqlDatabase<DrizzleSqliteDatabase<Db>, DrizzleSqliteDatabase<Db>> {
   const reader = open();
   checkOpen(open, reader);
   exec(reader, `PRAGMA busy_timeout = ${BUSY_TIMEOUT}`); // in WAL a read only waits while a crash is being recovered
   exec(reader, "PRAGMA query_only = ON");
 
   const takeTurn = turns();
-  const transaction = <T>(fn: (tx: DrizzleTx<Db>) => Promise<T>) =>
+  const transaction = <T>(fn: (tx: DrizzleSqliteDatabase<Db>) => Promise<T>) =>
     takeTurn(async (restartClock) => {
       const tx = await begin(open, restartClock);
       try {
-        const out = await fn(tx);
+        const connection = tx as unknown as DrizzleSqliteDatabase<Db>;
+        connection.transaction = (work) => savepoint(connection, work);
+        const out = await fn(connection);
         exec(tx, "COMMIT");
         return out;
       } catch (e) {
@@ -56,11 +55,12 @@ export function drizzleAdapter<Db extends SyncSqlite>(
       }
     });
 
+  const db = reader as unknown as DrizzleSqliteDatabase<Db>;
+  db.transaction = transaction;
   return {
-    db: reader,
+    db,
     transaction,
     nest: (tx) => savepoints(tx),
-    retryable: isBusy,
     // on a transaction, inside it. On the database, a transaction of its own that waits its turn, like any write
     query: async (client: Pick<SyncSqlite, "all">, text, params) =>
       client === reader ? transaction(async (tx) => rowsOf(tx, text, params)) : rowsOf(client, text, params),
@@ -72,21 +72,23 @@ function savepoints<Tx extends Pick<SyncSqlite, "all" | "run">>(tx: Tx): SqlData
   const takeTurn = turns();
   return {
     db: tx,
-    transaction: (fn) =>
-      takeTurn(async () => {
-        exec(tx, "SAVEPOINT logic_sdk");
-        try {
-          const out = await fn(tx);
-          exec(tx, "RELEASE logic_sdk");
-          return out;
-        } catch (e) {
-          undo(tx, "ROLLBACK TO logic_sdk", "RELEASE logic_sdk"); // rolling back to a savepoint keeps it
-          throw e;
-        }
-      }),
+    transaction: (fn) => takeTurn(() => savepoint(tx, fn)),
     nest: savepoints,
     query: async (client, text, params) => rowsOf(client, text, params),
   };
+}
+
+/** SQLite savepoints nest on the same connection, including with the same name. */
+async function savepoint<T, Tx extends Pick<SyncSqlite, "run">>(tx: Tx, work: (tx: Tx) => Promise<T>): Promise<T> {
+  exec(tx, "SAVEPOINT logic_sdk");
+  try {
+    const out = await work(tx);
+    exec(tx, "RELEASE logic_sdk");
+    return out;
+  } catch (e) {
+    undo(tx, "ROLLBACK TO logic_sdk", "RELEASE logic_sdk");
+    throw e;
+  }
 }
 
 const exec = (db: Pick<SyncSqlite, "run">, text: string) => db.run(sql.raw(text));
@@ -108,12 +110,19 @@ function undo(db: Pick<SyncSqlite, "run">, ...statements: string[]) {
 /** Refused at startup: either mistake would otherwise show up later, as missing writes or a closed connection. */
 function checkOpen<Db extends SyncSqlite>(open: () => Db, reader: Db) {
   const another = open();
-  if (another.$client === reader.$client)
-    throw new Error('[logic-sdk] drizzleAdapter needs a function that opens a new connection each time: drizzleAdapter(() => drizzle("app.db")).');
+  if (another.$client === reader.$client) {
+    throw new Error(
+      '[logic-sdk] drizzleAdapter needs a function that opens a new connection each time: drizzleAdapter(() => drizzle("app.db")).',
+    );
+  }
+
   const [main] = another.all<{ file: string }>(sql`PRAGMA database_list`);
   another.$client.close();
-  if (!main?.file)
-    throw new Error("[logic-sdk] drizzleAdapter needs SQLite on a disk: an in-memory database is a different one on each connection. Use a temporary file in tests.");
+  if (!main?.file) {
+    throw new Error(
+      "[logic-sdk] drizzleAdapter needs SQLite on a disk: an in-memory database is a different one on each connection. Use a temporary file in tests.",
+    );
+  }
 }
 
 /**
@@ -135,6 +144,7 @@ async function begin<Db extends SyncSqlite>(open: () => Db, restartClock: () => 
       tx?.$client.close();
       if (!isBusy(e) || Date.now() >= deadline) throw e;
     }
+
     await new Promise((resolve) => setTimeout(resolve, 1 + Math.random() * 4));
   }
 }
@@ -149,6 +159,7 @@ function turns() {
   const restartClock = () => {
     startedAt = Date.now();
   };
+
   return async <T>(work: (restartClock: () => void) => Promise<T>): Promise<T> => {
     const arrived = Date.now();
     const ahead = last;
@@ -160,6 +171,7 @@ function turns() {
         // the one ahead may have changed while we waited: the line moved
         if (Date.now() >= giveUpAt()) throw new Error(HELD);
       }
+
       restartClock();
       return await work(restartClock);
     } finally {
@@ -169,7 +181,7 @@ function turns() {
 }
 
 const HELD =
-  "[logic-sdk] Waited 5 seconds for a transaction in this process, and SQLite writes one at a time. Does a mutation await registry.as(scope).run instead of ctx.run, or do slow work that belongs in an action? In tests, is a t.begin() still open?";
+  "[logic-sdk] Waited 5 seconds for a transaction in this process, and SQLite writes one at a time. Does a function forget to pass { db: tx } to a call inside its transaction, or do slow work inside one? In tests, is a t.begin() still open?";
 
 /** Whether `promise` settles by then. The timer is cleared, so a process with nothing else to do can exit. */
 const settlesBy = (promise: Promise<void>, time: number) =>
@@ -183,8 +195,12 @@ const settlesBy = (promise: Promise<void>, time: number) =>
 
 /** SQLITE_BUSY, also when Drizzle wraps it: someone else is writing. Laravel matches the same message. */
 function isBusy(error: unknown): boolean {
-  for (const e of causes(error))
-    if (("code" in e && e.code === "SQLITE_BUSY") || (e instanceof Error && /database is locked/.test(e.message))) return true;
+  for (const e of causes(error)) {
+    if (("code" in e && e.code === "SQLITE_BUSY") || (e instanceof Error && /database is locked/.test(e.message))) {
+      return true;
+    }
+  }
+
   return false;
 }
 
@@ -224,72 +240,97 @@ export const jobsTable = sqliteTable(
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(now),
   },
   (t) => [
-    index("logic_jobs_due").on(t.availableAt).where(sql`${t.status} = 'pending'`),
+    index("logic_jobs_due")
+      .on(t.availableAt)
+      .where(sql`${t.status} = 'pending'`),
     // one waiting row per key: a claimed row (attempts > 0) has started, so a newer one doesn't touch it
-    uniqueIndex("logic_jobs_unique").on(t.uniqueKey).where(sql`status = 'pending' and attempts = 0`),
+    uniqueIndex("logic_jobs_unique")
+      .on(t.uniqueKey)
+      .where(sql`status = 'pending' and attempts = 0`),
     // a key's open rows, for the first of each
-    index("logic_jobs_order").on(t.orderKey).where(sql`status = 'pending'`),
+    index("logic_jobs_order")
+      .on(t.orderKey)
+      .where(sql`status = 'pending'`),
     // `registry.jobs.failed()` pages newest first by (failed_at, id)
-    index("logic_jobs_failed").on(t.failedAt, t.id).where(sql`status = 'failed'`),
+    index("logic_jobs_failed")
+      .on(t.failedAt, t.id)
+      .where(sql`status = 'failed'`),
   ],
 );
 
 /** The cron runs already ticked, so a minute ticked twice runs once. Re-export it next to `jobsTable` when you have crons. */
-export const cronRunsTable = sqliteTable("logic_cron_runs", {
-  /** The cron job's id, `<cron id>@<minute>`. */
-  id: text("id").primaryKey(),
-  ranAt: integer("ran_at", { mode: "timestamp_ms" }).notNull().default(now),
-}, (t) => [index("logic_cron_runs_ran_at").on(t.ranAt)]);
+export const cronRunsTable = sqliteTable(
+  "logic_cron_runs",
+  {
+    /** The cron job's id, `<cron id>@<minute>`. */
+    id: text("id").primaryKey(),
+    ranAt: integer("ran_at", { mode: "timestamp_ms" }).notNull().default(now),
+  },
+  (t) => [index("logic_cron_runs_ran_at").on(t.ranAt)],
+);
 
 const workflowTime = (name: string) => integer(name, { mode: "timestamp_ms" });
 const workflowJson = (name: string) => text(name, { mode: "json" });
 
-export const workflowRunsTable = sqliteTable("logic_workflow_runs", {
-  workflow: text("workflow").notNull(),
-  runId: text("run_id").notNull(),
-  status: text("status").$type<WorkflowRunStatus>().notNull(),
-  input: workflowJson("input").$type<unknown>(),
-  output: workflowJson("output").$type<unknown>(),
-  error: workflowJson("error").$type<WorkflowFailure>(),
-  scope: workflowJson("scope").$type<object>().notNull(),
-  depth: integer("depth").notNull(),
-  waitingFor: text("waiting_for"),
-  waitStep: text("wait_step"),
-  deadline: workflowTime("deadline"),
-  availableAt: workflowTime("available_at"),
-  receipt: text("receipt"),
-  claimedAt: workflowTime("claimed_at"),
-  createdAt: workflowTime("created_at").notNull(),
-  finishedAt: workflowTime("finished_at"),
-}, (t) => [
-  primaryKey({ columns: [t.workflow, t.runId] }),
-  index("logic_workflow_runs_due").on(t.availableAt, t.createdAt, t.workflow, t.runId)
-    .where(sql`status IN ('waiting', 'running') AND available_at IS NOT NULL`),
-]);
+export const workflowRunsTable = sqliteTable(
+  "logic_workflow_runs",
+  {
+    workflow: text("workflow").notNull(),
+    runId: text("run_id").notNull(),
+    status: text("status").$type<WorkflowRunStatus>().notNull(),
+    input: workflowJson("input").$type<unknown>(),
+    output: workflowJson("output").$type<unknown>(),
+    error: workflowJson("error").$type<WorkflowFailure>(),
+    scope: workflowJson("scope").$type<object>().notNull(),
+    depth: integer("depth").notNull(),
+    waitingFor: text("waiting_for"),
+    waitStep: text("wait_step"),
+    deadline: workflowTime("deadline"),
+    availableAt: workflowTime("available_at"),
+    receipt: text("receipt"),
+    claimedAt: workflowTime("claimed_at"),
+    createdAt: workflowTime("created_at").notNull(),
+    finishedAt: workflowTime("finished_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workflow, t.runId] }),
+    index("logic_workflow_runs_due")
+      .on(t.availableAt, t.createdAt, t.workflow, t.runId)
+      .where(sql`status IN ('waiting', 'running') AND available_at IS NOT NULL`),
+  ],
+);
 
-export const workflowStepsTable = sqliteTable("logic_workflow_steps", {
-  workflow: text("workflow").notNull(),
-  runId: text("run_id").notNull(),
-  step: text("step").notNull(),
-  kind: text("kind").$type<StepKind>().notNull(),
-  fn: text("fn"),
-  wait: text("wait"),
-  inputHash: text("input_hash"),
-  status: text("status").$type<StepStatus>().notNull(),
-  attempts: integer("attempts").notNull(),
-  maxAttempts: integer("max_attempts").notNull(),
-  result: workflowJson("result").$type<unknown>(),
-  error: workflowJson("error").$type<unknown>(),
-  stepId: text("step_id"),
-  reservationReceipt: text("reservation_receipt"),
-  createdAt: workflowTime("created_at").notNull(),
-  finishedAt: workflowTime("finished_at"),
-}, (t) => [primaryKey({ columns: [t.workflow, t.runId, t.step] })]);
+export const workflowStepsTable = sqliteTable(
+  "logic_workflow_steps",
+  {
+    workflow: text("workflow").notNull(),
+    runId: text("run_id").notNull(),
+    step: text("step").notNull(),
+    kind: text("kind").$type<StepKind>().notNull(),
+    fn: text("fn"),
+    wait: text("wait"),
+    inputHash: text("input_hash"),
+    status: text("status").$type<StepStatus>().notNull(),
+    attempts: integer("attempts").notNull(),
+    maxAttempts: integer("max_attempts").notNull(),
+    result: workflowJson("result").$type<unknown>(),
+    error: workflowJson("error").$type<unknown>(),
+    stepId: text("step_id"),
+    reservationReceipt: text("reservation_receipt"),
+    createdAt: workflowTime("created_at").notNull(),
+    finishedAt: workflowTime("finished_at"),
+  },
+  (t) => [primaryKey({ columns: [t.workflow, t.runId, t.step] })],
+);
 
-export const workflowInboxTable = sqliteTable("logic_workflow_inbox", {
-  workflow: text("workflow").notNull(),
-  runId: text("run_id").notNull(),
-  seq: integer("seq").notNull(),
-  wait: text("wait").notNull(),
-  value: workflowJson("value").$type<object>().notNull(),
-}, (t) => [primaryKey({ columns: [t.workflow, t.runId, t.seq] })]);
+export const workflowInboxTable = sqliteTable(
+  "logic_workflow_inbox",
+  {
+    workflow: text("workflow").notNull(),
+    runId: text("run_id").notNull(),
+    seq: integer("seq").notNull(),
+    wait: text("wait").notNull(),
+    value: workflowJson("value").$type<object>().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.workflow, t.runId, t.seq] })],
+);

@@ -1,5 +1,6 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+
 import { workersDatabaseUrl } from "./test/worker/setup.ts";
 
 export default defineConfig({

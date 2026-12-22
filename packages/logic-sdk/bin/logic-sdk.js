@@ -11,4 +11,5 @@ try {
   console.error(`The logic-sdk CLI isn't installed in this project. Add it with:\n\n  npm i -D ${CLI}\n`);
   process.exit(1);
 }
+
 await cli.main(process.argv.slice(2));

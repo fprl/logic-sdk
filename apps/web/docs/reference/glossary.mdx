@@ -8,12 +8,6 @@ Each term has one meaning in this manual. Link to a term with `/docs/reference/g
 ## A
 
 <dl className="glossary">
-  <dt id="action">Action</dt>
-  <dd>
-
-A function with access to services that can run any function.
-
-  </dd>
   <dt id="adapter">Adapter</dt>
   <dd>
 
@@ -29,7 +23,7 @@ The class for an expected failure, with a kind, code, message, and optional deta
   <dt id="attempt">Attempt</dt>
   <dd>
 
-One try to run a job.
+One try to run a job or a workflow step.
 
   </dd>
   <dt id="authorization">Authorization</dt>
@@ -93,7 +87,7 @@ The object a handler receives first.
   <dt id="database">Database</dt>
   <dd>
 
-The store that queries read and mutations change.
+The store that functions read and change.
 
   </dd>
   <dt id="definer">Definer</dt>
@@ -105,7 +99,7 @@ An API that creates a definition.
   <dt id="definition">Definition</dt>
   <dd>
 
-A function, event, listener, cron, or error object.
+A function, event, listener, cron, workflow, or error object.
 
   </dd>
   <dt id="delivery">Delivery</dt>
@@ -128,7 +122,7 @@ Optional data an `AppError` carries.
   <dt id="emit">Emit</dt>
   <dd>
 
-Put an event in a transaction for delivery after commit.
+Queue the jobs for an event. A jobs table stores its jobs through the database you pass.
 
   </dd>
   <dt id="error">Error</dt>
@@ -140,7 +134,7 @@ An expected failure represented by an `AppError` with a kind and a code.
   <dt id="event">Event</dt>
   <dd>
 
-A record that a mutation emits for listeners.
+A record that a function emits for listeners.
 
   </dd>
   <dt id="exception">Exception</dt>
@@ -163,7 +157,7 @@ A setting that controls whether a feature is available.
   <dt id="function">Function</dt>
   <dd>
 
-A definition made with `query`, `mutation`, or `action`.
+A definition made with `fn`. Its handler owns its transactions.
 
   </dd>
 </dl>
@@ -226,7 +220,7 @@ A registered function outside the public API.
   <dt id="job">Job</dt>
   <dd>
 
-One listener delivery, scheduled call, or cron run.
+One listener delivery, scheduled call, cron run, or workflow wake.
 
   </dd>
   <dt id="journal">Journal</dt>
@@ -260,7 +254,7 @@ A time limit on a runner's claim to a job.
   <dt id="listener">Listener</dt>
   <dd>
 
-A definition that reacts to an event after commit.
+A definition that reacts to an event when its delivery runs.
 
   </dd>
 </dl>
@@ -278,12 +272,6 @@ App-defined data about a definition.
   <dd>
 
 Definitions that share a key in the registry.
-
-  </dd>
-  <dt id="mutation">Mutation</dt>
-  <dd>
-
-A function that writes in a transaction.
 
   </dd>
 </dl>
@@ -305,7 +293,7 @@ A call started through `ctx.run`.
   <dt id="outbox">Outbox</dt>
   <dd>
 
-An adapter that stores jobs in a transaction and signals a queue after commit.
+An adapter that stores jobs through the supplied database and signals a queue when a call delivers them.
 
   </dd>
   <dt id="output">Output</dt>
@@ -354,12 +342,6 @@ Make a function available through a route, procedure, or tool.
 ## Q
 
 <dl className="glossary">
-  <dt id="query">Query</dt>
-  <dd>
-
-A function that reads data and can run other queries.
-
-  </dd>
   <dt id="queue">Queue</dt>
   <dd>
 
@@ -380,13 +362,13 @@ A check on what the caller may do with a record.
   <dt id="registry">Registry</dt>
   <dd>
 
-The object that collects definitions, makes callers, and manages jobs.
+The object that collects definitions, makes callers, and manages jobs and workflow runs.
 
   </dd>
   <dt id="resume">Resume</dt>
   <dd>
 
-Use `ctx.resume` in a mutation to submit a value to a named wait. `"resumed"` means the transaction answered the open wait, even if no worker is running.
+Use `ctx.resume` to submit a value to a named wait. `"resumed"` means the transaction answered the open wait, even if no worker is running.
 
   </dd>
   <dt id="roll-back">Roll back</dt>
@@ -421,7 +403,7 @@ App-defined data for who runs a call and where.
   <dt id="services">Services</dt>
   <dd>
 
-Dependencies for side effects in actions, listeners, and crons.
+Dependencies for side effects in functions, listeners, and crons.
 
   </dd>
   <dt id="side-effect">Side effect</dt>
@@ -433,13 +415,13 @@ An operation outside the transaction, such as sending email.
   <dt id="start">Start</dt>
   <dd>
 
-Use `ctx.start` in a mutation to create a workflow run. Starting the same workflow with the same `runId` and raw input returns `existing: true`.
+Use `ctx.start` to create a workflow run. Starting the same workflow with the same `runId` and raw input returns `existing: true`.
 
   </dd>
   <dt id="step">Step</dt>
   <dd>
 
-A call to `ctx.run`, `ctx.sleep`, or `ctx.wait` in a workflow handler. The journal records its outcome for replay.
+A call to `ctx.step`, `ctx.sleep`, or `ctx.wait` in a workflow handler. The journal records its outcome for replay.
 
   </dd>
   <dt id="system-scope">System scope</dt>
@@ -456,7 +438,7 @@ An app-defined scope for work on the app's behalf.
   <dt id="transaction">Transaction</dt>
   <dd>
 
-A group of database operations that commit or roll back together.
+A group of database operations that commit or roll back together. Open a transaction with the database API.
 
   </dd>
 </dl>

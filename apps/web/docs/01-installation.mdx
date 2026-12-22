@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Add Logic SDK and choose a database adapter for mutations.
+description: Add Logic SDK and choose a database adapter.
 ---
 
 Logic SDK is a TypeScript package for Node 24 or newer, Bun, and Cloudflare Workers.
@@ -20,7 +20,7 @@ Your `package.json` lists `logic-sdk` and `zod`.
 
 ## 2. Choose a database adapter
 
-Mutations need an adapter with interactive transactions. D1 and HTTP-only drivers cannot hold a transaction open.
+Use a database adapter if your functions need a database. Functions that write need interactive transactions. D1 and HTTP-only drivers cannot hold a transaction open.
 
 - **Drizzle.** Use `logic-sdk/drizzle/pg` for Postgres or `logic-sdk/drizzle/sqlite` for SQLite on disk.
 - **Other ORMs.** See [Adapters](/docs/reference/adapters).

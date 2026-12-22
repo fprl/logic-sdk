@@ -30,7 +30,7 @@ function makeRegistry(env: Env, ctx: ExecutionContext) {
 }
 ```
 
-Bind `HYPERDRIVE`. The outbox stores jobs in the mutation's transaction and signals after commit.
+Bind `HYPERDRIVE`. Pass `{ db: tx }` when you emit or schedule inside a transaction. The outbox stores jobs in that transaction and signals after commit.
 
 </Step>
 <Step title="Connect both host functions">
@@ -73,7 +73,7 @@ In `app.fetch`, build the registry per request with `makeRegistry(env, ctx)` too
 - **Trigger.** Use a minute trigger for sweeps and crons. Cloudflare schedules use UTC. Use weekday names in separate platform triggers and matching crons.
 - **Bindings.** For named queues, pass a binding map including `default`. Attach a consumer to each queue.
 
-Run a mutation that queues a job. Check that the consumer runs it or an eligible sweep recovers it.
+Run a function that queues a job. Check that the consumer runs it or an eligible sweep recovers it.
 
 </Step>
 </Steps>

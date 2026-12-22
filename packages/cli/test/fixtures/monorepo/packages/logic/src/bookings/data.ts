@@ -1,4 +1,4 @@
-import { mutation } from "../init";
+import { fn } from "../init";
 
 /** Record a payment */
-export const record = mutation({ handler: async () => 1 });
+export const record = fn({ handler: async () => 1 });

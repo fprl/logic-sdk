@@ -1,12 +1,12 @@
 import { z } from "zod";
-import { member, mutation } from "../init";
+import { member, fn } from "../init";
 import * as stock from "../stock";
 import { canRefund, findOrder, loadForCancel } from "./data";
 
 const Order = z.object({ id: z.string(), status: z.string() });
 
 /** Cancel an order */
-export const cancel = mutation({
+export const cancel = fn({
   input: z.object({ id: z.string() }),
   output: Order,
   authorize: member,
@@ -19,7 +19,7 @@ export const cancel = mutation({
 });
 
 /** Refund an order */
-export const refund = mutation({
+export const refund = fn({
   input: z.object({ id: z.string() }),
   authorize: (s) => s.accountId !== "",
   async handler(ctx, { id }) {

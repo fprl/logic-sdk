@@ -1,4 +1,5 @@
 import { run } from "@stricli/core";
+
 import { app } from "./app.ts";
 
 /** Runs the CLI. The `logic-sdk` command (in the logic-sdk package) calls this. */

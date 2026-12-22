@@ -1,6 +1,7 @@
-import assert from "node:assert";
 import { createTestRegistry } from "logic-sdk/testing";
+import assert from "node:assert";
 import { afterEach, beforeEach, expect, test } from "vitest";
+
 import * as orders from "../src/logic/orders";
 import { ana, memoryMailer, shop } from "./setup";
 
@@ -9,6 +10,7 @@ const t = createTestRegistry(shop, {
   config: { orders: { maxItems: 2 } },
   services: { mailer: memoryMailer() },
 });
+
 beforeEach(() => t.begin());
 afterEach(() => t.rollback());
 

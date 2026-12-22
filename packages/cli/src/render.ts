@@ -1,6 +1,7 @@
 // Terminal output with no dependencies: colors from node:util (they turn off by themselves when piped or
 // with NO_COLOR), and a few layout helpers.
 import { styleText } from "node:util";
+
 import type { Loc } from "./analyze.ts";
 import type { JsonSchema } from "./project.ts";
 
@@ -11,7 +12,15 @@ export const paint = (format: Format, text: string, stream: NodeJS.WriteStream =
 export const dim = (text: string) => paint("dim", text);
 export const bold = (text: string) => paint("bold", text);
 
-const KIND_COLOR = { query: "blue", mutation: "magenta", action: "yellow", listener: "cyan", cron: "green", workflow: "blue", event: "dim", error: "red" } as const;
+const KIND_COLOR = {
+  fn: "blue",
+  listener: "cyan",
+  cron: "green",
+  workflow: "blue",
+  event: "dim",
+  error: "red",
+} as const;
+
 export const kind = (k: keyof typeof KIND_COLOR) => paint(KIND_COLOR[k], k);
 
 // eslint-disable-next-line no-control-regex
@@ -28,6 +37,7 @@ export function table(headers: string[], rows: string[][]): string {
     const room = columns - used;
     return visible(cell) > room && room > 10 ? cell.slice(0, room - 1) + "…" : cell;
   };
+
   const line = (cells: string[]) => cells.map(fit).join("   ").trimEnd();
   return [dim(line(headers)), ...rows.map(line)].join("\n");
 }
@@ -48,6 +58,7 @@ export function shape(schema: JsonSchema | null, depth = 0): string {
       const props = Object.entries(schema.properties ?? {}).map(
         ([k, v]) => `${k}${required.has(k) ? "" : "?"}: ${shape(v as JsonSchema, depth + 1)}`,
       );
+
       return props.length ? `{ ${props.join(", ")} }` : "{}";
     }
     case "array":

@@ -1,11 +1,11 @@
 import { z } from "zod";
-import { error, mutation } from "../logic";
+import { error, fn } from "../logic";
 import { orderLink } from "./data";
 
 export const tooManyItems = error();
 
 /** Place an order */
-export const place = mutation({
+export const place = fn({
   input: z.object({ items: z.number() }),
   async handler(ctx, { items }) {
     const { config } = ctx;
@@ -15,7 +15,7 @@ export const place = mutation({
 });
 
 /** Quote in the shop's currency */
-export const quote = mutation({
+export const quote = fn({
   input: z.object({}),
   handler: async ({ config }) => ({ currency: config.orders.currency }),
 });
@@ -24,7 +24,7 @@ export const quote = mutation({
 const render = (settings: unknown) => JSON.stringify(settings);
 
 /** An alias of a section */
-export const aliased = mutation({
+export const aliased = fn({
   input: z.object({}),
   async handler(ctx) {
     const orders = ctx.config.orders;
@@ -34,19 +34,19 @@ export const aliased = mutation({
 });
 
 /** Destructured in the parameters */
-export const destructured = mutation({
+export const destructured = fn({
   input: z.object({}),
   handler: async ({ config: { app: { url } } }) => ({ url }),
 });
 
 /** Methods and length are not keys */
-export const methods = mutation({
+export const methods = fn({
   input: z.object({}),
   handler: async ({ config }) => ({ secure: config.app.url.startsWith("https"), tags: config.orders.tags.length }),
 });
 
 /** Config passed on whole: any key may be read */
-export const whole = mutation({
+export const whole = fn({
   input: z.object({}),
   handler: async (ctx) => render(ctx.config),
 });

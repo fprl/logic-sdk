@@ -1,12 +1,18 @@
-import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
+import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import postgres from "postgres";
 import { afterAll, expect, test, vi } from "vitest";
+
 import worker from "../../src/worker";
 
 // Every job these tests queued has run, none failed: a retry landing after the last test would hit a torn-down runtime.
 afterAll(async () => {
   const sql = postgres(env.HYPERDRIVE.connectionString, { max: 1, fetch_types: false });
-  await vi.waitFor(async () => expect(await sql`select id, status from logic_jobs`).toEqual([]), { timeout: 15_000, interval: 250 });
+  await vi.waitFor(async () => expect(await sql`select id, status from logic_jobs`).toEqual([]), {
+    timeout: 15_000,
+    interval: 250,
+  });
+
   await sql.end();
 }, 20_000);
 
@@ -17,6 +23,7 @@ async function send(path: string, init: { body?: unknown; user?: string } = {}) 
     body: init.body ? JSON.stringify(init.body) : undefined,
     headers: { "content-type": "application/json", ...(init.user ? { "x-user": init.user } : {}) },
   });
+
   const ctx = createExecutionContext();
   const response = await worker.fetch(request, env, ctx);
   await waitOnExecutionContext(ctx);
@@ -47,8 +54,13 @@ test("the receipt goes through the queue: outbox, Cloudflare Queues, the Worker'
 
   // the queue hands it over within a second or two (max_batch_timeout), and the demo mailer logs it
   await vi.waitFor(
-    () => expect(log).toHaveBeenCalledWith("[mail]", expect.objectContaining({ to: "leo", idempotencyKey: expect.stringMatching(/^receipt:/) })),
+    () =>
+      expect(log).toHaveBeenCalledWith(
+        "[mail]",
+        expect.objectContaining({ to: "leo", idempotencyKey: expect.stringMatching(/^receipt:/) }),
+      ),
     { timeout: 15_000, interval: 250 },
   );
+
   log.mockRestore();
 });

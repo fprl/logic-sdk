@@ -1,9 +1,22 @@
-// Jobs in the registry's database, written in the mutation's transaction: run from there (databaseQueue), or kept
+import { defaultBackoff, storedUniqueKey } from "../core/jobs.ts";
+import type {
+  AdapterSetup,
+  FailedJobs,
+  FailedQuery,
+  FailedRow,
+  Job,
+  JobOutcome,
+  JobsAdapter,
+  Runner,
+  StoredJob,
+  SqlDatabase,
+  SweepOptions,
+  SweepResult,
+} from "../core/types.ts";
+// Jobs in the registry's database, written through the caller's db: run from there (databaseQueue), or kept
 // until a queue has them (outbox). The table's statements are SQL, one set per database (postgres.ts, sqlite.ts), and run through
 // the database adapter's `query`, so this file knows no ORM and no driver.
-import { type JobSweepSql, type SweepClaim, type WorkflowsSql } from "../core/workflows.ts";
-import { defaultBackoff, storedUniqueKey } from "../core/jobs.ts";
-import type { AdapterSetup, FailedJobs, FailedQuery, FailedRow, Job, JobOutcome, JobsAdapter, Runner, StoredJob, SqlDatabase, SweepOptions, SweepResult } from "../core/types.ts";
+import type { JobSweepSql, SweepClaim, WorkflowsSql } from "../core/workflows.ts";
 
 /**
  * The table's statements for one database. Parameters are strings and numbers only, so no driver has to guess a type:
@@ -12,8 +25,9 @@ import type { AdapterSetup, FailedJobs, FailedQuery, FailedRow, Job, JobOutcome,
  */
 export interface JobsSql {
   /**
-   * `(pickup, rows)`: rows is JSON `[{ id, job, at, unique, order }]`, `at` in epoch ms or null (due now, a sweep's
-   * after `pickup` milliseconds). A waiting row with the same `unique` is replaced by a call, and kept over a delivery.
+   * `(rows)`: rows is JSON `[{ id, job, at, pickup, unique, order }]`, `at` in epoch ms or null (due now, a sweep's
+   * after that row's `pickup` milliseconds). A waiting row with the same `unique` is replaced by a call, and kept
+   * over a delivery.
    */
   insert: string;
   /** `(ids)`: records cron ticks nobody recorded yet. Returns `id`. */
@@ -33,6 +47,8 @@ export interface JobsSql {
   claimOne: string;
   /** `(receipt, lease, order)`: claims the next row of a key, due or waiting only for its turn. Returns `job` and `attempts`. */
   claimNext: string;
+  /** Whether a claim failed because another row of its key has started. */
+  lostTurn?(error: unknown): boolean;
   /** `(lease, id, receipt)`, on a row this receipt still owns, like the three below. */
   extend: string;
   /** `(delay, error, id, receipt)` */
@@ -100,9 +116,9 @@ export interface OutboxOptions {
 
 export interface DatabaseQueueOptions extends OutboxOptions {
   /**
-   * Who runs a job due now. `"request"` (default): the request that committed it, right after commit (after the
-   * response, with `waitUntil`), unless `work(registry)` runs in this process: then that loop takes it, and the request
-   * answers at once. `"worker"`: workers in other processes run every job, and requests only write rows.
+   * Who runs a job due now. `"request"` (default): the request that queued it, when its call that wasn't
+   * handed a db ends (`waitUntil` lets the response go out first), unless a `work(registry)` loop in this process
+   * takes its queue. `"worker"`: workers run every job, and requests only write rows.
    */
   runIn?: "request" | "worker";
 }
@@ -122,7 +138,7 @@ export interface StoredJobs extends JobsAdapter {
 
 /**
  * The registry's database, taken at `createRegistry` (`sql: true`, so the core refuses one that doesn't run SQL): jobs
- * are rows written in the mutation's transaction, so there's no other database they could go to. Laravel's `database`
+ * are rows written through the caller's db, so there's no other database they could go to. Laravel's `database`
  * driver uses the app's connection too.
  */
 function registryDatabase(name: string) {
@@ -132,11 +148,16 @@ function registryDatabase(name: string) {
     if (!database) throw new Error(`[logic-sdk] ${name} isn't connected: pass it to createRegistry.`);
     return database;
   };
+
   return {
     connect(setup: AdapterSetup) {
       const { sql } = setup;
-      if (database && sql && database.db !== sql.db)
-        throw new Error(`[logic-sdk] ${name} is already connected to another registry's database: call it once per registry.`);
+      if (database && sql && database.db !== sql.db) {
+        throw new Error(
+          `[logic-sdk] ${name} is already connected to another registry's database: call it once per registry.`,
+        );
+      }
+
       database = sql;
       workers = setup.workers;
     },
@@ -151,22 +172,41 @@ function registryDatabase(name: string) {
 }
 
 /** Both: rows in `logic_jobs`, claimed by receipt. Without `via` they run here; with it, the queue carries signals. */
-export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, options: DatabaseQueueOptions, via?: JobsAdapter): StoredJobs {
+export function storedJobs(
+  sql: JobsSql,
+  workflowStatements: WorkflowsSql,
+  options: DatabaseQueueOptions,
+  via?: JobsAdapter,
+): StoredJobs {
   const name = via ? "outbox(queue)" : "databaseQueue()";
   // its jobs would be signalled to a `deliver` that has nothing to do
-  if (via?.enqueue)
-    throw new Error(`[logic-sdk] outbox(queue) got a queue that writes its jobs in your transaction itself (it has \`enqueue\`): use it on its own, without an outbox.`);
+  if (via?.enqueue) {
+    throw new Error(
+      `[logic-sdk] outbox(queue) got a queue that writes its jobs in your transaction itself (it has \`enqueue\`): use it on its own, without an outbox.`,
+    );
+  }
+
   const database = registryDatabase(name);
   const lease = options.lease ?? 300_000;
   const backoff = options.backoff ?? defaultBackoff;
   const inWorker = options.runIn === "worker";
   /**
-   * Whether this request leaves its jobs due now to workers: always with `runIn: "worker"`, and when a loop in this
-   * process takes every one of them. Asked the same way at insert and after commit, so the row is free for it at once.
+   * Whether this request leaves a job to workers: with `runIn: "worker"` or when a loop in this process takes its queue.
+   * Used at insert to choose its pickup grace, and again when delivering.
    */
-  const leaves = (jobs: Job[]) => inWorker || jobs.filter((j) => !j.runAt).every((j) => database.workers().takes(j));
-  /** Outside a mutation: on the database itself. */
+  const leaves = (job: Job) => inWorker || database.workers().takes(job);
+  /** For running jobs, on the registry's database. */
   const { query } = database;
+
+  /** A claim that lost its key's turn took nothing. Catch outside the claim's transaction. */
+  async function claiming<T>(work: () => Promise<T>): Promise<T | undefined> {
+    try {
+      return await work();
+    } catch (error) {
+      if (sql.lostTurn?.(error)) return;
+      throw error;
+    }
+  }
 
   const failedRows = rowsOfFailed(sql, query);
 
@@ -178,15 +218,13 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
   function keepExtending(job: Job, claim: Claim, runner: Runner): () => Promise<unknown> {
     const until = Date.now() + MAX_EXTEND;
     let extending: Promise<unknown> = Promise.resolve();
-    const timer = setInterval(
-      () => {
-        if (Date.now() >= until) return clearInterval(timer);
-        extending = extending
-          .then(() => query(sql.extend, [lease, job.id, claim.receipt]))
-          .catch((e) => runner.report(e, job, claim.attempt));
-      },
-      lease / 3,
-    );
+    const timer = setInterval(() => {
+      if (Date.now() >= until) return clearInterval(timer);
+      extending = extending
+        .then(() => query(sql.extend, [lease, job.id, claim.receipt]))
+        .catch((e) => runner.report(e, job, claim.attempt));
+    }, lease / 3);
+
     return () => {
       clearInterval(timer);
       return extending;
@@ -215,6 +253,7 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
       if (via) await signal([{ ...job, runAt: new Date(Date.now() + delay).toISOString() }], runner);
       return "retrying";
     }
+
     if (outcome !== "failed") await query(sql.remove, [job.id, claim.receipt]);
     return outcome;
   }
@@ -228,7 +267,7 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
     const until = Date.now() + DRAIN;
     for (;;) {
       const receipt = crypto.randomUUID();
-      const [row] = await query(sql.claimNext, [receipt, lease, key]);
+      const row = (await claiming(() => query(sql.claimNext, [receipt, lease, key])))?.[0];
       if (!row) return;
       const job = JSON.parse(String(row.job)) as StoredJob;
       await run(job, { receipt, attempt: Number(row.attempts) }, runner);
@@ -245,6 +284,7 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
       await runner.run(job);
       return;
     }
+
     const key = keyOf(job);
     if (key) return runKey(key, runner);
     const receipt = crypto.randomUUID();
@@ -265,8 +305,11 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
     const signals: Job[] = [];
     for (const job of jobs) {
       if (!job.runAt) signals.push(job);
-      else if (canHold(Date.parse(job.runAt))) signals.push({ ...job, runAt: new Date(Date.parse(job.runAt) + SLACK).toISOString() });
+      else if (canHold(Date.parse(job.runAt))) {
+        signals.push({ ...job, runAt: new Date(Date.parse(job.runAt) + SLACK).toISOString() });
+      }
     }
+
     if (!signals.length) return;
     const consumer: Runner = {
       ...runner,
@@ -275,6 +318,7 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
         return "done";
       },
     };
+
     try {
       await via!.deliver(signals, consumer);
     } catch (e) {
@@ -290,11 +334,11 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
     return new Set(first.map((row) => row.id));
   }
 
-  /** The first claim of a job just committed, by the request that queued it, unless a sweep took it meanwhile. */
+  /** The request that queued the job claims it, if its row remains and is eligible. */
   async function claimNew(job: Job): Promise<Claim | undefined> {
     const claim = { receipt: crypto.randomUUID(), attempt: 1 };
-    const rows = await query(sql.claimNew, [claim.receipt, lease, job.id]);
-    return rows.length ? claim : undefined;
+    const rows = await claiming(() => query(sql.claimNew, [claim.receipt, lease, job.id]));
+    return rows?.length ? claim : undefined;
   }
 
   return {
@@ -305,26 +349,43 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
     replaces: true, // a waiting row is replaced in place; behind an outbox too, since every job stays a row
     orders: true, // a key's jobs run from the table, in order; behind an outbox the queue only signals
     queues: true, // a row's queue is in its job: a sweep takes the ones it's asked for, in that order
-    /** Takes the registry's database: it writes in the mutation's transaction. */
+    /** Takes the registry's database: it writes through the caller's db. */
     sql: true,
     connect: database.connect,
     /**
-     * Inside the mutation's transaction: one unclaimed row per job. Due now: a sweep leaves it `PICKUP` milliseconds to this
-     * request, or none when the request runs nothing (workers take it, or a signal, which the sweep's grace covers). Delayed:
+     * Through the caller's db: one unclaimed row per job. Due now: a sweep leaves it `PICKUP` milliseconds to this
+     * request, or none if left to a worker or a signal (the sweep's grace covers signals). Delayed:
      * available from `runAt`. A cron's minute runs once: only ticks nobody recorded yet.
      */
     async enqueue(tx, jobs) {
-      const firstTicks = await recordTicks(tx, jobs.filter((j) => j.kind === "cron"));
+      const firstTicks = await recordTicks(
+        tx,
+        jobs.filter((j) => j.kind === "cron"),
+      );
+
       const kept = jobs.filter((j) => j.kind !== "workflow" && (j.kind !== "cron" || firstTicks.has(j.id)));
-      const rows = (await Promise.all(kept.map(async (j) => ({ id: j.id, job: j, at: j.runAt ? Date.parse(j.runAt) : null, unique: (await storedUniqueKey(j)) ?? null, order: (j.kind === "delivery" && j.key) || null }))))
-        // in key order, so two transactions with the same unique keys lock them in the same order and can't deadlock
+      const rows = (
+        await Promise.all(
+          kept.map(async (j) => ({
+            id: j.id,
+            job: j,
+            at: j.runAt ? Date.parse(j.runAt) : null,
+            pickup: via || leaves(j) ? 0 : PICKUP,
+            unique: (await storedUniqueKey(j)) ?? null,
+            order: (j.kind === "delivery" && j.key) || null,
+          })),
+        )
+      )
+        // in key order, so one batch locks its unique keys in the same order in every transaction
         .sort((a, b) => byText(a.unique ?? "", b.unique ?? ""));
-      if (rows.length) await database.get().query(tx, sql.insert, [via || leaves(jobs) ? 0 : PICKUP, JSON.stringify(rows)]);
+
+      if (rows.length) await database.get().query(tx, sql.insert, [JSON.stringify(rows)]);
     },
     /**
-     * After commit, in this request. Behind an outbox: one signal per job, and one per key. Left to workers: wake this
-     * process's, if any (others poll). Otherwise each job due now is claimed just before it runs, so a slow or dead one
-     * doesn't spend the others' attempt; what isn't claimed yet when the process dies is a sweep's, as a first try.
+     * At delivery, in this request. Behind an outbox: one signal per job, and one per key. For jobs due now left to
+     * workers, wake this process's workers (others poll). Each remaining job due now is claimed just before it runs, so
+     * a slow or dead one doesn't spend the others' attempt; what isn't claimed yet when the process dies is a sweep's,
+     * as a first try.
      */
     async deliver(jobs, runner) {
       if (via) {
@@ -336,18 +397,20 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
           keys.add(key);
           return true;
         });
+
         return signal(firsts, runner);
       }
+
       const due = jobs.filter((j) => !j.runAt);
-      if (leaves(jobs)) {
-        if (due.length) database.workers().wake(due.length);
-        return;
-      }
-      for (const job of due) {
+      const here = due.filter((job) => !leaves(job));
+      const count = due.length - here.length;
+      if (count) database.workers().wake(count);
+      for (const job of here) {
         if (job.kind === "workflow") {
           await runner.run(job);
           continue;
         }
+
         try {
           const claim = await claimNew(job);
           if (!claim) continue;
@@ -367,23 +430,35 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
       const result: SweepResult = { done: 0, failed: 0, discarded: 0, retrying: 0 };
       const grace = via ? PICKUP : 0;
       const shared = runner.workflowSweep;
-      const select = shared && (!queues?.length || queues.includes("default"))
-        ? () => shared.claimNext({ statements: sql.sharedSweep, lease, grace }, queues)
-        : async (): Promise<SweepClaim | null> => {
-          const receipt = crypto.randomUUID();
-          for (const queue of queues?.length ? queues : [""]) {
-            const [row] = await query(sql.claimDue, [receipt, lease, grace, queue]);
-            if (row) return { kind: "job", job: JSON.parse(String(row.job)) as StoredJob, receipt, attempt: Number(row.attempts) };
-          }
-          return null;
-        };
+      const select =
+        shared && (!queues?.length || queues.includes("default"))
+          ? () => shared.claimNext({ statements: sql.sharedSweep, lease, grace }, queues)
+          : async (): Promise<SweepClaim | null> => {
+              const receipt = crypto.randomUUID();
+              for (const queue of queues?.length ? queues : [""]) {
+                const [row] = await query(sql.claimDue, [receipt, lease, grace, queue]);
+                if (row) {
+                  return {
+                    kind: "job",
+                    job: JSON.parse(String(row.job)) as StoredJob,
+                    receipt,
+                    attempt: Number(row.attempts),
+                  };
+                }
+              }
+
+              return null;
+            };
+
       for (let slot = 0; slot < limit; slot++) {
-        const selected = await select();
-        if (!selected) break;
+        const selected = await claiming(select);
+        if (selected === undefined) continue; // lost the key's turn: look for work in the next slot
+        if (selected === null) break;
         if (selected.kind === "workflow") {
           result[await shared!.run(selected.claim)]++;
           continue;
         }
+
         const { job, receipt, attempt } = selected;
         try {
           result[await run(job, { receipt, attempt }, runner)]++;
@@ -391,6 +466,7 @@ export function storedJobs(sql: JobsSql, workflowStatements: WorkflowsSql, optio
           runner.report(error, job, attempt); // its lease brings it back
         }
       }
+
       return result;
     },
     /** Failed rows only: a pending one belongs to its runner or a sweep, and resetting it could run it twice at once. */
@@ -412,9 +488,13 @@ type Query = (text: string, params: unknown[]) => Promise<Record<string, unknown
 async function listFailed(sql: JobsSql, query: Query, { source, scope, limit, cursor }: FailedQuery) {
   const [at, after] = cursor === undefined ? ["", ""] : cursorOf(cursor);
   const matches = scope?.map(({ path, value }) => {
-    if (path.some((key) => !key || key.includes('"'))) throw new Error(`[logic-sdk] jobs.failed({ scope }) can't match the field ${JSON.stringify(path.join("."))}.`);
+    if (path.some((key) => !key || key.includes('"'))) {
+      throw new Error(`[logic-sdk] jobs.failed({ scope }) can't match the field ${JSON.stringify(path.join("."))}.`);
+    }
+
     return { path, jsonPath: `$${path.map((key) => `."${key}"`).join("")}`, value };
   });
+
   const found = await query(sql.failed, [source ?? "", matches ? JSON.stringify(matches) : "", at, after, limit + 1]);
   const page = found.slice(0, limit);
   const last = page.at(-1);
@@ -423,7 +503,9 @@ async function listFailed(sql: JobsSql, query: Query, { source, scope, limit, cu
       id: String(row.id),
       job: JSON.parse(String(row.job)) as StoredJob, // JSON text, on every driver
       error: String(row.last_error ?? ""),
-      failedAt: new Date(/^\d+$/.test(String(row.failed_at)) ? Number(row.failed_at) : Date.parse(String(row.failed_at))).toISOString(), // SQLite: ms; Postgres: ISO text
+      failedAt: new Date(
+        /^\d+$/.test(String(row.failed_at)) ? Number(row.failed_at) : Date.parse(String(row.failed_at)),
+      ).toISOString(), // SQLite: ms; Postgres: ISO text
     })),
     cursor: found.length > limit && last ? JSON.stringify([String(last.failed_at), String(last.id)]) : null,
   };
@@ -456,7 +538,7 @@ function rowsOfFailed(sql: JobsSql, query: Query) {
     failed: (q: FailedQuery) => listFailed(sql, query, q),
     async take(id: string): Promise<StoredJob | undefined> {
       const [row] = await query(sql.take, [id]);
-      return row ? JSON.parse(String(row.job)) as StoredJob : undefined;
+      return row ? (JSON.parse(String(row.job)) as StoredJob) : undefined;
     },
     async forget(id: string) {
       return (await query(sql.forget, [id])).length > 0;
@@ -472,11 +554,21 @@ function cursorOf(cursor: string): [string, string] {
   } catch {
     parsed = undefined;
   }
-  if (!Array.isArray(parsed) || parsed.length !== 2 || !parsed.every((part) => typeof part === "string" && part))
-    throw new Error(`[logic-sdk] jobs.failed({ cursor }) takes the cursor of the page before (got ${JSON.stringify(cursor)}).`);
+
+  if (!Array.isArray(parsed) || parsed.length !== 2 || !parsed.every((part) => typeof part === "string" && part)) {
+    throw new Error(
+      `[logic-sdk] jobs.failed({ cursor }) takes the cursor of the page before (got ${JSON.stringify(cursor)}).`,
+    );
+  }
+
   return parsed as [string, string];
 }
 
 /** Not `localeCompare`: processes with another locale would lock in another order. */
-const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const byText = (a: string, b: string) => {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+};
+
 const describe = (e: unknown) => (e instanceof Error ? (e.stack ?? e.message) : String(e)); // a stack starts with the message

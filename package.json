@@ -1,17 +1,17 @@
 {
   "name": "logic-sdk-monorepo",
   "private": true,
-  "type": "module",
   "workspaces": [
     "apps/*",
     "packages/*",
     "examples/*"
   ],
-  "packageManager": "bun@1.4.4",
+  "type": "module",
   "scripts": {
     "build": "bun run --filter logic-sdk build && bun run --filter @logic-sdk/cli build",
     "typecheck": "bun run --filter '*' typecheck",
-    "lint": "oxlint --deny-warnings",
+    "format": "oxfmt",
+    "lint": "oxfmt --check && oxlint --type-aware --deny-warnings",
     "test": "bun run build && bun run typecheck && bun run lint && bun run check:package && bun run --filter '*' test && bun run --filter web build && cd apps/web && bun x --no-install blume validate --strict && bun run lint:prose && bun run check:cli-output",
     "check:package": "cd packages/logic-sdk && publint --strict && attw --pack --profile esm-only && cd ../cli && publint --strict",
     "changeset": "changeset",
@@ -20,13 +20,17 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
     "@changesets/cli": "^3.0.3",
+    "@stylistic/eslint-plugin": "^6.1.0",
     "@types/bun": "^1.4.4",
     "@types/node": "^26.6.6",
+    "oxfmt": "^0.84.0",
     "oxlint": "^1.94.0",
+    "oxlint-tsgolint": "^7.1.2000",
     "publint": "^0.3.25",
     "typescript": "^7.0.2"
   },
   "engines": {
     "node": ">=26"
-  }
+  },
+  "packageManager": "bun@1.4.4"
 }

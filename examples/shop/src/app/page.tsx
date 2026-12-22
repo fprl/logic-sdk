@@ -1,8 +1,8 @@
 import * as catalog from "../logic/catalog";
 import * as orders from "../logic/orders";
+import { caller } from "../shop/next";
 import { buy, cancel } from "./actions";
 import { Assistant } from "./assistant";
-import { caller } from "../shop/next";
 
 export const dynamic = "force-dynamic";
 
@@ -43,7 +43,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ e
             <span>
               {o.items.map((i) => `${i.quantity}× ${i.name}`).join(", ")} · {euros(o.total)} · {o.status}
             </span>
-            {/* The same canCancel rule the mutation checks */}
+            {/* The same canCancel rule the cancel function checks */}
             {o.can.cancel && (
               <form action={cancel}>
                 <input type="hidden" name="orderId" value={o.id} />

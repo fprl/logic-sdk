@@ -1,8 +1,16 @@
+import { causes } from "../core/errors.ts";
+import type { FailedJobs, JobsAdapter } from "../core/types.ts";
 // The jobs table on Postgres, in SQL. With Drizzle, import from `logic-sdk/drizzle/pg` instead: the same two
 // functions, plus the table for your schema.
 import type { WorkflowsSql } from "../core/workflows.ts";
-import { failedStore, storedJobs, type DatabaseQueueOptions, type JobsSql, type OutboxOptions, type StoredJobs } from "./stored-jobs.ts";
-import type { FailedJobs, JobsAdapter } from "../core/types.ts";
+import {
+  failedStore,
+  storedJobs,
+  type DatabaseQueueOptions,
+  type JobsSql,
+  type OutboxOptions,
+  type StoredJobs,
+} from "./stored-jobs.ts";
 
 /** The tables behind `databaseQueue` and `outbox`, for your migrations. Drizzle users re-export `jobsTable` instead. */
 export const jobsSchema = `
@@ -24,6 +32,7 @@ CREATE TABLE IF NOT EXISTS logic_jobs (
 CREATE INDEX IF NOT EXISTS logic_jobs_due ON logic_jobs (available_at) WHERE status = 'pending';
 CREATE UNIQUE INDEX IF NOT EXISTS logic_jobs_unique ON logic_jobs (unique_key) WHERE status = 'pending' and attempts = 0;
 CREATE INDEX IF NOT EXISTS logic_jobs_order ON logic_jobs (order_key, seq) WHERE status = 'pending';
+CREATE UNIQUE INDEX IF NOT EXISTS logic_jobs_order_started ON logic_jobs (order_key) WHERE status = 'pending' AND attempts > 0;
 CREATE INDEX IF NOT EXISTS logic_jobs_failed ON logic_jobs (failed_at, id) WHERE status = 'failed';
 CREATE TABLE IF NOT EXISTS logic_cron_runs (
   id text PRIMARY KEY,
@@ -38,6 +47,7 @@ const interval = (n: number) => `($${n}::float8 * interval '1 millisecond')`;
 /**
  * A row may run when it has started already (one per key: a retry backing off), or when no other open row of its key
  * started or came before it (`seq`, the insert order). A failed row put back by `retry(id)` waits behind one that started.
+ * The unique index keeps one started row per key when claims overlap.
  */
 const firstOfKey = `(order_key IS NULL OR attempts > 0 OR NOT EXISTS (
   SELECT 1 FROM logic_jobs o WHERE o.order_key = logic_jobs.order_key AND o.status = 'pending' AND o.id <> logic_jobs.id AND (o.seq < logic_jobs.seq OR o.attempts > 0)))`;
@@ -100,15 +110,16 @@ const utc = (expression: string) => `to_char((${expression}) AT TIME ZONE 'UTC',
 const runColumns = `workflow, run_id, status, input::text, output::text, error::text, scope::text, depth,
   waiting_for, wait_step, ${utc("deadline")} AS deadline, ${utc("available_at")} AS available_at, receipt,
   ${utc("created_at")} AS created_at, ${utc("finished_at")} AS finished_at`;
+
 const stepColumns = `step, kind, fn, wait, input_hash, status, attempts, max_attempts, result::text, error::text, step_id, reservation_receipt`;
 const clearWait = "waiting_for = NULL, wait_step = NULL, deadline = NULL";
 const releaseWorkflow = "receipt = NULL, claimed_at = NULL";
 const parkWorkflow = `UPDATE logic_workflow_runs SET status = 'waiting', available_at = $1::timestamptz, ${releaseWorkflow} WHERE ${ownedWorkflow(2)} AND $1::timestamptz IS NOT NULL RETURNING run_id`;
-const cancelWorkflow = `status = 'cancelled', output = NULL, error = NULL, available_at = NULL, ${clearWait}, ${releaseWorkflow}`;
+const cancelWorkflow = `status = 'cancelled', output = NULL, error = NULL, available_at = NULL, ${clearWait}`;
 
 // Terminal transitions hold the run lock before passing a clock override.
-const terminalWorkflow = (changes: string, clock = 5) => `
-  UPDATE logic_workflow_runs SET ${changes}, finished_at = ${workflowNow(clock)}
+const terminalWorkflow = (changes: string) => `
+  UPDATE logic_workflow_runs SET ${changes}, finished_at = ${workflowNow(5)}
   WHERE ${ownedWorkflow(1)} RETURNING run_id`;
 
 const workflowStatements: WorkflowsSql = {
@@ -157,14 +168,14 @@ const workflowStatements: WorkflowsSql = {
       result, error, step_id, created_at, finished_at, reservation_receipt)
     SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::text::jsonb, $12::text::jsonb, $13, $14::timestamptz, $15::timestamptz, $17::text
     WHERE $16::text IS NULL OR EXISTS (SELECT 1 FROM logic_workflow_runs
-      WHERE ${workflowKey(1)} AND status = 'running' AND receipt = $16)
+      WHERE ${workflowKey(1)} AND status IN ('running', 'cancelled') AND receipt = $16)
     ON CONFLICT (workflow, run_id, step) DO NOTHING RETURNING step`,
   updateStep: `
     UPDATE logic_workflow_steps SET status = $1, attempts = $2, result = $3::text::jsonb, error = $4::text::jsonb,
       finished_at = $5::timestamptz, reservation_receipt = $13::text
     WHERE ${workflowKey(6)} AND step = $8 AND kind = $9 AND status = $10 AND attempts = $11
       AND ($12::text IS NULL OR EXISTS (SELECT 1 FROM logic_workflow_runs
-        WHERE ${workflowKey(6)} AND status = 'running' AND receipt = $12)) RETURNING step`,
+        WHERE ${workflowKey(6)} AND status IN ('running', 'cancelled') AND receipt = $12)) RETURNING step`,
   parkSleep: parkWorkflow,
   parkWait: `UPDATE logic_workflow_runs SET status = 'waiting', waiting_for = $1, wait_step = $2, deadline = $3::timestamptz,
       available_at = $3::timestamptz, ${releaseWorkflow}
@@ -172,15 +183,16 @@ const workflowStatements: WorkflowsSql = {
   settleWait: `UPDATE logic_workflow_runs SET available_at = $1::timestamptz, ${clearWait}
     WHERE ${workflowKey(2)} AND status = 'waiting' AND wait_step = $4 RETURNING run_id`,
   complete: terminalWorkflow(`status = 'done', output = $4::text::jsonb, available_at = NULL, ${releaseWorkflow}`),
-  fail: terminalWorkflow(`status = 'failed', error = $4::text::jsonb, output = NULL, available_at = NULL, ${clearWait}, ${releaseWorkflow}`),
+  fail: terminalWorkflow(
+    `status = 'failed', error = $4::text::jsonb, output = NULL, available_at = NULL, ${clearWait}, ${releaseWorkflow}`,
+  ),
   failAt: `UPDATE logic_workflow_runs SET status = 'failed', error = $1::text::jsonb, finished_at = $2::timestamptz,
       output = NULL, available_at = NULL, ${clearWait}, ${releaseWorkflow}
     WHERE ${ownedWorkflow(3)} RETURNING run_id`,
   retry: `UPDATE logic_workflow_runs SET status = 'waiting', error = NULL, finished_at = NULL, available_at = $1::timestamptz
     WHERE ${workflowKey(2)} AND status = 'failed' RETURNING run_id`,
-  cancel: `UPDATE logic_workflow_runs SET ${cancelWorkflow}, finished_at = $1::timestamptz
+  cancel: `UPDATE logic_workflow_runs SET ${cancelWorkflow}, ${releaseWorkflow}, finished_at = $1::timestamptz
     WHERE ${workflowKey(2)} AND status IN ('waiting', 'running', 'failed') RETURNING run_id`,
-  cancelOwnRun: terminalWorkflow(cancelWorkflow, 4),
   keep: `
     INSERT INTO logic_workflow_inbox (workflow, run_id, seq, wait, value)
     SELECT $1, $2, coalesce(max(seq), 0) + 1, $3, $4::text::jsonb FROM logic_workflow_inbox WHERE ${workflowKey(1)}
@@ -197,6 +209,20 @@ const workflowStatements: WorkflowsSql = {
 };
 
 const statements: JobsSql = {
+  lostTurn(error) {
+    for (const e of causes(error)) {
+      if (
+        "code" in e &&
+        e.code === "23505" &&
+        (("constraint" in e && e.constraint === "logic_jobs_order_started") ||
+          ("constraint_name" in e && e.constraint_name === "logic_jobs_order_started"))
+      ) {
+        return true;
+      }
+    }
+
+    return false;
+  },
   sharedSweep: {
     lockDue: `SELECT id, ${utc("available_at")} AS at, ${utc("created_at")} AS created FROM logic_jobs
       WHERE status = 'pending' AND available_at <= $3::timestamptz - ${interval(1)} AND ${firstOfKey}
@@ -213,8 +239,8 @@ const statements: JobsSql = {
   // dropped. Postgres locks the row either way, so it can't start before this transaction ends and miss its change
   insert: `
     INSERT INTO logic_jobs (id, job, available_at, unique_key, order_key)
-    SELECT r->>'id', r->'job', coalesce(to_timestamp((r->>'at')::float8 / 1000), now() + ${interval(1)}), r->>'unique', r->>'order'
-    FROM jsonb_array_elements($2::text::jsonb) WITH ORDINALITY AS rows(r, n) ORDER BY n
+    SELECT r->>'id', r->'job', coalesce(to_timestamp((r->>'at')::float8 / 1000), now() + (r->>'pickup')::float8 * interval '1 millisecond'), r->>'unique', r->>'order'
+    FROM jsonb_array_elements($1::text::jsonb) WITH ORDINALITY AS rows(r, n) ORDER BY n
     ON CONFLICT (unique_key) WHERE status = 'pending' and attempts = 0
     DO UPDATE SET id = excluded.id, job = excluded.job, available_at = excluded.available_at, last_error = NULL
     WHERE excluded.job->>'kind' = 'call'`,
@@ -271,20 +297,22 @@ const statements: JobsSql = {
 };
 
 /**
- * Your database as the queue, like Laravel's `database` driver: jobs are rows written in the mutation's transaction, so
- * a committed one is never lost. After commit the request runs them (through `waitUntil` on serverless), so no worker
- * is needed, or `work(registry)` in the same process takes them; `sweep` picks up what a crash, a retry or a delay left
- * behind. With `runIn: "worker"`, requests only write rows and workers in other processes run them. At least once: a crash between a job finishing and its row being deleted runs it again.
+ * Your database as the queue, like Laravel's `database` driver: jobs are rows written through the caller's db, so
+ * a committed one is never lost. At delivery the request runs them (through `waitUntil` on serverless), so no worker
+ * is needed, or `work(registry)` in the same process takes the jobs in its queues; `sweep` picks up what a crash, a retry
+ * or a delay left behind. With `runIn: "worker"`, requests only write rows and workers run them. At least once: a crash
+ * between a job finishing and its row being deleted runs it again.
  *
  * ```ts
  * const registry = createRegistry({ modules, database, jobs: { adapter: databaseQueue(), scope: { store, load } } });
  * work(registry); // from logic-sdk/node, or registry.jobs.sweep() from a platform's cron trigger
  * ```
  */
-export const databaseQueue = (options: DatabaseQueueOptions = {}): StoredJobs => storedJobs(statements, workflowStatements, options);
+export const databaseQueue = (options: DatabaseQueueOptions = {}): StoredJobs =>
+  storedJobs(statements, workflowStatements, options);
 
 /**
- * The outbox pattern: a table in front of another queue. Jobs are rows written in the mutation's transaction, and stay
+ * The outbox pattern: a table in front of another queue. Jobs are rows written through the caller's db, and stay
  * rows until they're done: the queue gets a signal per job (per key, for a listener's `key`), and the consumer that gets
  * one runs the row from the table and records how it went there. So tries, failed rows and a key's order are the
  * table's, as with `databaseQueue`. A failed try gets a new signal for when its backoff ends; what no signal covers, the
@@ -294,7 +322,8 @@ export const databaseQueue = (options: DatabaseQueueOptions = {}): StoredJobs =>
  * jobs: { adapter: outbox(cloudflareQueue(env.JOBS)), scope: { store, load } }
  * ```
  */
-export const outbox = (queue: JobsAdapter, options: OutboxOptions = {}): StoredJobs => storedJobs(statements, workflowStatements, options, queue);
+export const outbox = (queue: JobsAdapter, options: OutboxOptions = {}): StoredJobs =>
+  storedJobs(statements, workflowStatements, options, queue);
 
 /**
  * Failed jobs in your jobs table, for a queue that can't keep them itself: `jobs: { adapter: cloudflareQueue(env.JOBS),

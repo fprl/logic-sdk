@@ -1,10 +1,11 @@
+import { createJiti } from "jiti";
+import type * as Core from "logic-sdk";
 // Loads an app built with logic-sdk: its modules through jiti (the real objects), plus what the source says (analyze.ts).
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
-import { createJiti } from "jiti";
-import type * as Core from "logic-sdk";
+
 import { analyze, type BuiltIn, type DefinerKind, type Edge, type Loc, type WorkflowEdge } from "./analyze.ts";
 
 export interface FnInfo {
@@ -14,7 +15,7 @@ export interface FnInfo {
   private: boolean;
   module: string;
   name: string;
-  kind: "query" | "mutation" | "action";
+  kind: "fn";
   description: string | null; // the JSDoc above it, first paragraph
   authorize: string | null; // the policy as written in source ("member"), "inline", or null without authorize
   takesInput: boolean; // false: declared without `input`, so it's called as run(fn)
@@ -52,6 +53,9 @@ export interface ListenerInfo {
   description: string | null;
   at: Loc | null;
   runs: Edge[];
+  emits: Edge[];
+  schedules: Edge[];
+  workflowCalls: WorkflowEdge[];
 }
 export interface CronInfo {
   id: string;
@@ -64,6 +68,9 @@ export interface CronInfo {
   at: Loc | null;
   /** What its handler runs, read from the source like a listener's. */
   runs: Edge[];
+  emits: Edge[];
+  schedules: Edge[];
+  workflowCalls: WorkflowEdge[];
 }
 export interface WorkflowInfo {
   id: string;
@@ -127,9 +134,9 @@ export class CliError extends Error {
   }
 }
 
-const DEFAULT_REGISTRY = "src/registry.ts";
+const DEFAULT_REGISTRY = "src/logic/registry.ts";
 
-/** `src/registry.ts`, unless package.json says otherwise: `"logic-sdk": { "registry": "lib/registry.ts" }`. */
+/** `src/logic/registry.ts`, unless package.json says otherwise: `"logic-sdk": { "registry": "lib/registry.ts" }`. */
 function registryPath(root: string) {
   try {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -153,23 +160,34 @@ function jsonSchemaOf(schema: any, direction: "input" | "output"): JsonSchema | 
  */
 function loadEnv(root: string, extra: readonly string[]): string[] {
   const missing = extra.find((f) => !existsSync(resolve(root, f)));
-  if (missing) throw new CliError("env-file-not-found", `No env file at ${missing}.`, "Check the path: --env-file is read from where you run logic-sdk.");
+  if (missing) {
+    throw new CliError(
+      "env-file-not-found",
+      `No env file at ${missing}.`,
+      "Check the path: --env-file is read from where you run logic-sdk.",
+    );
+  }
+
   const files = [...[".env", ".env.local"].filter((f) => existsSync(join(root, f))), ...extra];
   const values: Record<string, string | undefined> = {};
   for (const f of files) Object.assign(values, parseEnv(readFileSync(resolve(root, f), "utf8")));
-  for (const [key, value] of Object.entries(values)) if (process.env[key] === undefined && value !== undefined) process.env[key] = value;
+  for (const [key, value] of Object.entries(values)) {
+    if (process.env[key] === undefined && value !== undefined) process.env[key] = value;
+  }
+
   return files;
 }
 
 export async function loadProject(root: string, options: { envFiles?: readonly string[] } = {}): Promise<Project> {
   const registry = registryPath(root);
   const registryFile = join(root, registry);
-  if (!existsSync(registryFile))
+  if (!existsSync(registryFile)) {
     throw new CliError(
       "no-registry",
       `No ${registry} in ${root}.`,
       `Run logic-sdk from your app's root. If your registry lives elsewhere, point to it in package.json: "logic-sdk": { "registry": "lib/registry.ts" }.`,
     );
+  }
 
   const envFiles = loadEnv(root, options.envFiles ?? []);
   const source = analyze(root, registryFile);
@@ -178,7 +196,7 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
   /** Importing the app runs its top-level code: when that throws, say where, not a raw stack trace. */
   const load = async (spec: string) => {
     try {
-      return (await jiti.import(spec)) as Record<string, any>;
+      return await jiti.import<Record<string, any>>(spec);
     } catch (error) {
       const e = error instanceof Error ? error : new Error(String(error)); // top-level code can throw anything
       const frame = e.stack?.split("\n").find((l) => l.includes(root) && !l.includes("node_modules"));
@@ -202,10 +220,19 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
 
   // Source is keyed by `<module>.<export>`; ids can differ when a definition sets its own `id`.
   const workflowDefs = described.workflows;
-  const errorDefs = described.errors ?? [];
+  const errorDefs = described.errors;
   const idByExport = new Map<string, string>();
-  for (const d of [...described.functions, ...described.events, ...described.listeners, ...described.crons, ...workflowDefs, ...errorDefs])
+  for (const d of [
+    ...described.functions,
+    ...described.events,
+    ...described.listeners,
+    ...described.crons,
+    ...workflowDefs,
+    ...errorDefs,
+  ]) {
     idByExport.set(`${d.module}.${d.name}`, d.id);
+  }
+
   const real = <E extends { to: string }>(edges: E[]) => edges.map((e) => ({ ...e, to: idByExport.get(e.to) ?? e.to }));
   const src = (d: { module: string; name: string }) => source.fns.get(`${d.module}.${d.name}`);
   const builtIns = new Map<string, BuiltIn[]>(); // a function's id → the ctx.error.notFound() and deny() it calls
@@ -217,7 +244,7 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
       private: false,
       module: f.module,
       name: f.name,
-      kind: f.kind,
+      kind: "fn",
       description: s?.doc ?? null,
       // the name as written in source; else the function's own name (`const member = …` names it), else "inline"
       authorize: f.fn.authorize ? (s?.authorize ?? (f.fn.authorize.name || "inline")) : null,
@@ -238,6 +265,7 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
       calledBy: [],
     };
   });
+
   // private functions: only what the source says (their schemas would need the file loaded, and one may not be exported from it)
   for (const p of source.privates) {
     builtIns.set(p.key, p.builtIns);
@@ -246,7 +274,7 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
       private: true,
       module: p.module,
       name: p.name,
-      kind: p.kind,
+      kind: "fn",
       description: p.doc ?? null,
       authorize: p.authorize ?? null,
       takesInput: p.takesInput,
@@ -266,7 +294,15 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
       calledBy: [],
     });
   }
-  const unregistered: UnregisteredInfo[] = source.unregistered.map((u) => ({ module: u.module, name: u.name, kind: u.kind, description: u.doc ?? null, at: u.at }));
+
+  const unregistered: UnregisteredInfo[] = source.unregistered.map((u) => ({
+    module: u.module,
+    name: u.name,
+    kind: u.kind,
+    description: u.doc ?? null,
+    at: u.at,
+  }));
+
   const listeners: ListenerInfo[] = described.listeners.map((l) => ({
     id: l.id,
     module: l.module,
@@ -276,6 +312,9 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
     description: src(l)?.doc ?? null,
     at: src(l)?.at ?? null,
     runs: real(src(l)?.runs ?? []),
+    emits: real(src(l)?.emits ?? []),
+    schedules: real(src(l)?.schedules ?? []),
+    workflowCalls: real(src(l)?.workflowCalls ?? []),
     kind: "listener",
   }));
 
@@ -288,6 +327,9 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
     description: src(c)?.doc ?? null,
     at: src(c)?.at ?? null,
     runs: real(src(c)?.runs ?? []),
+    emits: real(src(c)?.emits ?? []),
+    schedules: real(src(c)?.schedules ?? []),
+    workflowCalls: real(src(c)?.workflowCalls ?? []),
     kind: "cron", // last: `list --json` prints a cron's keys in this order
   }));
 
@@ -299,31 +341,40 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
     at: src(d)?.at ?? null,
     takesInput: d.workflow.input !== undefined,
     input: jsonSchemaOf(d.workflow.input, "input"),
-    waits: Object.fromEntries(Object.entries(d.workflow.waits ?? {}).map(([name, schema]) => [name, jsonSchemaOf(schema, "input")])),
+    waits: Object.fromEntries(
+      Object.entries(d.workflow.waits ?? {}).map(([name, schema]) => [name, jsonSchemaOf(schema, "input")]),
+    ),
     runs: real(src(d)?.runs ?? []),
     kind: "workflow",
   }));
 
   const byId = new Map(functions.map((f) => [f.id, f]));
-  for (const caller of [...functions, ...listeners, ...crons, ...workflows])
+  const callers = [...functions, ...listeners, ...crons];
+  for (const caller of [...callers, ...workflows]) {
     for (const edge of [...caller.runs, ...("schedules" in caller ? caller.schedules : [])]) {
       const callee = byId.get(edge.to);
       if (callee && !callee.calledBy.includes(caller.id)) callee.calledBy.push(caller.id);
     }
+  }
+
   for (const f of functions) f.failsWith = failuresOf(f, byId, builtIns);
 
   const events: EventInfo[] = described.events.map((e) => ({
     id: e.id,
     module: e.module,
     name: e.name,
-    emittedBy: functions.filter((f) => f.emits.some((x) => x.to === e.id)).map((f) => f.id),
+    emittedBy: callers.filter((f) => f.emits.some((x) => x.to === e.id)).map((f) => f.id),
     listeners: listeners.filter((l) => l.event === e.id).map((l) => l.id),
   }));
 
   const raisers = [
     ...functions.map((f) => ({ id: f.id, fails: f.fails })),
-    ...[...described.listeners, ...described.crons, ...workflowDefs].map((x) => ({ id: x.id, fails: real(src(x)?.fails ?? []) })),
+    ...[...described.listeners, ...described.crons, ...workflowDefs].map((x) => ({
+      id: x.id,
+      fails: real(src(x)?.fails ?? []),
+    })),
   ];
+
   const errors: ErrorInfo[] = errorDefs.map((e) => ({
     id: e.id,
     module: e.module,
@@ -346,7 +397,8 @@ export async function loadProject(root: string, options: { envFiles?: readonly s
 }
 
 /** What a refused policy or `ctx.error.deny()` raises, as the library names it: `files.forbidden` for an unnamed private function. */
-const forbiddenOf = (f: FnInfo) => (f.private && f.id.startsWith(`${f.module}.(private) `) ? `${f.module}.forbidden` : `${f.id}.forbidden`);
+const forbiddenOf = (f: FnInfo) =>
+  f.private && f.id.startsWith(`${f.module}.(private) `) ? `${f.module}.forbidden` : `${f.id}.forbidden`;
 
 /**
  * Every code a call to `f` can fail with. Errors cross `ctx.run`, so what the functions it runs raise (transitively)
@@ -360,6 +412,7 @@ function failuresOf(f: FnInfo, byId: Map<string, FnInfo>, builtIns: Map<string, 
     ...(input && g.takesInput && !g.private ? [`${g.id}.invalidInput`] : []),
     ...(builtIns.get(g.id)?.includes("notFound") ? [`${g.module}.notFound`] : []),
   ];
+
   const own: Failure[] = [...new Set(f.fails.map((e) => e.to))].map((code) => ({ code, via: null, builtIn: false }));
   const last: Failure[] = ownBuiltIns(f, true).map((code) => ({ code, via: null, builtIn: true }));
   const listed = new Set([...own, ...last].map((x) => x.code));
@@ -369,6 +422,7 @@ function failuresOf(f: FnInfo, byId: Map<string, FnInfo>, builtIns: Map<string, 
     listed.add(code);
     nested.push({ code, via, builtIn });
   };
+
   // breadth first, so a code shows via the nearest function that raises it; `seen` guards against cycles
   const seen = new Set([f.id]);
   const queue = f.runs.map((e) => e.to);
@@ -381,5 +435,6 @@ function failuresOf(f: FnInfo, byId: Map<string, FnInfo>, builtIns: Map<string, 
     for (const code of ownBuiltIns(g, false)) add(code, g.id, true);
     queue.push(...g.runs.map((e) => e.to));
   }
+
   return [...own, ...nested, ...last];
 }

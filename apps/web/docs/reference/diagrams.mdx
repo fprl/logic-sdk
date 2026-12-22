@@ -9,31 +9,27 @@ Wrap each example in `Diagram` to give it a canvas and an optional caption. Text
 
 Put the source node in the `from` slot and list the target nodes in branch order. `Fan` numbers the branches from top to bottom. A node accepts a title, an optional subtitle and icon glyph, and a `tone` of `default`, `accent`, or `muted`. Use `Check` for each checklist row.
 
-<Diagram caption="A successful mutation commits before its events are delivered.">
+<Diagram caption="An event queues one job for each listener that accepts it.">
   <Fan>
-    <Node slot="from" title="Caller" subtitle="Runs a mutation" icon="›_" />
-    <Node title="Transaction" icon="▤" tone="accent">
-      <Check>Policy passed</Check>
-      <Check>Input is valid</Check>
-      <Check>One commit</Check>
+    <Node slot="from" title="Event" subtitle="A booking is confirmed" icon="↗" />
+    <Node title="Listener" subtitle="Mark the enquiry won" tone="accent">
+      <Check>Reads the payload</Check>
     </Node>
-    <Node title="Events" icon="↗">
-      <Check>Sent after commit</Check>
+    <Node title="Listener" subtitle="Prepare the guest's stay">
+      <Check>Reads the payload</Check>
     </Node>
   </Fan>
 </Diagram>
 
 ```mdx
-<Diagram caption="A successful mutation commits before its events are delivered.">
+<Diagram caption="An event queues one job for each listener that accepts it.">
   <Fan>
-    <Node slot="from" title="Caller" subtitle="Runs a mutation" icon="›_" />
-    <Node title="Transaction" icon="▤" tone="accent">
-      <Check>Policy passed</Check>
-      <Check>Input is valid</Check>
-      <Check>One commit</Check>
+    <Node slot="from" title="Event" subtitle="A booking is confirmed" icon="↗" />
+    <Node title="Listener" subtitle="Mark the enquiry won" tone="accent">
+      <Check>Reads the payload</Check>
     </Node>
-    <Node title="Events" icon="↗">
-      <Check>Sent after commit</Check>
+    <Node title="Listener" subtitle="Prepare the guest's stay">
+      <Check>Reads the payload</Check>
     </Node>
   </Fan>
 </Diagram>
@@ -43,25 +39,29 @@ Put the source node in the `from` slot and list the target nodes in branch order
 
 `Flow` adds arrows between adjacent items. Insert `Arrow` between two items to add a number, a label, or both. `Group` puts a labelled outline around a flow, a stack, or a column of nodes.
 
-<Diagram caption="A release moves from draft through review to ready.">
-  <Group label="Release">
+<Diagram caption="A call checks the scope and input before it runs the handler.">
+  <Group label="Call">
     <Flow>
-      <Node title="Draft" tone="muted" />
-      <Arrow n={1} label="submit" />
-      <Node title="Review" />
-      <Node title="Ready" tone="accent" />
+      <Node title="Policy" tone="muted" />
+      <Arrow n={1} label="accepts" />
+      <Node title="Validation" />
+      <Arrow n={2} label="passes" />
+      <Node title="Handler" tone="accent" />
     </Flow>
   </Group>
 </Diagram>
 
+The policy accepts the scope (1). Validation accepts the input (2).
+
 ```mdx
-<Diagram caption="A release moves from draft through review to ready.">
-  <Group label="Release">
+<Diagram caption="A call checks the scope and input before it runs the handler.">
+  <Group label="Call">
     <Flow>
-      <Node title="Draft" tone="muted" />
-      <Arrow n={1} label="submit" />
-      <Node title="Review" />
-      <Node title="Ready" tone="accent" />
+      <Node title="Policy" tone="muted" />
+      <Arrow n={1} label="accepts" />
+      <Node title="Validation" />
+      <Arrow n={2} label="passes" />
+      <Node title="Handler" tone="accent" />
     </Flow>
   </Group>
 </Diagram>
@@ -71,20 +71,20 @@ Put the source node in the `from` slot and list the target nodes in branch order
 
 `Stack` puts its children in a column and adds down arrows between them.
 
-<Diagram>
+<Diagram caption="A call runs a function and returns its output.">
   <Stack>
-    <Node title="Write" />
-    <Node title="Review" />
-    <Node title="Publish" />
+    <Node title="Caller" />
+    <Node title="Function" />
+    <Node title="Output" />
   </Stack>
 </Diagram>
 
 ```mdx
-<Diagram>
+<Diagram caption="A call runs a function and returns its output.">
   <Stack>
-    <Node title="Write" />
-    <Node title="Review" />
-    <Node title="Publish" />
+    <Node title="Caller" />
+    <Node title="Function" />
+    <Node title="Output" />
   </Stack>
 </Diagram>
 ```
@@ -97,8 +97,8 @@ A `ts twoslash` fence checks the snippet against the workspace SDK and shows inf
 import { init } from "logic-sdk";
 import { z } from "zod";
 
-const { query } = init<{ scope: { actor: string | null } }>();
-export const ping = query({
+const { fn } = init<{ scope: { actor: string | null } }>();
+export const ping = fn({
   input: z.object({ name: z.string() }),
   handler: async (_ctx, { name }) => `hi ${name}`,
 });

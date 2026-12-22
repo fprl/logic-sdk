@@ -1,4 +1,8 @@
+import type { drizzle } from "drizzle-orm/node-sqlite";
 import { z } from "zod";
+
+import type { DrizzlePgDatabase } from "../../src/drizzle/pg.ts";
+import type { DrizzleSqliteDatabase } from "../../src/drizzle/sqlite.ts";
 import { init, type JobsAdapter, type RegistryOptions, type SqlDatabase } from "../../src/index.ts";
 import type { DatabaseQueueOptions, OutboxOptions, StoredJobs } from "../../src/postgres.ts";
 import { createTestRegistry } from "../../src/testing.ts";
@@ -14,16 +18,24 @@ export const epoch = Date.parse("2026-01-01T00:00:00Z");
 export const at = (seconds: number) => new Date(epoch + seconds * 1000);
 export const scope = { who: "starter", role: "member" };
 export const payload = z.object({ value: z.string() });
-export const define = init<{ scope: typeof scope; db: any }>();
+type Db = DrizzlePgDatabase | DrizzleSqliteDatabase<ReturnType<typeof drizzle>>;
+export const define = init<{ scope: typeof scope; db: Db }>();
 export const noWork = { done: 0, failed: 0, discarded: 0, retrying: 0 };
 
 export function workflowDb(database: SqlDatabase, dialect: WorkflowTarget["dialect"]) {
   const pg = dialect === "postgres";
-  const param = (index: number) => pg ? `$${index}` : "?";
-  const time = (index: number) => pg ? `to_timestamp(${param(index)}::float8 / 1000)` : param(index);
-  const query = async (text: string, params: unknown[] = [], on = database.db) => [...await database.query(on, text, params)];
-  const effect = (label: string, on: unknown) => query(`insert into seam_items(name) values (${param(1)})`, [label], on);
-  const effects = async (on = database.db) => (await query("select name from seam_items order by name", [], on)).map((row) => row.name);
+  const param = (index: number) => (pg ? `$${index}` : "?");
+  const time = (index: number) => (pg ? `to_timestamp(${param(index)}::float8 / 1000)` : param(index));
+  const query = async (text: string, params: unknown[] = [], on = database.db) => [
+    ...(await database.query(on, text, params)),
+  ];
+
+  const effect = (label: string, on: unknown) =>
+    query(`insert into seam_items(name) values (${param(1)})`, [label], on);
+
+  const effects = async (on = database.db) =>
+    (await query("select name from seam_items order by name", [], on)).map((row) => row.name);
+
   const jobRows = async () => query("select job from logic_jobs");
   return { param, time, query, effect, effects, jobRows };
 }
@@ -59,10 +71,15 @@ export function workflowApp<Mods extends Record<string, object>>(
 
 export async function withWorkflows(
   target: WorkflowTarget,
-  run: (env: ReturnType<typeof workflowDb> & {
-    database: SqlDatabase;
-    app: <Mods extends Record<string, object>>(modules: Mods, options?: AppOptions) => ReturnType<typeof workflowApp<Mods>>;
-  }) => Promise<void>,
+  run: (
+    env: ReturnType<typeof workflowDb> & {
+      database: SqlDatabase;
+      app: <Mods extends Record<string, object>>(
+        modules: Mods,
+        options?: AppOptions,
+      ) => ReturnType<typeof workflowApp<Mods>>;
+    },
+  ) => Promise<void>,
 ) {
   const { database, close } = await target.open();
   try {
@@ -78,14 +95,19 @@ export async function withWorkflows(
 
 export async function inTest<Mods extends Record<string, object>>(
   registry: ReturnType<typeof workflowApp<Mods>>,
-  run: (t: ReturnType<typeof createTestRegistry<typeof scope, Mods, Record<string, never>, {}, any>>, clock: (seconds: number) => void) => Promise<void>,
+  run: (
+    t: ReturnType<typeof createTestRegistry<typeof scope, Mods, Record<string, never>, {}, any>>,
+    clock: (seconds: number) => void,
+  ) => Promise<void>,
   jobs: "inline" | "manual" = "manual",
 ) {
   let now = at(0);
   const t = createTestRegistry(registry, { jobs, now: () => now });
   await t.begin();
   try {
-    await run(t, (seconds) => { now = at(seconds); });
+    await run(t, (seconds) => {
+      now = at(seconds);
+    });
   } finally {
     await t.rollback();
   }

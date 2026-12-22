@@ -1,43 +1,51 @@
+import { expect, test } from "bun:test";
 import { z } from "zod";
+
 import { init, type Envelope } from "../../src/index.ts";
 import { createTestRegistry } from "../../src/testing.ts";
-import { expect, test } from "bun:test";
 import { memoryDatabase, type Store } from "../support/memory-db.ts";
 
 type Scope = { actor: string | null };
 type AppConfig = { app: { url: string }; orders: { maxItems: number; currency: "EUR" | "USD" } };
-const { query, mutation, action, event, listener, error, createRegistry } = init<{ scope: Scope; db: Store; config: AppConfig }>();
+const { fn, event, listener, error, createRegistry } = init<{ scope: Scope; db: Store; config: AppConfig }>();
 
 const seen: Record<string, unknown> = {};
 const placed = event({ payload: z.object({ items: z.number() }) });
 
-const limits = query({
+const limits = fn({
   handler: async ({ config }) => {
-    seen.query = config;
+    seen.limits = config;
     return config.orders;
   },
 });
+
 const tooManyItems = error({ details: z.object({ max: z.number() }) });
-const place = mutation({
+const place = fn({
   input: z.object({ items: z.number() }),
   async handler({ config, emit, error }, { items }) {
-    seen.mutation = config;
+    seen.place = config;
     if (items > config.orders.maxItems) throw error(tooManyItems, { max: config.orders.maxItems });
-    emit(placed, { items });
+    await emit(placed, { items });
     return { link: `${config.app.url}/orders/1` };
   },
 });
-const checkout = action({
+
+const checkout = fn({
   input: z.object({ items: z.number() }),
   async handler({ config, run }, input) {
-    seen.action = config;
+    seen.checkout = config;
     return run(place, input);
   },
 });
-const receipt = listener({ event: () => placed, handler: async ({ config }) => {
-  seen.listener = config;
-} });
-const write = query({
+
+const receipt = listener({
+  event: () => placed,
+  handler: async ({ config }) => {
+    seen.listener = config;
+  },
+});
+
+const write = fn({
   handler: async ({ config }) => {
     (config as any).orders.maxItems = 999;
   },
@@ -48,12 +56,12 @@ const base: AppConfig = { app: { url: "https://shop.test" }, orders: { maxItems:
 const make = (config: AppConfig = base) => createRegistry({ modules, database: { adapter: memoryDatabase() }, config });
 const anon = { actor: null };
 
-test("config: the same values in queries, mutations, actions and listeners", async () => {
+test("config: the same values in functions and listeners", async () => {
   for (const k of Object.keys(seen)) delete seen[k];
   const caller = make().as(anon);
   expect(await caller.run(limits)).toEqual({ maxItems: 3, currency: "EUR" });
   expect(await caller.run(checkout, { items: 2 })).toEqual({ link: "https://shop.test/orders/1" });
-  expect(Object.keys(seen).sort()).toEqual(["action", "listener", "mutation", "query"]);
+  expect(Object.keys(seen).sort()).toEqual(["checkout", "limits", "listener", "place"]);
   for (const c of Object.values(seen)) expect(c).toEqual(base);
 });
 
@@ -69,17 +77,20 @@ test("config: read-only, and a copy, so nothing changes it under everyone else",
 test("config: plain data only, rejected with the path to the bad value", () => {
   const bad = (app: object) => () => make({ ...base, app } as any);
   expect(bad({ url: "x", list: [1, new Set()] })).toThrow("config isn't plain data at app.list[1]: a Set");
-  class Client { url = "x"; }
+  class Client {
+    url = "x";
+  }
   expect(bad(new Client())).toThrow("config isn't plain data at app: a Client");
 });
 
 test("config: arrays are frozen too; merging keeps odd keys and lets null replace a section", async () => {
-  const q = query({ handler: async ({ config }) => config as any });
+  const q = fn({ handler: async ({ config }) => config as any });
   const registry = createRegistry({
     modules: { orders: { ...modules.orders, q } },
     database: { adapter: memoryDatabase() },
     config: { ...base, tags: ["a"] } as AppConfig,
   });
+
   const t = createTestRegistry(registry, { config: JSON.parse('{"__proto__": {"x": 1}, "app": null}') });
   await t.begin();
   const c = await t.as(anon).run(q);
@@ -105,10 +116,18 @@ test("testing: overrides merge section by section, and only for that test regist
   const t = createTestRegistry(registry, { config: { orders: { maxItems: 1 } } });
   await t.begin();
   expect(await t.as(anon).run(limits)).toEqual({ maxItems: 1, currency: "EUR" }); // currency kept
-  const error = await t.as(anon).run(place, { items: 2 }).catch((e) => e);
+  const error = await t
+    .as(anon)
+    .run(place, { items: 2 })
+    .catch((e) => e);
+
   expect(error.code).toBe("orders.tooManyItems");
   await t.rollback();
   expect(await registry.as(anon).run(limits)).toEqual({ maxItems: 3, currency: "EUR" }); // untouched
-  const original = await registry.as(anon).run(place, { items: 4 }).catch((e) => e);
+  const original = await registry
+    .as(anon)
+    .run(place, { items: 4 })
+    .catch((e) => e);
+
   expect(original).toMatchObject({ code: "orders.tooManyItems", details: { max: 3 } });
 });

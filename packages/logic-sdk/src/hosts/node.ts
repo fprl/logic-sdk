@@ -3,7 +3,7 @@ import type { Jobs } from "../core/types.ts";
 export interface WorkOptions {
   /** Jobs this process runs at once. Default 1: run more processes, or raise it. */
   concurrency?: number;
-  /** Milliseconds a free slot waits before it looks for a job again, when there was none. Default 2,000. A commit in this process wakes it at once. */
+  /** Milliseconds a free slot waits before it looks for a job again, when there was none. Default 2,000. Delivery of due jobs for this worker wakes it at once. */
   pollEvery?: number;
   /**
    * The queues it runs, in order: each claim takes the first one with a job due, so `["mail", "default"]` sends mail
@@ -31,7 +31,7 @@ const MAX_WAIT = 30_000;
 
 /**
  * Start a worker for due jobs and workflow turns. Each slot calls `registry.jobs.sweep({ limit: 1 })`.
- * A free slot waits `pollEvery` milliseconds when it finds no work. A commit in this process can wake it.
+ * A free slot waits `pollEvery` milliseconds when it finds no work. Delivery in this process can wake it.
  * The worker ticks crons each minute. It skips minutes when the process was offline.
  * Call the returned `stop()` to wait for work in progress. Set `timeout` to limit that wait.
  *
@@ -41,7 +41,10 @@ const MAX_WAIT = 30_000;
  * process.on("SIGTERM", async () => { await stop(); process.exit(0); });
  * ```
  */
-export function work(registry: { jobs: Pick<Jobs, "tick" | "sweep" | "attach"> }, options: WorkOptions = {}): (options?: StopOptions) => Promise<void> {
+export function work(
+  registry: { jobs: Pick<Jobs, "tick" | "sweep" | "attach"> },
+  options: WorkOptions = {},
+): (options?: StopOptions) => Promise<void> {
   const { concurrency = 1, pollEvery = 2_000, queues } = options;
   const reportTo = options.onError ?? ((error) => console.error("[logic-sdk]", error));
   const onError = (error: unknown) => {
@@ -51,8 +54,9 @@ export function work(registry: { jobs: Pick<Jobs, "tick" | "sweep" | "attach"> }
       console.error("[logic-sdk] onError threw", inner, "while reporting", error); // like the registry's: the loops keep going
     }
   };
+
   let stopping = false;
-  /** The sleeping slots: a commit wakes as many as it has jobs, `stop()` all of them. */
+  /** The sleeping slots: delivery wakes as many as it has jobs, `stop()` all of them. */
   const wakes = new Set<() => void>();
   let pending = 0;
   const wakeUp = (count: number) => {
@@ -60,17 +64,21 @@ export function work(registry: { jobs: Pick<Jobs, "tick" | "sweep" | "attach"> }
     for (const wake of sleeping) wake();
     pending = Math.min(concurrency, pending + count - sleeping.length);
   };
+
   /** Resolves after `delay` milliseconds, or at once on `stop()`. */
-  const sleep = (delay: number) =>
-    new Promise<void>((resolve) => {
+  function sleep(delay: number) {
+    if (stopping) return Promise.resolve();
+    return new Promise<void>((resolve) => {
       const wake = () => {
         clearTimeout(timer);
         wakes.delete(wake);
         resolve();
       };
+
       const timer = setTimeout(wake, delay);
       wakes.add(wake);
     });
+  }
 
   /** One job at a time: the next due one, back to back while there are some. */
   async function slot() {
@@ -84,8 +92,9 @@ export function work(registry: { jobs: Pick<Jobs, "tick" | "sweep" | "attach"> }
         onError(error);
         wait = Math.min(wait * 2, MAX_WAIT);
       }
+
       if (pending > 0) pending--;
-      else if (!stopping) await sleep(wait);
+      else await sleep(wait);
     }
   }
 
@@ -94,13 +103,20 @@ export function work(registry: { jobs: Pick<Jobs, "tick" | "sweep" | "attach"> }
   const startOfMinute = (ms: number) => Math.floor(ms / MINUTE) * MINUTE;
   const tick = (at: Date) => {
     if (ticks.size >= MAX_RUNNING) {
-      onError(new Error(`[logic-sdk] skipped the ${at.toISOString()} tick: ${ticks.size} earlier ticks are still running. Is the database reachable?`));
+      onError(
+        new Error(
+          `[logic-sdk] skipped the ${at.toISOString()} tick: ${ticks.size} earlier ticks are still running. Is the database reachable?`,
+        ),
+      );
+
       return;
     }
+
     const run = registry.jobs.tick(at).then(() => {}, onError);
     ticks.add(run);
     void run.finally(() => ticks.delete(run));
   };
+
   const armTick = (minute: number) => {
     tickTimer = setTimeout(() => {
       // early by a millisecond: still this minute. Late (the machine slept): the current one, not a backlog

@@ -3,13 +3,13 @@ title: Workflows
 description: Run steps in order and resume work after a wait, a sleep, or a restart.
 ---
 
-A workflow runs a sequence of steps that can pause. Use a workflow when one task needs to remember progress across pauses or restarts. Use listeners for independent reactions to an event. Use a cron for work on a schedule.
+A workflow runs a sequence of steps that can pause. It records progress across waits and restarts. Use listeners for independent reactions to an event.
 
 <Diagram caption="A booking holds its dates while the run waits for payment.">
   <Flow>
-    <Node title="Request" subtitle="Hold dates" />
+    <Node title="Sleep" subtitle="Hold dates for payment" />
     <Arrow n={1} />
-    <Node title="Reminder" subtitle="Send after 12 hours" />
+    <Node title="Step" subtitle="Queue a payment reminder" />
     <Arrow n={2} />
     <Node title="Wait for paid" subtitle="Release unpaid dates" tone="accent" />
   </Flow>
@@ -19,34 +19,62 @@ A workflow runs a sequence of steps that can pause. Use a workflow when one task
 
 Export the workflow and its step functions from their modules. The bookings example sleeps for 12 hours before it waits for payment.
 
-```ts
+```ts twoslash
+import { init } from "logic-sdk";
+import { z } from "zod";
+const { fn, workflow } = init<{ scope: object }>();
+const bookingInput = z.object({ bookingId: z.uuid() });
+const remindToPay = fn({ input: bookingInput, async handler() {} });
+const expire = fn({ input: bookingInput, async handler() {} });
+// ---cut---
 export const awaitPayment = workflow({
   input: bookingInput,
   waits: { paid: z.object({ chargeId: z.string() }) },
   async handler(ctx, { bookingId }) {
     await ctx.sleep({ delay: 12 * 60 * 60 * 1000 });
-    await ctx.run(remindToPay, { bookingId });
+    await ctx.step(remindToPay, { bookingId });
     const paid = await ctx.wait("paid", { timeout: 12 * 60 * 60 * 1000 });
-    if (paid === null) await ctx.run(expire, { bookingId });
+    if (paid === null) await ctx.step(expire, { bookingId }, { attempts: 5 });
   },
 });
 ```
 
-The reminder mutation emits an event only while the booking is pending. The event and the step result commit together. Replay uses the recorded result, so it queues one reminder. The expiry mutation releases the dates if the booking is still pending.
+The reminder step emits an event while the booking is pending. The expiry step releases the dates if the booking is still pending.
 
 ## Replay and steps
 
-Each turn starts the handler from the first line. When the handler reaches a recorded step, the SDK returns its recorded result or throws its recorded error. Base all code between steps on the input and recorded results. Read time or live data in a step.
+Each turn starts the handler from the first line. When the handler reaches a recorded step, the SDK returns its recorded result or throws its recorded error. Base all code between steps on the input and recorded results. Read time or live data in a step. A step's result is plain JSON. Return a time as an ISO string, not a `Date`.
 
-Await each step before you call the next step. Keep all effects inside steps. Each turn loads the scope saved at start. Step functions use that scope for their policies.
+Await each step before the next one. Keep all effects inside steps. The workflow's own ctx has no `db`. Each turn loads the scope saved at start and uses it for the policies of its steps.
 
-| Step | What the SDK records |
-|---|---|
-| Query | It records the result, so later turns can use the same value. |
-| Mutation | It commits the result in the same transaction as the mutation's writes. |
-| Action | It records the result after the action returns. A retry can call the provider again. |
+## Make a step safe to run twice
 
-Pass the action's `ctx.stepId` to the provider as its idempotency key. The key stays the same across retries and recovery. A crash before dispatch can use an attempt without calling the provider.
+Run any registered function with `ctx.step(fn, input, { attempts, step, unstableInput })`. All options are optional. The runner records the attempt before the function starts and its result after it returns.
+
+**A step can run again after its function commits. Make it safe to run twice, as you do for a listener.**
+
+- **Database writes.** Check your own row in the same transaction and stop if the work is complete.
+- **Provider calls.** Pass `ctx.stepId` as the provider's idempotency key. The key stays the same across attempts. Only the step function gets it.
+
+The bookings example stores `remindedAt` and emits the reminder in the same transaction. If the step runs again, it sees the stored time and stops.
+
+```ts
+export const remindToPay = fn({
+  input: bookingInput,
+  handler: (ctx, { bookingId }) => ctx.db.transaction(async (tx) => {
+    const booking = await lockBooking(tx, { accountId: ctx.scope.accountId, bookingId });
+    if (!booking) throw ctx.error.notFound();
+    if (booking.status !== "pending" || booking.remindedAt) return;
+    await tx.update(bookings).set({ remindedAt: ctx.now() })
+      .where(and(eq(bookings.accountId, ctx.scope.accountId), eq(bookings.id, bookingId)));
+    await ctx.emit(paymentReminder, { guestEmail: booking.guestEmail }, { db: tx });
+  }),
+});
+```
+
+The default is three attempts. For a provider without an idempotency key, set `attempts: 1`. If a crash leaves the last attempt without an outcome, the run fails with `unknownOutcome`. Inspect the provider before you retry. A crash before the function starts can also use an attempt.
+
+An unexpected step error uses an attempt. An `AppError` ends the step at once, except for a conflict with attempts left.
 
 ## Sleep, wait, and resume
 
@@ -54,20 +82,18 @@ Use `ctx.sleep({ delay })` for milliseconds or `ctx.sleep({ at })` for a date. T
 
 Each wait name has an object schema. An untimed wait returns the parsed value. A timed wait also returns `null` when its deadline expires.
 
-Start, resume, and cancel runs from mutations. These calls commit with the mutation's other writes. The checkout action runs a mutation that confirms the booking and supplies the charge ID.
+Start, resume, and cancel runs from functions. Each operation opens a transaction unless you supply one. Pass `{ db: tx }` to commit it with other writes.
 
 ```ts
-await ctx.start(awaitPayment, { bookingId }, { runId: bookingId });
-await ctx.resume(awaitPayment, bookingId, { wait: "paid", value: { chargeId } });
-await ctx.cancel(awaitPayment, bookingId);
+await ctx.start(awaitPayment, { bookingId }, { runId: bookingId, db: tx });
+await ctx.resume(awaitPayment, bookingId, { wait: "paid", value: { chargeId } }, { db: tx });
+await ctx.cancel(awaitPayment, bookingId, { db: tx });
 ```
 
 Pass `scope` in the start options to replace the caller's whole scope. The SDK saves it through `jobs.scope.store`.
 A start with the same ID and input returns `existing: true` and keeps the first scope.
 A start with different input throws `differentInput`. Resume and retry keep the stored scope.
-Pages read your rows, not runs. Use the row's ID as the `runId`, so the mutation that changes the row can resume the run.
-If a mutation catches an error from `ctx.start`, `ctx.resume`, or `ctx.cancel` and returns, commit still throws.
-The transaction rolls back.
+Read your rows to display application state. Use the row's ID as the `runId`, so the function that changes the row can resume the run. A run ID is unique for its workflow across all accounts. If two accounts can have the same row ID, put the account ID in the `runId` too.
 
 | Resume result | Meaning |
 |---|---|
@@ -76,11 +102,11 @@ The transaction rolls back.
 | `finished` | The run has status `done` or `cancelled`. The SDK stores no value. |
 | `missing` | The run does not exist. The SDK stores no value. |
 
-A wait takes the oldest inbox value for its name. For example, checkout can submit payment before the reminder sleep ends. Prevent duplicates in the mutation that resumes the run.
+A wait takes the oldest inbox value for its name. For example, checkout can submit payment before the reminder sleep ends. Prevent duplicates in the function that resumes the run.
 
-Cancellation ends a waiting, running, or failed run and clears its inbox. An action that the worker already admitted can still call its provider. The staff cancellation mutation also releases the booking's dates.
+Cancellation ends a waiting, running, or failed run and clears its inbox. A step in progress can still finish, but the runner discards its result.
 
-An action step's `ctx.signal` aborts when the worker detects cancellation. Pass the signal to `fetch` to stop the request.
+A step's `ctx.signal` aborts when the worker detects cancellation. Pass the signal to `fetch` to stop the request. A step function can cancel its own run in the same transaction as its writes.
 
 ## Change a workflow
 

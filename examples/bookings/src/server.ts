@@ -2,11 +2,12 @@ import { serve } from "@hono/node-server";
 import { RPCHandler } from "@orpc/server/fetch";
 import { Hono } from "hono";
 import { work } from "logic-sdk/node";
+
 import { db } from "./db/client";
-import { makeRegistry } from "./registry";
+import type { Role, Scope } from "./logic/policies";
+import { makeRegistry } from "./logic/registry";
+import { memoryPayments } from "./logic/services";
 import { router } from "./rpc";
-import type { Role, Scope } from "./scope";
-import { memoryPayments } from "./services";
 
 // One registry for the process: a long-lived Node server shares the pool and the definitions.
 const registry = makeRegistry(db, {
@@ -15,7 +16,10 @@ const registry = makeRegistry(db, {
 });
 
 const stop = work(registry);
-process.on("SIGTERM", async () => { await stop(); process.exit(0); });
+process.on("SIGTERM", async () => {
+  await stop();
+  process.exit(0);
+});
 
 // Demo auth: `x-user: ana:owner`. Put your real auth here (Better Auth, Clerk, a session cookie...).
 function scopeOf(req: Request): Scope {
@@ -33,8 +37,14 @@ const app = new Hono();
 // The API in src/rpc.ts, with a typed client for your frontend: createORPCClient<RouterClient<typeof router>>(new RPCLink({ url: "/rpc" }))
 const rpc = new RPCHandler(router);
 app.all("/rpc/*", async (c) => {
-  const { response } = await rpc.handle(c.req.raw, { prefix: "/rpc", context: { caller: registry.as(scopeOf(c.req.raw)) } });
+  const { response } = await rpc.handle(c.req.raw, {
+    prefix: "/rpc",
+    context: { caller: registry.as(scopeOf(c.req.raw)) },
+  });
+
   return response ?? c.notFound();
 });
 
-serve({ fetch: app.fetch, port: Number(process.env.PORT ?? 3000) }, (info) => console.log(`http://localhost:${info.port}`));
+serve({ fetch: app.fetch, port: Number(process.env.PORT ?? 3000) }, (info) =>
+  console.log(`http://localhost:${info.port}`),
+);

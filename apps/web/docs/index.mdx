@@ -5,38 +5,34 @@ description: Write business logic once and run it from any caller.
 
 Logic SDK holds the business logic of a TypeScript app: the layer between your routes and your database. You write each rule one time, as a function. Then a route, an AI agent, a job, a script or a test runs it the same way.
 
-<Diagram caption="Every caller runs the same functions, with the same policy, transaction and events.">
-  <Fan>
-    <Node slot="from" title="Caller" subtitle="Route, agent, job, test">
-      <Check>Runs as a scope</Check>
-    </Node>
-    <Node title="mutation" subtitle="One transaction" tone="accent">
-      <Check>Policy passed</Check>
-      <Check>Input is valid</Check>
-    </Node>
-    <Node title="Listeners" subtitle="Run after commit">
-      <Check>Email, sync, AI</Check>
-    </Node>
-  </Fan>
+<Diagram caption="A function checks its policy and input, then opens a transaction to confirm the booking.">
+  <Flow>
+    <Node title="Caller" subtitle="Route, agent, job, test" />
+    <Node title="fn" subtitle="Policy and input checks" tone="accent" />
+    <Node title="Transaction" subtitle="Booking and event" />
+    <Node title="Listener" subtitle="Email after commit" />
+  </Flow>
 </Diagram>
 
 ```ts
 /** Confirm a pending booking */
-export const confirm = mutation({
+export const confirm = fn({
   input: z.object({ bookingId: z.uuid() }),
   authorize: staff,
-
-  async handler(ctx, { bookingId }) {
-    const booking = await findBooking(ctx, bookingId);
-    if (booking.status !== "pending") throw ctx.error(notPending);
-
-    // another module, in the same transaction
-    await ctx.run(availability.hold, rangeOf(booking));
-    // listeners get it after commit
-    ctx.emit(confirmed, { bookingId });
-
-    return setStatus(ctx, booking.id, "confirmed");
-  },
+  handler: (ctx, { bookingId }) => ctx.db.transaction(async (tx) => {
+    const key = { accountId: ctx.scope.accountId, bookingId };
+    const booking = await lockBooking(tx, key);
+    if (!booking) throw ctx.error.notFound();
+    if (booking.status !== "pending") throw ctx.error(notPending, { status: booking.status });
+    const updated = await setStatus(tx, { ...key, status: "confirmed" });
+    await ctx.cancel(awaitPayment, updated.id, { db: tx });
+    await ctx.emit(confirmed, {
+      bookingId: updated.id,
+      enquiryId: updated.enquiryId,
+      guestEmail: updated.guestEmail,
+    }, { db: tx });
+    return updated;
+  }),
 });
 
 // a route, an agent, a job or a test: bind who calls, then run
@@ -45,26 +41,25 @@ await registry.as(scope).run(bookings.confirm, { bookingId });
 
 ## What you get
 
-- **One transaction across modules.** Nested mutations commit together. A failure anywhere rolls back all of them.
-- **Side effects after commit.** A mutation emits events. Listeners send the email only when the data is safe.
+- **One function.** Read or write data, or use your services. Open a transaction with your ORM when you write.
+- **One transaction across modules.** Pass `{ db: tx }` to each nested call. Their writes and jobs in a jobs table commit together.
+- **Side effects after commit.** With a jobs table, listeners only run for events that commit.
 - **Durable workflows.** A workflow sleeps, waits for a person and continues after a restart. Its runs stay in your database. [See workflows](/docs/concepts/workflows).
 - **A policy on every call.** `authorize` runs for a route, an agent, a job and a nested call.
 - **Typed errors.** A caller switches on error codes, and TypeScript checks each code.
 - **Tests without mocks.** Each test runs on a real database, in a transaction that rolls back.
 - **Any runtime.** Node, Bun and Cloudflare Workers, with any framework. No decorators, classes or code generation.
 
-## The six kinds
+## The four kinds
 
-| Kind | Use it for | Transaction |
-|---|---|---|
-| `query` | Read data | The caller's, if any |
-| `mutation` | Change data | One, shared by nested mutations |
-| `action` | Payments, email, AI, any network call | None |
-| `listener` | React to an event | None, runs after commit |
-| `cron` | Work on a schedule | None |
-| `workflow` | Steps that pause for hours or days | One per mutation step |
+| Kind | Use it for |
+|---|---|
+| `fn` | Read, write or call a service |
+| `listener` | React to an event |
+| `cron` | Work on a schedule |
+| `workflow` | Steps that pause for hours or days |
 
-Services (a mailer, a payment client) reach only actions, listeners and crons. A mutation can roll back, and an email cannot come back.
+A transaction can roll back, and an email cannot come back. Emit an event in the transaction, and send the email in a listener.
 
 <CardGroup cols={2}>
   <Card title="Installation" href="/docs/installation" icon="download">

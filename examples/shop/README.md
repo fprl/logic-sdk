@@ -21,9 +21,10 @@ src/
   logic/           the app: the same on every host
     init.ts        Config and the definers
     policies.ts    who is calling (Scope), then the policies: anyone, signedIn, staff
-    catalog/       products: list, reserve, release
-    orders/        orders: place, cancel, ship, mine, the receipt
+    catalog.ts     products: list, reserve, release
+    orders.ts      orders: place, cancel, ship, mine, the receipt
     modules.ts     the module list for every registry
+  db/schema.ts     the tables
   shop/            the registry, once per host: what each one wires in
     node.ts        Node or Bun: one pool, jobs in Postgres
     worker.ts      Workers: shopFor(env, ctx), Hyperdrive per request, jobs in Queues behind an outbox

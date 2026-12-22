@@ -1,4 +1,5 @@
 import { afterEach, expect, jest, test } from "bun:test";
+
 import { work } from "../../src/node.ts";
 
 afterEach(() => jest.useRealTimers());
@@ -30,6 +31,7 @@ function fake(options: { tickTakes?: number; jobs?: number } = {}) {
       },
     },
   };
+
   return { registry, ticked, claims: () => claims };
 }
 
@@ -81,17 +83,24 @@ test("while claims throw (the database is down), each is reported and the slot w
       },
     },
   };
+
   const quiet = console.error;
   console.error = () => {};
-  const stop = work(registry, { pollEvery: 2_000, onError: (error) => {
-    errors.push(error);
-    throw new Error("pager down");
-  } });
+
+  const stop = work(registry, {
+    pollEvery: 2_000,
+    onError: (error) => {
+      errors.push(error);
+      throw new Error("pager down");
+    },
+  });
+
   try {
     for (let i = 0; i < 6; i++) {
       await flush();
       jest.advanceTimersByTime(30_000);
     }
+
     await flush();
     const waits = at.slice(1).map((t, i) => t - at[i]!);
     expect(waits.slice(0, 5)).toEqual([4_000, 8_000, 16_000, 30_000, 30_000]);
@@ -117,6 +126,7 @@ test("stop() takes no new jobs, and resolves once the running ones finish", asyn
       },
     },
   };
+
   const stop = work(registry, { concurrency: 2 });
   await flush();
   let stopped = false;
@@ -133,16 +143,22 @@ test("a wake during an empty sweep skips the poll delay", async () => {
   const first = Promise.withResolvers<typeof none>();
   let wake!: (count: number) => void;
   let claims = 0;
-  const stop = work({ jobs: {
-    attach(worker) {
-      wake = worker.wake;
-      return () => {};
+  const stop = work(
+    {
+      jobs: {
+        attach(worker) {
+          wake = worker.wake;
+          return () => {};
+        },
+        tick: async () => [],
+        async sweep() {
+          return ++claims === 1 ? first.promise : none;
+        },
+      },
     },
-    tick: async () => [],
-    async sweep() {
-      return ++claims === 1 ? first.promise : none;
-    },
-  } }, { pollEvery: 60_000 });
+    { pollEvery: 60_000 },
+  );
+
   try {
     wake(1);
     first.resolve(none);
@@ -156,9 +172,16 @@ test("a wake during an empty sweep skips the poll delay", async () => {
 test("stop() finishes when an in-flight sweep returns no work", async () => {
   jest.useFakeTimers();
   const sweeping = Promise.withResolvers<typeof none>();
-  const stop = work({ jobs: { attach: () => () => {}, tick: async () => [], sweep: () => sweeping.promise } }, { pollEvery: 60_000 });
+  const stop = work(
+    { jobs: { attach: () => () => {}, tick: async () => [], sweep: () => sweeping.promise } },
+    { pollEvery: 60_000 },
+  );
+
   let stopped = false;
-  const stopping = stop().then(() => { stopped = true; });
+  const stopping = stop().then(() => {
+    stopped = true;
+  });
+
   sweeping.resolve(none);
   await flush();
   expect(stopped).toBe(true);
@@ -167,7 +190,10 @@ test("stop() finishes when an in-flight sweep returns no work", async () => {
 
 test("stop() gives up on stuck work after its timeout, so a shutdown can't hang", async () => {
   jest.useFakeTimers({ now: new Date("2026-11-23T09:00:00Z") });
-  const registry = { jobs: { attach: () => () => {}, tick: async () => [], sweep: () => new Promise<typeof none>(() => {}) } }; // a job that never returns
+  const registry = {
+    jobs: { attach: () => () => {}, tick: async () => [], sweep: () => new Promise<typeof none>(() => {}) },
+  }; // a job that never returns
+
   const stop = work(registry);
   let stopped = false;
   const stopping = stop({ timeout: 5_000 }).then(() => void (stopped = true));
@@ -193,6 +219,7 @@ test("ticks stuck on an unreachable database don't pile up: past ten, a minute i
       sweep: async () => none,
     },
   };
+
   const stop = work(registry, { onError: (e) => errors.push((e as Error).message) });
   jest.advanceTimersByTime(12 * 60_000);
   expect(ticked).toHaveLength(10);
@@ -200,6 +227,7 @@ test("ticks stuck on an unreachable database don't pile up: past ten, a minute i
     expect.stringMatching(/skipped the 2026-11-23T09:11:00\.000Z tick: 10 earlier ticks are still running/),
     expect.stringMatching(/09:12/),
   ]);
+
   void stop({ timeout: 0 });
 });
 
@@ -220,6 +248,7 @@ test("queues: work() hands its queues to attach and to every claim, and stop() d
       },
     },
   };
+
   const stop = work(registry, { queues: ["mail", "default"], pollEvery: 60_000 });
   await flush();
   await stop();

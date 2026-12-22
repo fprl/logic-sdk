@@ -3,12 +3,12 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./registry": "./src/registry.ts",
+    "./registry": "./src/logic/registry.ts",
     "./db": "./src/db/client.ts",
-    "./scope": "./src/scope.ts",
-    "./services": "./src/services.ts",
-    "./bookings": "./src/bookings/index.ts",
-    "./properties": "./src/properties/index.ts"
+    "./scope": "./src/logic/policies.ts",
+    "./services": "./src/logic/services.ts",
+    "./bookings": "./src/logic/bookings/index.ts",
+    "./properties": "./src/logic/properties.ts"
   },
   "scripts": {
     "db": "docker compose up -d",
@@ -20,17 +20,17 @@
     "logic-sdk": "logic-sdk"
   },
   "dependencies": {
-    "logic-sdk": "workspace:*",
     "@hono/node-server": "^2.1.9",
     "@orpc/server": "2.0.0-beta.51",
     "drizzle-orm": "1.0.0-rc.6",
     "hono": "^4.13.19",
+    "logic-sdk": "workspace:*",
     "postgres": "^4.1.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@logic-sdk/cli": "workspace:*",
     "@electric-sql/pglite": "^0.5.16",
+    "@logic-sdk/cli": "workspace:*",
     "@orpc/client": "2.0.0-beta.51",
     "tsx": "^4.23.15",
     "vitest": "^5.1.1"

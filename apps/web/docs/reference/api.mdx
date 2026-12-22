@@ -9,8 +9,11 @@ description: Look up registry options, definers, callers, and context members.
 
 ## `init`
 
-```ts
-const { query, mutation, action, event, listener, cron, workflow, error, createRegistry } = init<Config>();
+```ts twoslash
+import { init } from "logic-sdk";
+type Config = { scope: { actor: string | null } };
+// ---cut---
+const { fn, event, listener, cron, workflow, error, createRegistry } = init<Config>();
 ```
 
 {/* source: packages/logic-sdk/src/core/types.ts (Config) */}
@@ -18,8 +21,8 @@ const { query, mutation, action, event, listener, cron, workflow, error, createR
 | Field | Type |
 |---|---|
 | `scope` | Required. App-defined scope. |
-| `db` | Shared database type or `ReadWrite<Reader, Tx>`. |
-| `services` | Dependencies for actions, listeners, and crons. |
+| `db` | Your ORM's database type, which must also accept its transactions. |
+| `services` | Dependencies for functions, listeners, and crons. |
 | `config` | Plain settings for every `ctx`. |
 | `meta` | Metadata shape for functions, listeners, and crons. |
 
@@ -27,11 +30,11 @@ const { query, mutation, action, event, listener, cron, workflow, error, createR
 
 Use the same `init` for the registry and its definitions.
 
-Mutations need a database adapter. If `init` declares `db`, supply `database`. Supply `services` and `config` if their types require fields. Module keys prefix IDs.
+If `init` declares `db`, supply `database`. Supply `services` and `config` if their types require fields. Module keys prefix IDs.
 
 <AutoTypeTable path="../../packages/logic-sdk/src/core/types.ts" name="RegistryOptions" />
 
-By default, `wrap` runs `next()`, `onError` logs to `console.error`, and `now` reads the clock.
+By default, `wrap` runs `next()`, `onError` logs to `console.error`, and `now` reads the clock. Delivery starts when a call that did not receive a database ends. See the [delivery rules](/docs/concepts/jobs#delivery).
 
 ### Database options
 
@@ -68,30 +71,32 @@ Omit input only if its type permits `undefined`.
 
 ## Context members
 
-| Member | Query | Mutation | Action | Listener | Cron |
-|---|---|---|---|---|---|
-| `scope`, `config`, `error`, `now()` | Yes | Yes | Yes | Yes | Yes |
-| `run` | Queries | Queries and mutations | All functions | All functions | All functions |
-| `db` | Reader | Transaction | | | |
-| `services`, `signal` | | | Yes | Yes | Yes |
-| `emit`, `schedule` | | Yes | | | |
-| `start`, `resume`, `cancel` | | Yes | | | |
-| `stepId` | | | In an action step | | |
-| `event` | | | | Yes | |
-| `cron` | | | | | Yes |
+A function, listener, and cron share the same `Ctx<Config>` members. Listeners and crons also have one member for their job.
 
-- **`db`.** Nested queries use the open transaction.
-- **`event`.** Includes `id`, `name`, parsed `payload`, `occurredAt`, and `attempt`.
-- **`cron`.** Includes `id`, `scheduledAt`, and `attempt`.
-- **`signal`.** Comes from the call or the listener's timeout.
+{/* source: packages/logic-sdk/src/core/types.ts (Ctx, ListenerCtx, CronCtx, DbOptions) */}
 
-{/* source: packages/logic-sdk/src/core/types.ts (context interfaces) */}
+| Member | Result |
+|---|---|
+| `scope`, `config` | The caller's scope and the app's plain settings. |
+| `error`, `now()` | Raise app errors and get the current time. |
+| `db` | The database or transaction as `Config["db"]` when declared. |
+| `services` | The app's clients and other dependencies. |
+| `signal` | The caller's abort signal, the listener's timeout signal, or the workflow turn's signal. |
+| `stepId` | The provider idempotency key in a workflow step. Otherwise `undefined`. |
+| `run(fn, input?, options?)` | Runs a function. Options accept `scope`, `signal`, and `db`. |
+| `emit(event, payload, { db }?)` | Queues an event. Resolves to `{ id, name, payload, occurredAt }`. |
+| `schedule(fn, input, options)` | Queues a scheduled call. Options include `db`. Resolves to `void`. |
+| `start`, `resume`, `cancel` | [Workflow operations](#workflow-operations). |
+| `event` (listener only) | `id`, `name`, parsed `payload`, `occurredAt`, and `attempt`. |
+| `cron` (cron only) | `id`, `scheduledAt`, and `attempt`. |
+
+Await all six methods that accept `db`. Pass `{ db: tx }` to each method inside a transaction. `caller.run` and `caller.try` start outside a transaction and take no `db` option.
 
 ## Definers
 
 Each definer's `id` accepts ASCII letters, digits, `_`, and `-`. It defaults to the export name. Preserve IDs that queued jobs or clients reference.
 
-### `query`, `mutation`, `action`
+### `fn`
 
 {/* source: packages/logic-sdk/src/core/types.ts (Def) */}
 
@@ -154,28 +159,29 @@ Workflow inputs, scope, step results, and outputs use plain data. Use JSON value
 
 | Call | Result |
 |---|---|
-| `ctx.run(fn, input?, options?)` | Runs a registered query, mutation, or action step. Replay uses its recorded result or error. |
+| `ctx.step(fn, input?, { attempts?, step?, unstableInput? }?)` | Runs a registered function step. Replay uses its recorded result or error. |
 | `ctx.sleep({ delay, step? })` | Waits for a duration in milliseconds. |
 | `ctx.sleep({ at, step? })` | Waits until a `Date`. |
 | `ctx.wait(name, { timeout?, step? }?)` | Returns the named wait's parsed value. A timed wait can return `null` on expiry. |
 
-`ctx.workflow` has `runId`, `name`, and `createdAt`. Use `ctx.error` to raise an app error.
+`ctx.workflow` has `runId`, `name`, and `createdAt`. Use `ctx.error` to raise an app error. The workflow context has no `db`.
 
 Use `step` to give a step a stable name. The SDK counts repeated uses of a name. Function steps default to the function ID. A wait uses its wait name. A sleep uses `sleep`.
 
-For `ctx.run`, set `attempts` to change the default of one attempt. A step with attempts left can retry a conflict or an unexpected error. Set `unstableInput: true` only if replay can use a recorded result for changed input.
+`attempts` defaults to three. A step with attempts left can retry a conflict or an unexpected error. Make steps [safe to run twice](/docs/concepts/workflows#make-a-step-safe-to-run-twice).
+Set `unstableInput: true` only if replay can use a recorded result for changed input.
 
-An action step gets `ctx.stepId` for provider idempotency. Other action calls get `undefined`.
+A step function gets `ctx.stepId` for provider idempotency. Other calls get `undefined`.
 
 ### Workflow operations
 
-Call the first three operations in a mutation. They share its transaction.
+The first three operations use a database from their options or from the caller that passed it. Otherwise each opens its own transaction.
 
 | Call | Result |
 |---|---|
-| `ctx.start(workflow, input?, { runId?, scope? }?)` | Returns `{ runId, existing }`. Omit `runId` for a UUID. |
-| `ctx.resume(workflow, runId, { wait, value })` | Returns `"resumed"`, `"kept"`, `"finished"`, or `"missing"`. The selected wait schema defines the type of `value`. |
-| `ctx.cancel(workflow, runId)` | Returns `true` if the run changed to cancelled. |
+| `ctx.start(workflow, input?, { runId?, scope?, db? }?)` | Returns `{ runId, existing }`. Omit `runId` for a UUID. |
+| `ctx.resume(workflow, runId, { wait, value }, { db }?)` | Returns `"resumed"`, `"kept"`, `"finished"`, or `"missing"`. The selected wait schema defines the type of `value`. |
+| `ctx.cancel(workflow, runId, { db }?)` | Returns `true` if the run changed to cancelled. |
 | `registry.workflows.get(workflow \| id, runId)` | Returns a `WorkflowRun<I, O>` or `null`. With an ID, `I` and `O` are `unknown`. |
 | `registry.workflows.retry(workflow, runId)` | Returns `true` if the run failed and the SDK queued it for retry. |
 | `registry.workflows.cancel(workflow \| id, runId)` | Cancels a run with the same rules as `ctx.cancel`. |

@@ -17,6 +17,7 @@ const IN_PROCESS: JobsAdapter = {
         await once();
         continue;
       }
+
       const mine = (lastOfKey.get(key) ?? Promise.resolve()).then(once);
       const settled = mine.catch(() => {});
       lastOfKey.set(key, settled);
@@ -28,8 +29,10 @@ const IN_PROCESS: JobsAdapter = {
     }
   },
 };
+
 /**
- * Default adapter: runs each job right after commit, in this process, one try (like Laravel's sync queue). It can't
- * hold a job for later, so a `delay` or a waiting `ctx.schedule` is refused. Lost on crash: use `databaseQueue` when that matters.
+ * Default adapter: runs each delivered job in this process, one try (like Laravel's sync queue). Jobs go out at the end
+ * of the call that wasn't handed a db. It can't hold a job for later, so a `delay` or a waiting `ctx.schedule`
+ * is refused. Lost on crash: use `databaseQueue` when that matters.
  */
 export const inProcess = (): JobsAdapter => IN_PROCESS;

@@ -1,9 +1,10 @@
+import { expect, test } from "bun:test";
 // A listener's and a cron's `failed`, and queues: declared once, refused when unknown, routed by the adapter.
 import { z } from "zod";
-import { expect, test } from "bun:test";
-import { type FailureInfo, type Job, type JobsAdapter } from "../../src/index.ts";
+
 import { cloudflareQueue } from "../../src/cloudflare.ts";
-import { createRegistry, action, cron, event, inline, listener, mutation, system } from "../support/app.ts";
+import type { FailureInfo, Job, JobsAdapter } from "../../src/index.ts";
+import { createRegistry, fn, cron, event, inline, listener, system } from "../support/app.ts";
 import { memoryDatabase } from "../support/memory-db.ts";
 
 const happened = event({ payload: z.object({ orderId: z.string(), boom: z.boolean() }) });
@@ -17,7 +18,13 @@ const job = (payload: object, attempts = 2): Job => ({
 
 test("failed: runs once the last try fails, with the handler's ctx, the payload and the error; not on a retry", async () => {
   const seen: string[] = [];
-  const flag = mutation({ input: z.object({ orderId: z.string() }), async handler(ctx, { orderId }) { seen.push(`flagged ${orderId} as ${ctx.scope.actor}`); } });
+  const flag = fn({
+    input: z.object({ orderId: z.string() }),
+    async handler(ctx, { orderId }) {
+      seen.push(`flagged ${orderId} as ${ctx.scope.actor}`);
+    },
+  });
+
   const send = listener({
     event: () => happened,
     attempts: 2,
@@ -29,7 +36,13 @@ test("failed: runs once the last try fails, with the handler's ctx, the payload 
       await ctx.run(flag, { orderId });
     },
   });
-  const r = createRegistry({ modules: { x: { happened, send, flag } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: () => {} });
+
+  const r = createRegistry({
+    modules: { x: { happened, send, flag } },
+    database: { adapter: memoryDatabase() },
+    jobs: inline,
+    onError: () => {},
+  });
 
   await expect(r.jobs.run(job({ orderId: "o1", boom: true }), { attempt: 1 })).rejects.toThrow("mail down"); // a try left
   expect(seen).toEqual([]);
@@ -38,7 +51,10 @@ test("failed: runs once the last try fails, with the handler's ctx, the payload 
 
   seen.length = 0;
   expect(await r.jobs.run(job({ orderId: "o2", boom: false }), { attempt: 3 })).toEqual("failed"); // its last try never finished
-  expect(seen).toEqual(["failed o2 on try 3: [logic-sdk] x.send@e has used its 2 attempt(s): the last one never finished (crashed or outlived the lease), or its result wasn't recorded.", "flagged o2 as a"]);
+  expect(seen).toEqual([
+    "failed o2 on try 3: [logic-sdk] x.send@e has used its 2 attempt(s): the last one never finished (crashed or outlived the lease), or its result wasn't recorded.",
+    "flagged o2 as a",
+  ]);
 
   seen.length = 0;
   expect(await r.jobs.run(job({ orderId: 3 }))).toEqual("failed"); // a stale payload: nothing typed to pass it
@@ -49,10 +65,21 @@ test("failed: a throw is reported, and the job stays failed", async () => {
   const reported: FailureInfo[] = [];
   const send = listener({
     event: () => happened,
-    async handler() { throw new Error("mail down"); },
-    async failed() { throw new Error("flag down"); },
+    async handler() {
+      throw new Error("mail down");
+    },
+    async failed() {
+      throw new Error("flag down");
+    },
   });
-  const r = createRegistry({ modules: { x: { happened, send } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: (_e, info) => reported.push(info) });
+
+  const r = createRegistry({
+    modules: { x: { happened, send } },
+    database: { adapter: memoryDatabase() },
+    jobs: inline,
+    onError: (_e, info) => reported.push(info),
+  });
+
   expect(await r.jobs.run(job({ orderId: "o1", boom: true }, 1))).toEqual("failed");
   expect(reported).toEqual([
     expect.objectContaining({ source: "x.send", outcome: "failed" }),
@@ -65,39 +92,86 @@ test("failed on a cron: its own scope and run", async () => {
   const nightly = cron({
     schedule: "0 3 * * *",
     scope: system,
-    async handler() { throw new Error("report down"); },
-    async failed(ctx, error) { seen.push(`${ctx.cron.id} ${ctx.cron.scheduledAt} as ${ctx.scope.actor}: ${(error as Error).message}`); },
+    async handler() {
+      throw new Error("report down");
+    },
+    async failed(ctx, error) {
+      seen.push(`${ctx.cron.id} ${ctx.cron.scheduledAt} as ${ctx.scope.actor}: ${(error as Error).message}`);
+    },
   });
-  const r = createRegistry({ modules: { x: { nightly } }, database: { adapter: memoryDatabase() }, jobs: inline, onError: () => {}, now: () => new Date("2026-07-01T03:00:10Z") });
+
+  const r = createRegistry({
+    modules: { x: { nightly } },
+    database: { adapter: memoryDatabase() },
+    jobs: inline,
+    onError: () => {},
+    now: () => new Date("2026-07-01T03:00:10Z"),
+  });
+
   await r.jobs.tick();
   expect(seen).toEqual(["x.nightly 2026-07-01T03:00:00.000Z as system: report down"]);
 });
 
 const placed = event({ payload: z.object({ id: z.string() }) });
-const place = mutation({ input: z.object({ id: z.string() }), async handler(ctx, input) { ctx.emit(placed, input); } });
-const remind = action({ async handler() {} });
-const later = mutation({ input: z.object({ queue: z.string() }), async handler(ctx, { queue }) { ctx.schedule(remind, undefined, { delay: 0, queue }); } });
+const place = fn({
+  input: z.object({ id: z.string() }),
+  async handler(ctx, input) {
+    await ctx.emit(placed, input);
+  },
+});
+
+const remind = fn({ async handler() {} });
+const later = fn({
+  input: z.object({ queue: z.string() }),
+  async handler(ctx, { queue }) {
+    await ctx.schedule(remind, undefined, { delay: 0, queue });
+  },
+});
+
 const mail = listener({ event: () => placed, queue: "mail", async handler() {} });
 const index = listener({ event: () => placed, async handler() {} });
 const keeps = (queues: JobsAdapter["queues"]): JobsAdapter => ({ queues, async deliver() {} });
-const make = (adapter: JobsAdapter, queues?: string[], modules: object = { place, placed, mail, index, remind, later }) =>
-  createRegistry({ modules: { x: modules as never }, database: { adapter: memoryDatabase() }, jobs: { adapter, queues, scope: { load: (_ctx, s) => s } } });
+const make = (
+  adapter: JobsAdapter,
+  queues?: string[],
+  modules: object = { place, placed, mail, index, remind, later },
+) =>
+  createRegistry({
+    modules: { x: modules as never },
+    database: { adapter: memoryDatabase() },
+    jobs: { adapter, queues, scope: { load: (_ctx, s) => s } },
+  });
 
 test("queues: an undeclared name is refused at createRegistry, at ctx.schedule, at a sweep and at a worker", async () => {
-  expect(() => make(keeps(true))).toThrow(`[logic-sdk] x.mail has queue "mail", which jobs.queues doesn't declare (default).`);
+  expect(() => make(keeps(true))).toThrow(
+    `[logic-sdk] x.mail has queue "mail", which jobs.queues doesn't declare (default).`,
+  );
+
   expect(() => make(keeps(true), ["default"])).toThrow(/takes names besides "default"/);
   expect(() => make(keeps(true), ["mail", "mail"])).toThrow(/lists a queue twice/);
   const r = make(keeps(true), ["mail"]);
-  await expect(r.as({ actor: "a", locale: "es" }).run(later, { queue: "mial" })).rejects.toThrow(`ctx.schedule(x.remind) has queue "mial"`);
+  await expect(r.as({ actor: "a", locale: "es" }).run(later, { queue: "mial" })).rejects.toThrow(
+    `ctx.schedule(x.remind) has queue "mial"`,
+  );
+
   await expect(r.jobs.sweep({ queues: ["mial"] })).rejects.toThrow(`jobs.sweep({ queues }) has queue "mial"`);
   expect(() => r.jobs.attach({ wake() {}, queues: ["mial"] })).toThrow(`A worker has queue "mial"`);
 });
 
 test("queues: an adapter that keeps one queue is refused, and one with a list needs every queue, default included", () => {
-  expect(() => make({ async deliver() {} }, ["mail"])).toThrow(/jobs\.queues declares mail, but your jobs adapter keeps every job in one queue/);
+  expect(() => make({ async deliver() {} }, ["mail"])).toThrow(
+    /jobs\.queues declares mail, but your jobs adapter keeps every job in one queue/,
+  );
+
   const binding = { sendBatch: async () => {} };
-  expect(() => make(cloudflareQueue(binding), ["mail"])).toThrow(/cloudflareQueue\(queue\), keeps every job in one queue/);
-  expect(() => make(cloudflareQueue({ mail: binding }), ["mail"])).toThrow(`has no queue for "default": give it one (it has mail)`);
+  expect(() => make(cloudflareQueue(binding), ["mail"])).toThrow(
+    /cloudflareQueue\(queue\), keeps every job in one queue/,
+  );
+
+  expect(() => make(cloudflareQueue({ mail: binding }), ["mail"])).toThrow(
+    `has no queue for "default": give it one (it has mail)`,
+  );
+
   expect(() => make(cloudflareQueue({ default: binding, mail: binding }), ["mail"])).not.toThrow();
 });
 
@@ -111,6 +185,7 @@ test("cloudflareQueue: each job goes to its queue's binding", async () => {
       }
     },
   });
+
   const adapter = cloudflareQueue({ default: binding("default"), mail: binding("mail") });
   await make(adapter, ["mail"]).as({ actor: "a", locale: "es" }).run(place, { id: "o1" });
   expect(to).toEqual({ default: ["x.index"], mail: ["x.mail"] });

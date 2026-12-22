@@ -1,10 +1,10 @@
 import { z } from "zod";
-import { error, member, mutation } from "../logic";
+import { error, member, fn } from "../logic";
 
 export const outOfStock = error();
 
 /** Raises its own error and runs recount, which runs it back: a cycle */
-export const reserve = mutation({
+export const reserve = fn({
   input: z.object({ sku: z.string() }),
   async handler(ctx, { sku }) {
     if (!sku) throw ctx.error(outOfStock);
@@ -13,7 +13,7 @@ export const reserve = mutation({
 });
 
 /** A policy and a notFound of its own */
-export const recount = mutation({
+export const recount = fn({
   input: z.object({ sku: z.string() }),
   authorize: member,
   async handler(ctx, { sku }) {

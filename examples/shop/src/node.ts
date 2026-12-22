@@ -1,6 +1,7 @@
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { work } from "logic-sdk/node";
+
 import { api, scopeOf, type Api } from "./api";
 import { shop } from "./shop/node";
 

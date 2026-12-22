@@ -31,9 +31,9 @@ export interface WorkflowsSql {
   loadReplay: string;
   /** (workflow, runId): journal for replay. */
   listSteps: string;
-  /** (workflow, runId): the unresolved action, if any, read under the run lock. */
+  /** (workflow, runId): the unresolved step, if any, read under the run lock. */
   inFlight: string;
-  /** (workflow, runId, step): current journal entry for reconciliation. */
+  /** (workflow, runId, step): current journal entry under the run lock. */
   getStep: string;
   /** (receipt, now, leaseExpiry, workflow, runId): claim a selected and locked eligible run. */
   claim: string;
@@ -41,7 +41,7 @@ export interface WorkflowsSql {
   extend: string;
   /** Count entries under a run lock before admitting a new one. */
   countSteps: string;
-  /** Insert if absent, with the current run fence (or a self-cancellation already authorized in this transaction). */
+  /** Insert if absent, with the current run fence. */
   insertStep: string;
   /** Guard on original kind, identity, status and attempts, including selective operator resets. Return the affected key. */
   updateStep: string;
@@ -61,8 +61,6 @@ export interface WorkflowsSql {
   retry: string;
   /** (now, workflow, runId): cancel a locked waiting, running or failed run. */
   cancel: string;
-  /** (workflow, runId, receipt, clockOverride): cancel the current mutation step's own run. */
-  cancelOwnRun: string;
   /** (workflow, runId, wait, value): append at the next seq under the run lock. */
   keep: string;
   /** (workflow, runId, wait): find the lowest matching seq under the run lock. */
@@ -119,8 +117,14 @@ export interface WorkflowSweep {
   run(claim: WorkflowClaim): Promise<"done" | "failed" | "retrying">;
 }
 
-export const workflowWake = (workflow: string, runId: string): WorkflowJob =>
-  ({ kind: "workflow", id: crypto.randomUUID(), workflow, runId, queue: "default", attempts: 1 });
+export const workflowWake = (workflow: string, runId: string): WorkflowJob => ({
+  kind: "workflow",
+  id: crypto.randomUUID(),
+  workflow,
+  runId,
+  queue: "default",
+  attempts: 1,
+});
 
 /* oxlint-disable unicorn/no-thenable -- Lifecycle branches store a decision in then. */
 type Branch<F, D> = { when: (facts: F) => boolean; then: D };
@@ -145,6 +149,7 @@ const start: Cell<{ equalInput: boolean }, "existing" | "differentInput"> = [
   { when: ({ equalInput }) => equalInput, then: "existing" },
   { otherwise: "differentInput" },
 ];
+
 const WORKFLOW_LIFECYCLE: Record<WorkflowRunStatus, RunCells> = {
   waiting: {
     claim: [
@@ -166,7 +171,9 @@ const WORKFLOW_LIFECYCLE: Record<WorkflowRunStatus, RunCells> = {
     resume: [{ otherwise: "keep" }],
   },
   done: {
-    claim: no, cancel: no, resume: [{ otherwise: "finished" }],
+    claim: no,
+    cancel: no,
+    resume: [{ otherwise: "finished" }],
   },
   failed: {
     claim: no,
@@ -174,11 +181,13 @@ const WORKFLOW_LIFECYCLE: Record<WorkflowRunStatus, RunCells> = {
     resume: [{ otherwise: "keep" }],
   },
   cancelled: {
-    claim: no, cancel: no, resume: [{ otherwise: "finished" }],
+    claim: no,
+    cancel: no,
+    resume: [{ otherwise: "finished" }],
   },
 };
 
-type Settlement = { misuse: boolean; unresolvedAction: boolean };
+type Settlement = { misuse: boolean; unresolvedStep: boolean };
 type SettlementFailure = "failMisuse" | "failUnknownOutcome";
 type SettlementFacts = {
   parkSleep: Settlement & { eligible: boolean };
@@ -193,14 +202,11 @@ type SettlementDecision = {
 
 const beforeSettlement = [
   { when: ({ misuse }: Settlement) => misuse, then: "failMisuse" },
-  { when: ({ unresolvedAction }: Settlement) => unresolvedAction, then: "failUnknownOutcome" },
+  { when: ({ unresolvedStep }: Settlement) => unresolvedStep, then: "failUnknownOutcome" },
 ] as const;
+
 const runSettlement: Table<SettlementFacts, SettlementDecision> = {
-  parkSleep: [
-    ...beforeSettlement,
-    { when: ({ eligible }) => eligible, then: "parkSleep" },
-    { otherwise: "rejected" },
-  ],
+  parkSleep: [...beforeSettlement, { when: ({ eligible }) => eligible, then: "parkSleep" }, { otherwise: "rejected" }],
   parkWait: [
     ...beforeSettlement,
     { when: ({ eligible }) => !eligible, then: "rejected" },
@@ -218,7 +224,7 @@ export function decideSettlement<K extends keyof SettlementFacts>(operation: K, 
   return decide<SettlementFacts[K], SettlementDecision[K]>(runSettlement[operation], facts);
 }
 
-export type StepKind = "query" | "mutation" | "action" | "sleep" | "wait";
+export type StepKind = "fn" | "sleep" | "wait";
 export type StepStatus = "open" | "in_flight" | "retry" | "done" | "error";
 type StepSource = StepStatus | "absent";
 type Replay = { matches: boolean; blockedByUnresolved: boolean; hasRoom: boolean };
@@ -226,7 +232,7 @@ type Reservation = { matches: boolean; hasBudget: boolean; inherited: boolean; h
 type Outcome = { expected: boolean };
 type StepFacts = {
   registerTimer: { hasRoom: boolean };
-  reserveAction: Reservation;
+  reserve: Reservation;
   success: Outcome;
   terminalError: Outcome;
   backoff: Outcome;
@@ -235,11 +241,11 @@ type StepFacts = {
 };
 type StepDecision = {
   registerTimer: "registerSleep" | "registerWait" | "limit";
-  reserveAction: "admit" | "readmit" | "recoverReservation" | "limit";
-  success: "recordSuccess" | "settleActionSuccess";
-  terminalError: "recordError" | "settleActionError";
-  backoff: "recordRetry" | "settleActionRetry";
-  replay: "dispatch" | "reserve" | "recover" | "return" | "throw" | "register" | "diverged" | "unknownOutcome" | "limit";
+  reserve: "admit" | "readmit" | "recoverReservation" | "limit";
+  success: "done";
+  terminalError: "error";
+  backoff: "retry";
+  replay: "reserve" | "recover" | "return" | "throw" | "register" | "diverged" | "unknownOutcome" | "limit";
   operatorReset: "keep" | "resetError" | "resetUnresolved";
 };
 type StepCells = Table<StepFacts, { [K in keyof StepDecision]: StepDecision[K] | "invalid" | "rejected" }>;
@@ -247,50 +253,39 @@ type StepCells = Table<StepFacts, { [K in keyof StepDecision]: StepDecision[K] |
 const reject = [{ otherwise: "rejected" }] as const;
 const keep = [{ otherwise: "keep" }] as const;
 const invalid = [{ otherwise: "invalid" }] as const;
-const noWrites = { registerTimer: reject, reserveAction: reject, success: reject, terminalError: reject, backoff: reject };
+const noWrites = { registerTimer: reject, reserve: reject, success: reject, terminalError: reject, backoff: reject };
 const invalidEntry = {
-  registerTimer: invalid, reserveAction: invalid, success: invalid, terminalError: invalid, backoff: invalid,
-  replay: invalid, operatorReset: invalid,
+  registerTimer: invalid,
+  reserve: invalid,
+  success: invalid,
+  terminalError: invalid,
+  backoff: invalid,
+  replay: invalid,
+  operatorReset: invalid,
 };
+
 const replayNew = [
   { when: ({ blockedByUnresolved }: Replay) => blockedByUnresolved, then: "unknownOutcome" },
   { when: ({ matches }: Replay) => !matches, then: "diverged" },
 ] as const;
+
 const replayAbsent = [...replayNew, { when: ({ hasRoom }: Replay) => !hasRoom, then: "limit" }] as const;
 const replaySettled = { when: ({ matches }: Replay) => !matches, then: "diverged" } as const;
 const expectedWrite = ({ expected }: Outcome) => expected;
 const canReserve = ({ matches, hasBudget }: Reservation) => matches && hasBudget;
 
-const functionEntry: StepCells = {
-  ...noWrites,
-  success: [{ when: expectedWrite, then: "recordSuccess" }, { otherwise: "rejected" }],
-  terminalError: [{ when: expectedWrite, then: "recordError" }, { otherwise: "rejected" }],
-  backoff: [{ when: expectedWrite, then: "recordRetry" }, { otherwise: "rejected" }],
-  replay: [...replayNew, { otherwise: "dispatch" }],
-  operatorReset: keep,
-};
 const terminalError: StepCells = {
   ...noWrites,
   replay: [replaySettled, { otherwise: "throw" }],
   operatorReset: [{ when: ({ selected }) => selected, then: "resetError" }, { otherwise: "keep" }],
 };
-const done: StepCells = { ...noWrites, replay: [replaySettled, { otherwise: "return" }], operatorReset: keep };
-const functionSteps = {
-  absent: { ...functionEntry, replay: [...replayAbsent, { otherwise: "dispatch" }] },
-  open: invalidEntry,
-  in_flight: invalidEntry,
-  retry: functionEntry,
-  error: terminalError,
-  done,
-} satisfies Record<StepSource, StepCells>;
 
+const done: StepCells = { ...noWrites, replay: [replaySettled, { otherwise: "return" }], operatorReset: keep };
 const WORKFLOW_STEP_LIFECYCLE: Record<StepKind, Record<StepSource, StepCells>> = {
-  query: functionSteps,
-  mutation: functionSteps,
-  action: {
+  fn: {
     absent: {
       ...noWrites,
-      reserveAction: [
+      reserve: [
         { when: ({ hasRoom }) => !hasRoom, then: "limit" },
         { when: canReserve, then: "admit" },
         { otherwise: "rejected" },
@@ -301,22 +296,19 @@ const WORKFLOW_STEP_LIFECYCLE: Record<StepKind, Record<StepSource, StepCells>> =
     open: invalidEntry,
     in_flight: {
       ...noWrites,
-      reserveAction: [
+      reserve: [
         { when: (facts) => facts.inherited && canReserve(facts), then: "recoverReservation" },
         { otherwise: "rejected" },
       ],
-      success: [{ when: expectedWrite, then: "settleActionSuccess" }, { otherwise: "rejected" }],
-      terminalError: [{ when: expectedWrite, then: "settleActionError" }, { otherwise: "rejected" }],
-      backoff: [{ when: expectedWrite, then: "settleActionRetry" }, { otherwise: "rejected" }],
-      replay: [
-        { when: ({ matches }) => !matches, then: "unknownOutcome" },
-        { otherwise: "recover" },
-      ],
+      success: [{ when: expectedWrite, then: "done" }, { otherwise: "rejected" }],
+      terminalError: [{ when: expectedWrite, then: "error" }, { otherwise: "rejected" }],
+      backoff: [{ when: expectedWrite, then: "retry" }, { otherwise: "rejected" }],
+      replay: [{ when: ({ matches }) => !matches, then: "unknownOutcome" }, { otherwise: "recover" }],
       operatorReset: [{ when: ({ selected }) => selected, then: "resetUnresolved" }, { otherwise: "keep" }],
     },
     retry: {
       ...noWrites,
-      reserveAction: [{ when: canReserve, then: "readmit" }, { otherwise: "rejected" }],
+      reserve: [{ when: canReserve, then: "readmit" }, { otherwise: "rejected" }],
       replay: [...replayNew, { otherwise: "reserve" }],
       operatorReset: keep,
     },
@@ -330,7 +322,11 @@ const WORKFLOW_STEP_LIFECYCLE: Record<StepKind, Record<StepSource, StepCells>> =
       replay: [...replayAbsent, { otherwise: "register" }],
       operatorReset: keep,
     },
-    open: invalidEntry, in_flight: invalidEntry, retry: invalidEntry, error: invalidEntry, done,
+    open: invalidEntry,
+    in_flight: invalidEntry,
+    retry: invalidEntry,
+    error: invalidEntry,
+    done,
   },
   wait: {
     absent: {
@@ -344,7 +340,10 @@ const WORKFLOW_STEP_LIFECYCLE: Record<StepKind, Record<StepSource, StepCells>> =
       replay: invalid,
       operatorReset: keep,
     },
-    in_flight: invalidEntry, retry: invalidEntry, error: invalidEntry, done,
+    in_flight: invalidEntry,
+    retry: invalidEntry,
+    error: invalidEntry,
+    done,
   },
 };
 
@@ -352,6 +351,7 @@ function decide<F, D>(cell: Cell<F, D>, facts: F): D {
   for (const branch of cell) {
     if ("when" in branch && branch.when(facts)) return branch.then;
   }
+
   return (cell.at(-1) as { otherwise: D }).otherwise;
 }
 
@@ -365,8 +365,17 @@ export function decideRun<K extends keyof RunFacts>(source: WorkflowRunStatus, o
   return decision;
 }
 
-export function decideStep<K extends keyof StepFacts>(kind: StepKind, source: StepSource, operation: K, facts: StepFacts[K]) {
-  const decision = decide<StepFacts[K], StepDecision[K] | "invalid" | "rejected">(WORKFLOW_STEP_LIFECYCLE[kind][source][operation], facts);
+export function decideStep<K extends keyof StepFacts>(
+  kind: StepKind,
+  source: StepSource,
+  operation: K,
+  facts: StepFacts[K],
+) {
+  const decision = decide<StepFacts[K], StepDecision[K] | "invalid" | "rejected">(
+    WORKFLOW_STEP_LIFECYCLE[kind][source][operation],
+    facts,
+  );
+
   if (decision === "invalid") throw new Error(`[logic-sdk] invalid workflow journal state: ${kind}/${source}`);
   return decision;
 }

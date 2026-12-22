@@ -19,13 +19,13 @@ import type { AIMeta } from "logic-sdk/ai";
 
 const anyone = () => true;
 // ---cut---
-const { query, createRegistry } = init<{
+const { fn, createRegistry } = init<{
   scope: { accountId: string };
   meta: AIMeta & { tags?: string[] };
 }>();
 
 /** List the guest's bookings. */
-const list = query({
+const list = fn({
   authorize: anyone,
   meta: { tags: ["bookings"], ai: { description: "Use when asked to list bookings" } },
   async handler() {

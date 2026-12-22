@@ -1,9 +1,16 @@
+import type { FailedJobs, JobsAdapter } from "../core/types.ts";
 // The jobs table on SQLite (3.42 or later, for `unixepoch('subsec')`), in SQL. With Drizzle, import from
 // `logic-sdk/drizzle/sqlite` instead: the same two functions, plus the table for your schema. Times are whole milliseconds since 1970, on SQLite's clock.
 // Every statement returns rows: better-sqlite3's `all()` refuses one that doesn't, so one `query` fits every driver.
 import type { WorkflowsSql } from "../core/workflows.ts";
-import { failedStore, storedJobs, type DatabaseQueueOptions, type JobsSql, type OutboxOptions, type StoredJobs } from "./stored-jobs.ts";
-import type { FailedJobs, JobsAdapter } from "../core/types.ts";
+import {
+  failedStore,
+  storedJobs,
+  type DatabaseQueueOptions,
+  type JobsSql,
+  type OutboxOptions,
+  type StoredJobs,
+} from "./stored-jobs.ts";
 
 const now = `cast(unixepoch('subsec') * 1000 as integer)`;
 
@@ -102,11 +109,12 @@ const releaseWorkflow = "receipt = NULL, claimed_at = NULL";
 const parkWorkflow = `WITH timer(at) AS (VALUES (?))
   UPDATE logic_workflow_runs SET status = 'waiting', available_at = timer.at, ${releaseWorkflow}
   FROM timer WHERE ${ownedWorkflow} AND timer.at IS NOT NULL RETURNING run_id`;
-const cancelWorkflow = `status = 'cancelled', output = NULL, error = NULL, available_at = NULL, ${clearWait}, ${releaseWorkflow}`;
+
+const cancelWorkflow = `status = 'cancelled', output = NULL, error = NULL, available_at = NULL, ${clearWait}`;
 
 // BEGIN IMMEDIATE has already taken the writer lock when any transition samples its clock.
-const terminalWorkflow = (changes: string, hasValue = true) => `
-  WITH args AS (SELECT ? AS workflow, ? AS run_id, ? AS receipt, ${hasValue ? "? AS value, " : ""}${workflowNow} AS at)
+const terminalWorkflow = (changes: string) => `
+  WITH args AS (SELECT ? AS workflow, ? AS run_id, ? AS receipt, ? AS value, ${workflowNow} AS at)
   UPDATE logic_workflow_runs SET ${changes}, finished_at = args.at FROM args
   WHERE logic_workflow_runs.workflow = args.workflow AND logic_workflow_runs.run_id = args.run_id
     AND status = 'running' AND logic_workflow_runs.receipt = args.receipt RETURNING run_id`;
@@ -158,7 +166,7 @@ const workflowStatements: WorkflowsSql = {
     SELECT workflow, run_id, step, kind, fn, wait, input_hash, status, attempts, max_attempts,
       result, error, step_id, created_at, finished_at, reservation_receipt FROM args
     WHERE args.receipt IS NULL OR EXISTS (SELECT 1 FROM logic_workflow_runs
-      WHERE workflow = args.workflow AND run_id = args.run_id AND status = 'running' AND receipt = args.receipt)
+      WHERE workflow = args.workflow AND run_id = args.run_id AND status IN ('running', 'cancelled') AND receipt = args.receipt)
     ON CONFLICT (workflow, run_id, step) DO NOTHING RETURNING step`,
   updateStep: `
     WITH args(status, attempts, result, error, finished_at, workflow, run_id, step, kind, old_status, old_attempts, receipt, reservation_receipt)
@@ -169,7 +177,7 @@ const workflowStatements: WorkflowsSql = {
       AND logic_workflow_steps.step = args.step AND logic_workflow_steps.kind = args.kind
       AND logic_workflow_steps.status = args.old_status AND logic_workflow_steps.attempts = args.old_attempts
       AND (args.receipt IS NULL OR EXISTS (SELECT 1 FROM logic_workflow_runs
-        WHERE workflow = args.workflow AND run_id = args.run_id AND status = 'running' AND receipt = args.receipt))
+        WHERE workflow = args.workflow AND run_id = args.run_id AND status IN ('running', 'cancelled') AND receipt = args.receipt))
     RETURNING step`,
   parkSleep: parkWorkflow,
   parkWait: `WITH timer(name, step, at, timed) AS (VALUES (?, ?, ?, ?))
@@ -179,14 +187,15 @@ const workflowStatements: WorkflowsSql = {
   settleWait: `UPDATE logic_workflow_runs SET available_at = ?, ${clearWait}
     WHERE ${workflowKey} AND status = 'waiting' AND wait_step = ? RETURNING run_id`,
   complete: terminalWorkflow(`status = 'done', output = args.value, available_at = NULL, ${releaseWorkflow}`),
-  fail: terminalWorkflow(`status = 'failed', error = args.value, output = NULL, available_at = NULL, ${clearWait}, ${releaseWorkflow}`),
+  fail: terminalWorkflow(
+    `status = 'failed', error = args.value, output = NULL, available_at = NULL, ${clearWait}, ${releaseWorkflow}`,
+  ),
   failAt: `UPDATE logic_workflow_runs SET status = 'failed', error = ?, finished_at = ?, output = NULL,
       available_at = NULL, ${clearWait}, ${releaseWorkflow} WHERE ${ownedWorkflow} RETURNING run_id`,
   retry: `UPDATE logic_workflow_runs SET status = 'waiting', error = NULL, finished_at = NULL, available_at = ?
     WHERE ${workflowKey} AND status = 'failed' RETURNING run_id`,
-  cancel: `UPDATE logic_workflow_runs SET ${cancelWorkflow}, finished_at = ?
+  cancel: `UPDATE logic_workflow_runs SET ${cancelWorkflow}, ${releaseWorkflow}, finished_at = ?
     WHERE ${workflowKey} AND status IN ('waiting', 'running', 'failed') RETURNING run_id`,
-  cancelOwnRun: terminalWorkflow(cancelWorkflow, false),
   keep: `
     WITH args(workflow, run_id, wait, value) AS (VALUES (?, ?, ?, ?))
     INSERT INTO logic_workflow_inbox (workflow, run_id, seq, wait, value)
@@ -221,7 +230,7 @@ const statements: JobsSql = {
   // CONFLICT from a join's ON
   insert: `
     INSERT INTO logic_jobs (id, job, available_at, unique_key, order_key)
-    SELECT value ->> 'id', value -> 'job', coalesce(value ->> 'at', ${after}), value ->> 'unique', value ->> 'order'
+    SELECT value ->> 'id', value -> 'job', coalesce(value ->> 'at', ${now} + (value ->> 'pickup')), value ->> 'unique', value ->> 'order'
     FROM json_each(?) WHERE true ORDER BY json_each.key
     ON CONFLICT (unique_key) WHERE status = 'pending' and attempts = 0
     DO UPDATE SET id = excluded.id, job = excluded.job, available_at = excluded.available_at, last_error = NULL
@@ -277,10 +286,12 @@ const statements: JobsSql = {
 };
 
 /** Your database as the queue: see `databaseQueue` in `logic-sdk/postgres`, which this matches. */
-export const databaseQueue = (options: DatabaseQueueOptions = {}): StoredJobs => storedJobs(statements, workflowStatements, options);
+export const databaseQueue = (options: DatabaseQueueOptions = {}): StoredJobs =>
+  storedJobs(statements, workflowStatements, options);
 
 /** A table in front of another queue: see `outbox` in `logic-sdk/postgres`, which this matches. */
-export const outbox = (queue: JobsAdapter, options: OutboxOptions = {}): StoredJobs => storedJobs(statements, workflowStatements, options, queue);
+export const outbox = (queue: JobsAdapter, options: OutboxOptions = {}): StoredJobs =>
+  storedJobs(statements, workflowStatements, options, queue);
 
 /**
  * Failed jobs in your jobs table, for a queue that can't keep them itself: `jobs: { adapter: cloudflareQueue(env.JOBS),

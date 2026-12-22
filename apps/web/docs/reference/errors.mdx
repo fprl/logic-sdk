@@ -33,7 +33,6 @@ An `AppError` carries a kind, code, message, and optional details. Its `trail` l
 
 - **Definition IDs.** `<definition>` and `<function>` include the module key, as in `bookings.confirm`.
 - **Reserved names.** Built-in codes are reserved. This includes each registered workflow's `differentInput` code.
-- **Workflow calls.** If a mutation catches an error from `ctx.start`, `ctx.resume`, or `ctx.cancel` and returns, commit still throws. The transaction rolls back.
 - **Validation.** Invalid nested input, output, event payloads, and error details throw unexpected exceptions.
 - **Unexpected exceptions.** Fetch and oRPC rethrow. AI reports `internal_error` to the model.
 
@@ -46,7 +45,7 @@ A failed run has `error.reason` and `error.message`. The error can also have a s
 | `threw` | The handler threw an uncaught error. Invalid output also uses this reason. |
 | `diverged` | A replayed step did not match the recorded step. |
 | `scope` | The scope loader threw or returned no scope. |
-| `unknownOutcome` | Replay could not resolve an admitted action. Check the provider before you retry. |
+| `unknownOutcome` | Replay could not resolve a step with an attempt but no recorded outcome. Check the provider before you retry. |
 | `limit` | The run reached its journal limit and tried to add another step. |
 | `misuse` | The handler overlapped durable calls or exited with a call still open. |
 

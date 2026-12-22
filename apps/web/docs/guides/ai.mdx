@@ -43,7 +43,7 @@ The model can use `confirmBooking` when policy allows it.
 
 ## Running as an agent
 
-Use `toAITool(ctx, fn)` inside an action, listener, or cron. A helper can take `CallerLike<Scope>`. To change identity, run an action with an agent scope and build tools inside that action. Include a field in the scope if policies or logs need to identify the agent.
+Use `toAITool(ctx, fn)` in a function, listener or cron. The integration accepts `CallerLike<Scope>`. To change identity, run a function with an agent scope. Build tools inside that function. Include a field in the scope if policies or logs need to identify the agent.
 
 ## See also
 

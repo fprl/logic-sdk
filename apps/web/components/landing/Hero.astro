@@ -21,7 +21,7 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
       </div>
       <div class="flex max-w-md flex-col gap-6 pb-1">
         <p class="text-lede text-muted-foreground">
-          Define typed functions with policies, transactions and events built in. Run them from APIs, AI tools, scripts or jobs. Change frameworks and hosts. Give coding agents contracts they can inspect.
+          Define typed functions with policies, transactions and events. Run them from APIs, AI tools, scripts or jobs. Change frameworks and hosts. Give coding agents contracts they can inspect.
         </p>
         <div class="flex flex-col gap-3">
           <div class="flex flex-wrap items-center gap-2">
@@ -128,7 +128,12 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
     let paused = still;
 
     const stateOf = (step: Step, i: number, active: number): State => {
-      if (i < phase) return step.result === "fail" ? "failed" : step.result === "skip" ? "skipped" : "done";
+      if (i < phase) {
+        if (step.result === "fail") return "failed";
+        if (step.result === "skip") return "skipped";
+        return "done";
+      }
+
       return i === active ? "active" : "pending";
     };
 
@@ -144,7 +149,10 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
         part(node, "mark").textContent = MARKS[state] ?? String(i + 1);
         part(node, "title").textContent = step.title;
         part(node, "sub").textContent = step.sub;
-        part(node, "tag").textContent = state === "pending" ? "" : state === "active" ? "now" : step.tag;
+        const tag = part(node, "tag");
+        if (state === "pending") tag.textContent = "";
+        else if (state === "active") tag.textContent = "now";
+        else tag.textContent = step.tag;
       });
 
       // one highlight glides to the running step, and goes out when the run is done
@@ -172,6 +180,7 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
       pause.setAttribute("aria-label", paused ? "Play" : "Pause");
       pause.title = paused ? "Play" : "Pause";
     };
+
     const restart = () => {
       if (!still) setPaused(false);
       phase = first;
@@ -185,6 +194,7 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
         restart();
       });
     }
+
     for (const button of runButtons) {
       button.addEventListener("click", () => {
         run = Number(button.dataset.run);
@@ -192,6 +202,7 @@ const glyph = "col-start-1 row-start-1 size-4 motion-safe:transition motion-safe
         restart();
       });
     }
+
     pause.addEventListener("click", () => setPaused(!paused));
     pause.hidden = still;
     stage.querySelector("[data-replay]")?.addEventListener("click", restart);
