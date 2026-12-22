@@ -18,36 +18,34 @@ Define every function with `fn`. Its `handler` receives `ctx` and the parsed inp
 ```ts twoslash
 import { init } from "logic-sdk";
 import type { DrizzlePgDatabase } from "logic-sdk/drizzle/pg";
-import { and, asc, eq, gte } from "drizzle-orm";
-import { pgTable, timestamp, uuid } from "drizzle-orm/pg-core";
+import { defineRelations } from "drizzle-orm";
+import { pgTable, uuid } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-type Scope = { accountId: string; role: "guest" | "staff" };
-const { fn } = init<{ scope: Scope; db: DrizzlePgDatabase }>();
-const staff = (scope: Scope) => scope.role === "staff";
 const bookings = pgTable("bookings", {
   id: uuid().primaryKey(),
   accountId: uuid().notNull(),
-  propertyId: uuid().notNull(),
-  checkIn: timestamp().notNull(),
 });
+const relations = defineRelations({ bookings });
+type Scope = { accountId: string; role: "guest" | "staff" };
+const { fn } = init<{
+  scope: Scope;
+  db: DrizzlePgDatabase<typeof relations>;
+}>();
+const staff = (scope: Scope) => scope.role === "staff";
 // ---cut---
-/** List a property's upcoming stays, the next one first. */
-export const upcoming = fn({
-  input: z.object({ propertyId: z.uuid() }),
+/** Get a booking. */
+export const get = fn({
+  input: z.object({ bookingId: z.uuid() }),
   authorize: staff,
-  async handler(ctx, { propertyId }) {
-    return ctx.db
-      .select()
-      .from(bookings)
-      .where(
-        and(
-          eq(bookings.accountId, ctx.scope.accountId),
-          eq(bookings.propertyId, propertyId),
-          gte(bookings.checkIn, ctx.now()),
-        ),
-      )
-      .orderBy(asc(bookings.checkIn));
+  async handler(ctx, { bookingId }) {
+    const booking = await ctx.db.query.bookings.findFirst({
+      where: { id: bookingId, accountId: ctx.scope.accountId },
+    });
+
+    if (!booking) throw ctx.error.notFound();
+
+    return booking;
   },
 });
 ```
@@ -94,29 +92,21 @@ A helper takes the same type, so it accepts `ctx.db` or a transaction.
 ```ts twoslash
 import { init } from "logic-sdk";
 import type { DrizzlePgDatabase } from "logic-sdk/drizzle/pg";
-import { and, eq } from "drizzle-orm";
+import { defineRelations } from "drizzle-orm";
 import { pgTable, text } from "drizzle-orm/pg-core";
 type Scope = { accountId: string };
 const bookings = pgTable("bookings", {
   id: text().primaryKey(),
   accountId: text().notNull(),
 });
+const relations = defineRelations({ bookings });
 // ---cut---
-type Config = { scope: Scope; db: DrizzlePgDatabase };
+type Config = { scope: Scope; db: DrizzlePgDatabase<typeof relations> };
 
 export const { fn } = init<Config>();
 
-async function lockBooking(
-  db: Config["db"],
-  { accountId, bookingId }: { accountId: string; bookingId: string },
-) {
-  const [booking] = await db
-    .select()
-    .from(bookings)
-    .where(and(eq(bookings.accountId, accountId), eq(bookings.id, bookingId)))
-    .for("update");
-
-  return booking;
+function findBooking(db: Config["db"], accountId: string, bookingId: string) {
+  return db.query.bookings.findFirst({ where: { id: bookingId, accountId } });
 }
 ```
 
